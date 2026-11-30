@@ -1,4 +1,12 @@
-// ECHOX OWNER SECURITY & OS PHONE LOCK (SERVER-SIDE ARGON2ID + HMAC SESSION)
+// ECHOX OWNER SECURITY & OS PHONE LOCK (SERVER-SIDE ARGON2ID + HMAC SESSION + WEBAUTHN MASTER KEY)
+import {
+  createMasterKeyPasskey,
+  signMasterKeyChallenge,
+  checkMasterKeyPlatformSupport,
+  type ServerCreationOptionsPayload,
+  type ServerRequestOptionsPayload,
+  type WebAuthnAssertionResult,
+} from './webauthnMasterKey';
 
 export const DEFAULT_OWNER_EMAIL = '';
 export const DEFAULT_OWNER_PHONE = '';
@@ -542,9 +550,25 @@ export async function verifyAccessCodeServer(code: string): Promise<{
   }
 }
 
-export async function verifyPinServer(pin: string): Promise<{
+export async function verifyPinServer(
+  pin: string,
+  extra?: {
+    masterKeyChallengeId?: string;
+    masterKeyAssertion?: WebAuthnAssertionResult;
+  }
+): Promise<{
   success: boolean;
+  requiresMasterKeyApproval?: boolean;
+  approvalId?: string;
+  pollSecret?: string;
+  challenge?: string;
+  expiresAt?: string;
+  emailMasked?: string;
+  hasActiveMasterKey?: boolean;
+  canUseEmailFallback?: boolean;
+  message?: string;
   sessionId?: string;
+  trustedDeviceId?: string;
   lockedOut?: boolean;
   remainingSeconds?: number;
   attemptsLeft?: number;
@@ -557,6 +581,10 @@ export async function verifyPinServer(pin: string): Promise<{
     const payload: Record<string, unknown> = { pin: pin.trim() };
     if (gateToken) payload.gateToken = gateToken;
     if (reauthToken) payload.reauthToken = reauthToken;
+    if (extra?.masterKeyChallengeId && extra?.masterKeyAssertion) {
+      payload.masterKeyChallengeId = extra.masterKeyChallengeId;
+      payload.masterKeyAssertion = extra.masterKeyAssertion;
+    }
 
     const { res, data } = await fetchSecurityPostWithWakeRetry('/api/security/verifyPin', payload);
     if (res.status === 503) {
@@ -573,6 +601,16 @@ export async function verifyPinServer(pin: string): Promise<{
         success: false,
         httpStatus: res.status,
         error: data.error || 'تعذر الاتصال بخادم التحقق الخلفي حالياً، يرجى المحاولة بعد لحظات.'
+      };
+    }
+    if (res.status === 202 && data.requiresMasterKeyApproval) {
+      activeVaultGateToken = null;
+      lastReauthSessionToken = null;
+      return {
+        ...data,
+        success: false,
+        requiresMasterKeyApproval: true,
+        httpStatus: 202,
       };
     }
     if (data.success) {
@@ -600,20 +638,49 @@ export async function verifyPinServer(pin: string): Promise<{
   }
 }
 
-export async function updateAccessCodeServer(currentPinOrCode: string, newCode: string): Promise<{
+export interface SensitiveOwnerProofPayload {
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+}
+
+export async function updateAccessCodeServer(
+  currentPinOrCode: string,
+  newCode: string,
+  proofs?: SensitiveOwnerProofPayload
+): Promise<{
   success: boolean;
   unauthorized?: boolean;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  hasActiveMasterKey?: boolean;
   message?: string;
   error?: string;
 }> {
   try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (proofs?.masterKeyProof) headers['X-Master-Key-Proof'] = proofs.masterKeyProof;
+    if (proofs?.ownerProofToken) headers['X-Owner-Proof'] = proofs.ownerProofToken;
     const res = await fetch('/api/security/updateAccessCode', {
       method: 'POST',
-      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      headers,
       credentials: 'same-origin',
-      body: JSON.stringify({ currentPinOrCode, newCode })
+      body: JSON.stringify({
+        currentPinOrCode,
+        newCode,
+        masterKeyProof: proofs?.masterKeyProof,
+        ownerProofToken: proofs?.ownerProofToken,
+      })
     });
     const data = await safeReadJson(res);
+    if (res.status === 403 && (data.requiresMasterKeyAuth || data.requiresOwnerProof)) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        hasActiveMasterKey: Boolean(data.hasActiveMasterKey),
+        error: data.error || 'يتطلب هذا التغيير الحساس مصادقة المفتاح الرئيسي.',
+      };
+    }
     if (res.status === 401 || res.status === 403) {
       notifySessionExpired();
       return {
@@ -634,20 +701,44 @@ export async function updateAccessCodeServer(currentPinOrCode: string, newCode: 
   }
 }
 
-export async function updatePinServer(currentPin: string, newPin: string): Promise<{
+export async function updatePinServer(
+  currentPin: string,
+  newPin: string,
+  proofs?: SensitiveOwnerProofPayload
+): Promise<{
   success: boolean;
   unauthorized?: boolean;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  hasActiveMasterKey?: boolean;
   message?: string;
   error?: string;
 }> {
   try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (proofs?.masterKeyProof) headers['X-Master-Key-Proof'] = proofs.masterKeyProof;
+    if (proofs?.ownerProofToken) headers['X-Owner-Proof'] = proofs.ownerProofToken;
     const res = await fetch('/api/security/updatePin', {
       method: 'POST',
-      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      headers,
       credentials: 'same-origin',
-      body: JSON.stringify({ currentPin, newPin })
+      body: JSON.stringify({
+        currentPin,
+        newPin,
+        masterKeyProof: proofs?.masterKeyProof,
+        ownerProofToken: proofs?.ownerProofToken,
+      })
     });
     const data = await safeReadJson(res);
+    if (res.status === 403 && (data.requiresMasterKeyAuth || data.requiresOwnerProof)) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        hasActiveMasterKey: Boolean(data.hasActiveMasterKey),
+        error: data.error || 'يتطلب تغيير رمز الـ PIN مصادقة المفتاح الرئيسي.',
+      };
+    }
     if (res.status === 401 || res.status === 403) {
       notifySessionExpired();
       return {
@@ -1100,3 +1191,1125 @@ export async function rollbackServerRecovery(
     return { success: false, error: 'تعذر الاتصال بالخادم لتنفيذ التراجع.' };
   }
 }
+
+// ==========================================
+// 🔑 NIAPOLOR MASTER KEY & OWNER PROTECTION CENTER APIS
+// ==========================================
+
+export interface MasterKeySummary {
+  keyId: string;
+  label: string;
+  deviceModelLabel: string;
+  osLabel: string;
+  deviceType?: 'mobile' | 'desktop' | 'tablet';
+  browser?: string;
+  publicKeyFingerprint: string;
+  coseAlg: number;
+  authenticatorAttachment: string;
+  isPrimaryMasterKey?: boolean;
+  createdAt: string;
+  lastUsedAt: string;
+  lastIp?: string;
+  revokedAt?: string | null;
+  revokedReason?: string | null;
+  signCount: number;
+}
+
+export interface PendingMasterKeyApprovalSummary {
+  approvalId: string;
+  kind: 'device_login' | 'sensitive_action';
+  actionLabel?: string;
+  challenge: string;
+  rpId?: string;
+  allowCredentialIds?: string[];
+  requestDevice: {
+    defaultName: string;
+    deviceType: 'mobile' | 'desktop' | 'tablet';
+    browser: string;
+    userAgentSummary: string;
+    ip: string;
+  };
+  status: 'pending' | 'approved' | 'rejected' | 'expired' | 'consumed';
+  trustDeviceRequested?: boolean;
+  createdAt: string;
+  expiresAt: number | string;
+  decidedAt?: string | null;
+  decidedByKeyId?: string | null;
+}
+
+export interface TrustedDeviceSummary {
+  deviceId: string;
+  name: string;
+  deviceType: 'mobile' | 'desktop' | 'tablet';
+  browser: string;
+  lastIp: string;
+  firstRegisteredAt: string;
+  lastAccessedAt: string;
+  trusted: boolean;
+  revokedAt?: string | null;
+  revokedReason?: string | null;
+  isCurrent: boolean;
+}
+
+export interface PersistentAdminSessionSummary {
+  id: string;
+  sessionIdPrefix: string;
+  deviceId?: string;
+  deviceName: string;
+  deviceType: 'mobile' | 'desktop' | 'tablet';
+  browser: string;
+  ip: string;
+  userAgent: string;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: number | string;
+  refreshGeneration: number;
+  isCurrent: boolean;
+}
+
+export interface OwnerNotificationLogEntry {
+  id: string;
+  timestamp: string;
+  eventType: string;
+  toEmailMasked: string;
+  subject: string;
+  delivered: boolean;
+  provider: string;
+  detail?: string;
+}
+
+export interface EmailDeliveryStatusInfo {
+  configured: boolean;
+  provider: 'resend' | 'brevo' | 'webhook' | 'test_sink' | 'unconfigured';
+  senderEmail: string | null;
+}
+
+export interface OwnerSecurityOverview {
+  ownerEmail: string;
+  ownerEmailMasked: string;
+  emailVerified: boolean;
+  emailVerifiedAt?: string | null;
+  ownerIdentityInitialized?: boolean;
+  enforceTrustedDeviceVerification: boolean;
+  hasActiveMasterKey: boolean;
+  masterKeys: MasterKeySummary[];
+  pendingApprovals: PendingMasterKeyApprovalSummary[];
+  hasIndependentPassphrase: boolean;
+  hasSecondaryRecovery: boolean;
+  recoveryCodesRemaining: number;
+  recoveryCodesTotal: number;
+  recoveryCodesGeneratedAt?: string | null;
+  trustedDevices: TrustedDeviceSummary[];
+  activeSessions: PersistentAdminSessionSummary[];
+  recentNotifications: OwnerNotificationLogEntry[];
+  emailDelivery: EmailDeliveryStatusInfo;
+  lastRecoveryAt?: string;
+}
+
+export async function fetchOwnerSecurityOverview(): Promise<{
+  success: boolean;
+  overview?: OwnerSecurityOverview;
+  auditLogs?: SecurityAuditLogEntry[];
+  persistence?: Record<string, unknown>;
+  unauthorized?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/overview', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: getAdminAuthHeaders(),
+    });
+    const data = await safeReadJson(res);
+    if (res.status === 401 || res.status === 403) {
+      return { success: false, unauthorized: true, error: data.error };
+    }
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر تحميل بيانات مركز أمان المالك.' };
+    }
+    const rawAudit = data.auditLogs;
+    const normalizedAuditLogs: SecurityAuditLogEntry[] = Array.isArray(rawAudit)
+      ? rawAudit
+      : Array.isArray(rawAudit?.entries)
+      ? rawAudit.entries
+      : [];
+    const rawOverview = data.overview;
+    const normalizedOverview: OwnerSecurityOverview | undefined = rawOverview
+      ? {
+          ...rawOverview,
+          masterKeys: Array.isArray(rawOverview.masterKeys) ? rawOverview.masterKeys : [],
+          pendingApprovals: Array.isArray(rawOverview.pendingApprovals) ? rawOverview.pendingApprovals : [],
+          trustedDevices: Array.isArray(rawOverview.trustedDevices) ? rawOverview.trustedDevices : [],
+          activeSessions: Array.isArray(rawOverview.activeSessions) ? rawOverview.activeSessions : [],
+          recentNotifications: Array.isArray(rawOverview.recentNotifications)
+            ? rawOverview.recentNotifications.map((n: any) => ({
+                id: String(n?.id || ''),
+                timestamp: String(n?.timestamp || n?.createdAt || ''),
+                eventType: String(n?.eventType || ''),
+                toEmailMasked: String(n?.toEmailMasked || n?.recipient || ''),
+                subject: String(n?.subject || ''),
+                delivered: typeof n?.delivered === 'boolean' ? n.delivered : n?.status === 'sent',
+                provider: String(n?.provider || 'unconfigured'),
+                detail: typeof n?.detail === 'string' ? n.detail : typeof n?.error === 'string' ? n.error : undefined,
+              }))
+            : [],
+        }
+      : undefined;
+    return {
+      success: true,
+      overview: normalizedOverview,
+      auditLogs: normalizedAuditLogs,
+      persistence: data.persistence,
+    };
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بخادم أمان المالك.' };
+  }
+}
+
+export async function registerMasterKeyFlow(params: {
+  label?: string;
+  deviceModelLabel?: string;
+  osLabel?: string;
+  isReplacement?: boolean;
+  recoveryOnboardingToken?: string;
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+}): Promise<{
+  success: boolean;
+  masterKey?: MasterKeySummary;
+  revokedOldCount?: number;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  error?: string;
+}> {
+  try {
+    const support = await checkMasterKeyPlatformSupport();
+    if (!support.webauthnSupported) {
+      return { success: false, error: support.reasonIfUnsupported };
+    }
+    const headers = params.recoveryOnboardingToken
+      ? { 'Content-Type': 'application/json' }
+      : getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+
+    const optRes = await fetch('/api/owner-security/master-key/register/options', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        label: params.label,
+        deviceModelLabel: params.deviceModelLabel || 'Samsung Galaxy A05',
+        osLabel: params.osLabel || 'Android 15',
+        isReplacement: Boolean(params.isReplacement),
+        recoveryOnboardingToken: params.recoveryOnboardingToken,
+        masterKeyProof: params.masterKeyProof,
+        ownerProofToken: params.ownerProofToken,
+      }),
+    });
+    const optData = await safeReadJson(optRes);
+    if (!optRes.ok || !optData.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(optData.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(optData.requiresOwnerProof),
+        error: optData.error || 'تعذر تهيئة تحدي تسجيل المفتاح الرئيسي.',
+      };
+    }
+
+    const credential = await createMasterKeyPasskey(optData as ServerCreationOptionsPayload);
+
+    const verRes = await fetch('/api/owner-security/master-key/register/verify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: params.recoveryOnboardingToken
+        ? { 'Content-Type': 'application/json' }
+        : getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        challengeId: optData.challengeId,
+        credential,
+        label: params.label,
+        deviceModelLabel: params.deviceModelLabel || 'Samsung Galaxy A05',
+        osLabel: params.osLabel || 'Android 15',
+        authenticatorAttachment: credential.authenticatorAttachment || 'platform',
+        recoveryOnboardingToken: params.recoveryOnboardingToken,
+      }),
+    });
+    const verData = await safeReadJson(verRes);
+    if (!verRes.ok || !verData.success) {
+      return { success: false, error: verData.error || 'فشل التحقق التشفيري من المفتاح الرئيسي.' };
+    }
+    return {
+      success: true,
+      masterKey: verData.masterKey,
+      revokedOldCount: verData.revokedOldCount || 0,
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'تم إلغاء أو فشل تسجيل المفتاح الرئيسي على الجهاز.' };
+  }
+}
+
+export async function obtainMasterKeyStepUpProof(actionLabel: string): Promise<{
+  success: boolean;
+  masterKeyProof?: string;
+  keyId?: string;
+  noActiveMasterKey?: boolean;
+  error?: string;
+}> {
+  try {
+    const optRes = await fetch('/api/owner-security/master-key/stepup/options', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ actionLabel }),
+    });
+    const optData = await safeReadJson(optRes);
+    if (optRes.status === 404) {
+      return { success: false, noActiveMasterKey: true, error: optData.error };
+    }
+    if (!optRes.ok || !optData.success) {
+      return { success: false, error: optData.error || 'تعذر بدء تحدي المفتاح الرئيسي.' };
+    }
+
+    const assertion = await signMasterKeyChallenge(optData as ServerRequestOptionsPayload);
+
+    const verRes = await fetch('/api/owner-security/master-key/stepup/verify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        challengeId: optData.challengeId,
+        assertion,
+      }),
+    });
+    const verData = await safeReadJson(verRes);
+    if (!verRes.ok || !verData.success) {
+      return { success: false, error: verData.error || 'فشل التحقق التشفيري من توقيع المفتاح الرئيسي.' };
+    }
+    return {
+      success: true,
+      masterKeyProof: verData.masterKeyProof,
+      keyId: verData.keyId,
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'تعذر إتمام التوقيع بالبصمة من هذا المتصفح.' };
+  }
+}
+
+export async function createCrossDeviceMasterKeyChallenge(actionLabel: string): Promise<{
+  success: boolean;
+  approvalId?: string;
+  pollSecret?: string;
+  challenge?: string;
+  expiresAt?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/master-key/approval/create-challenge', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ actionLabel }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر إنشاء طلب موافقة لهاتف المالك.' };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر إنشاء طلب الموافقة عن بُعد.' };
+  }
+}
+
+export async function revokeMasterKeyServer(params: {
+  keyId: string;
+  reason?: string;
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+  recoveryCode?: string;
+  ownerPassphrase?: string;
+}): Promise<{
+  success: boolean;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+    const res = await fetch('/api/owner-security/master-key/revoke', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر إبطال المفتاح الرئيسي.',
+      };
+    }
+    return { success: true, message: data.message };
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم لإبطال المفتاح الرئيسي.' };
+  }
+}
+
+export async function authenticateMasterKeyPhoneQueue(): Promise<{
+  success: boolean;
+  phoneAuthToken?: string;
+  pendingApprovals?: PendingMasterKeyApprovalSummary[];
+  error?: string;
+}> {
+  try {
+    const optRes = await fetch('/api/owner-security/master-key/approval/phone-auth/options', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const optData = await safeReadJson(optRes);
+    if (!optRes.ok || !optData.success) {
+      return { success: false, error: optData.error || 'لا يوجد مفتاح رئيسي نشط أو تعذر تهيئة التحدي.' };
+    }
+
+    const assertion = await signMasterKeyChallenge(optData as ServerRequestOptionsPayload);
+
+    const verRes = await fetch('/api/owner-security/master-key/approval/phone-auth/verify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: optData.challengeId,
+        assertion,
+      }),
+    });
+    const verData = await safeReadJson(verRes);
+    if (!verRes.ok || !verData.success) {
+      return { success: false, error: verData.error || 'فشل التحقق من هوية الهاتف الرئيسي.' };
+    }
+    return {
+      success: true,
+      phoneAuthToken: verData.phoneAuthToken,
+      pendingApprovals: Array.isArray(verData.pendingApprovals) ? verData.pendingApprovals : [],
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'تم إلغاء مصادقة الهاتف الرئيسي.' };
+  }
+}
+
+export async function fetchPendingMasterKeyApprovals(phoneAuthToken?: string): Promise<{
+  success: boolean;
+  pendingApprovals: PendingMasterKeyApprovalSummary[];
+  error?: string;
+}> {
+  try {
+    const headers = phoneAuthToken
+      ? { 'X-Master-Key-Phone-Token': phoneAuthToken }
+      : getAdminAuthHeaders();
+    const res = await fetch('/api/owner-security/master-key/approval/pending', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers,
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, pendingApprovals: [], error: data.error };
+    }
+    return {
+      success: true,
+      pendingApprovals: Array.isArray(data.pendingApprovals) ? data.pendingApprovals : [],
+    };
+  } catch {
+    return { success: false, pendingApprovals: [], error: 'تعذر جلب طلبات الموافقة المعلقة.' };
+  }
+}
+
+export async function decideMasterKeyApprovalServer(params: {
+  approval: PendingMasterKeyApprovalSummary;
+  decision: 'approve' | 'reject';
+  trustDevice?: boolean;
+  phoneAuthToken?: string;
+}): Promise<{ success: boolean; status?: string; message?: string; error?: string }> {
+  try {
+    let assertion: WebAuthnAssertionResult | undefined;
+    if (params.decision === 'approve') {
+      const rpId = params.approval.rpId || window.location.hostname;
+      assertion = await signMasterKeyChallenge({
+        challenge: params.approval.challenge,
+        rpId,
+        timeout: 120000,
+      });
+    }
+    const headers = params.phoneAuthToken
+      ? { 'Content-Type': 'application/json' }
+      : getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch('/api/owner-security/master-key/approval/decide', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        approvalId: params.approval.approvalId,
+        decision: params.decision,
+        trustDevice: Boolean(params.trustDevice),
+        assertion,
+        phoneAuthToken: params.phoneAuthToken,
+      }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر تنفيذ قرار المفتاح الرئيسي.' };
+    }
+    return { success: true, status: data.status, message: data.message };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'تم إلغاء توقيع الموافقة.' };
+  }
+}
+
+export async function pollMasterKeyApprovalStatus(
+  approvalId: string,
+  pollSecret: string
+): Promise<{
+  success: boolean;
+  status?: 'pending' | 'approved' | 'rejected' | 'expired' | 'consumed';
+  kind?: 'device_login' | 'sensitive_action';
+  expiresAt?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/master-key/approval/status', {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approvalId, pollSecret }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر التحقق من حالة الموافقة.' };
+  }
+}
+
+export async function completeMasterKeyApprovalLogin(params: {
+  approvalId: string;
+  pollSecret: string;
+  trustDeviceName?: string;
+}): Promise<{
+  success: boolean;
+  kind?: 'device_login' | 'sensitive_action';
+  masterKeyProof?: string;
+  sessionId?: string;
+  trustedDeviceId?: string;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/master-key/approval/complete', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر استكمال العملية بعد الموافقة.' };
+    }
+    if (data.kind === 'device_login') {
+      setOwnerUnlocked(true);
+      if (typeof data.sessionToken === 'string' && data.sessionToken) {
+        setMemorySessionToken(data.sessionToken);
+      }
+      if (typeof data.csrfToken === 'string' && data.csrfToken) {
+        setMemoryCsrfToken(data.csrfToken);
+      }
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم لاستكمال تسجيل الدخول.' };
+  }
+}
+
+export async function sendFallbackOtpServer(): Promise<{
+  success: boolean;
+  challengeId?: string;
+  expiresAt?: string;
+  emailMasked?: string;
+  delivery?: { delivered: boolean; configured: boolean; provider: string; error?: string };
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/master-key/approval/fallback-otp/send', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر إرسال رمز البريد الاحتياطي.' };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم لإرسال الرمز.' };
+  }
+}
+
+export async function verifyFallbackOtpServer(params: {
+  approvalId: string;
+  pollSecret: string;
+  challengeId: string;
+  emailOtp: string;
+}): Promise<{ success: boolean; error?: string }> {
+  try {
+    const res = await fetch('/api/owner-security/master-key/approval/fallback-otp/verify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'رمز التحقق عبر البريد غير صحيح.' };
+    }
+    return { success: true };
+  } catch {
+    return { success: false, error: 'تعذر التحقق من الرمز.' };
+  }
+}
+
+export async function fetchOwnerPersistentSessions(): Promise<{
+  success: boolean;
+  sessions: PersistentAdminSessionSummary[];
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/sessions', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: getAdminAuthHeaders(),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, sessions: [], error: data.error };
+    }
+    return { success: true, sessions: Array.isArray(data.sessions) ? data.sessions : [] };
+  } catch {
+    return { success: false, sessions: [], error: 'تعذر جلب الجلسات النشطة.' };
+  }
+}
+
+export async function revokeSingleSessionServer(sessionId: string): Promise<{
+  success: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/sessions/revoke', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ sessionId }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر إنهاء الجلسة.' };
+    }
+    return { success: true, message: data.message };
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم.' };
+  }
+}
+
+export async function refreshSessionTokenServer(): Promise<{
+  success: boolean;
+  refreshGeneration?: number;
+  replayDetected?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/sessions/refresh', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      if (data.replayDetected) {
+        notifySessionExpired();
+      }
+      return { success: false, replayDetected: Boolean(data.replayDetected), error: data.error };
+    }
+    if (typeof data.sessionToken === 'string' && data.sessionToken) {
+      setMemorySessionToken(data.sessionToken);
+    }
+    if (typeof data.csrfToken === 'string' && data.csrfToken) {
+      setMemoryCsrfToken(data.csrfToken);
+    }
+    return { success: true, refreshGeneration: data.refreshGeneration };
+  } catch {
+    return { success: false, error: 'تعذر تدوير رمز الجلسة.' };
+  }
+}
+
+export async function registerTrustedDeviceServer(params: {
+  name?: string;
+  confirmTrust: boolean;
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+}): Promise<{
+  success: boolean;
+  device?: TrustedDeviceSummary;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+    const res = await fetch('/api/owner-security/devices/register', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر توثيق هذا الجهاز.',
+      };
+    }
+    return { success: true, device: data.device };
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم لتسجيل الجهاز.' };
+  }
+}
+
+export async function renameTrustedDeviceServer(deviceId: string, name: string): Promise<{
+  success: boolean;
+  device?: TrustedDeviceSummary;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/owner-security/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'PATCH',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ name }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر تعديل اسم الجهاز.' };
+    }
+    return { success: true, device: data.device };
+  } catch {
+    return { success: false, error: 'تعذر تعديل اسم الجهاز.' };
+  }
+}
+
+export async function revokeTrustedDeviceServer(params: {
+  deviceId: string;
+  reason?: string;
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+}): Promise<{
+  success: boolean;
+  revokedSessionsCount?: number;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+    const res = await fetch(`/api/owner-security/devices/${encodeURIComponent(params.deviceId)}/revoke`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        reason: params.reason,
+        masterKeyProof: params.masterKeyProof,
+        ownerProofToken: params.ownerProofToken,
+      }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر إبطال الجهاز.',
+      };
+    }
+    return { success: true, revokedSessionsCount: data.revokedSessionsCount };
+  } catch {
+    return { success: false, error: 'تعذر إبطال الجهاز.' };
+  }
+}
+
+export async function removeTrustedDeviceServer(params: {
+  deviceId: string;
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+}): Promise<{
+  success: boolean;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+    const res = await fetch(`/api/owner-security/devices/${encodeURIComponent(params.deviceId)}`, {
+      method: 'DELETE',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        masterKeyProof: params.masterKeyProof,
+        ownerProofToken: params.ownerProofToken,
+      }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر حذف الجهاز.',
+      };
+    }
+    return { success: true };
+  } catch {
+    return { success: false, error: 'تعذر حذف الجهاز.' };
+  }
+}
+
+export async function sendOwnerEmailVerifyOtp(): Promise<{
+  success: boolean;
+  challengeId?: string;
+  expiresAt?: string;
+  emailMasked?: string;
+  delivery?: { delivered: boolean; configured: boolean; provider: string; error?: string };
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/email/send-verify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر إرسال رمز تأكيد البريد.' };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بخادم البريد.' };
+  }
+}
+
+export async function verifyOwnerEmailOtp(challengeId: string, otpCode: string): Promise<{
+  success: boolean;
+  emailVerified?: boolean;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/email/verify-otp', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ challengeId, otpCode }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'رمز تأكيد البريد غير صحيح.' };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر تأكيد البريد.' };
+  }
+}
+
+export async function requestOwnerEmailChange(params: {
+  newEmail: string;
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+}): Promise<{
+  success: boolean;
+  challengeId?: string;
+  confirmToken?: string;
+  expiresAt?: string;
+  emailMasked?: string;
+  delivery?: { delivered: boolean; configured: boolean; provider: string; error?: string };
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+    const res = await fetch('/api/owner-security/email/change-request', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر بدء طلب تغيير بريد المالك.',
+      };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم.' };
+  }
+}
+
+export async function confirmOwnerEmailChange(params: {
+  newEmail: string;
+  challengeId: string;
+  otpCode: string;
+  confirmToken: string;
+}): Promise<{ success: boolean; ownerEmail?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/owner-security/email/change-confirm', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(params),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر تأكيد تغيير البريد الإلكتروني.' };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر تأكيد تغيير البريد الإلكتروني.' };
+  }
+}
+
+export async function regenerateRecoveryCodesServer(proofs?: SensitiveOwnerProofPayload): Promise<{
+  success: boolean;
+  recoveryCodes?: string[];
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (proofs?.masterKeyProof) headers['X-Master-Key-Proof'] = proofs.masterKeyProof;
+    if (proofs?.ownerProofToken) headers['X-Owner-Proof'] = proofs.ownerProofToken;
+    const res = await fetch('/api/owner-security/recovery-codes/regenerate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(proofs || {}),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر توليد رموز الاستعادة.',
+      };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر توليد رموز الاستعادة.' };
+  }
+}
+
+export async function setIndependentPassphraseServer(
+  passphrase: string,
+  proofs?: SensitiveOwnerProofPayload
+): Promise<{
+  success: boolean;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (proofs?.masterKeyProof) headers['X-Master-Key-Proof'] = proofs.masterKeyProof;
+    if (proofs?.ownerProofToken) headers['X-Owner-Proof'] = proofs.ownerProofToken;
+    const res = await fetch('/api/owner-security/passphrase/set', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ passphrase, ...(proofs || {}) }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر حفظ عبارة المالك المستقلة.',
+      };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر حفظ عبارة المالك المستقلة.' };
+  }
+}
+
+export async function updateOwnerProtectionSettingsServer(params: {
+  enforceTrustedDeviceVerification: boolean;
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+}): Promise<{
+  success: boolean;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+    const res = await fetch('/api/owner-security/settings/update', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify(params),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر تحديث إعدادات حماية الأجهزة.',
+      };
+    }
+    return { success: true };
+  } catch {
+    return { success: false, error: 'تعذر تحديث إعدادات حماية الأجهزة.' };
+  }
+}
+
+export async function fetchPublicRecoveryStatus(): Promise<{
+  success: boolean;
+  ownerEmailMasked?: string;
+  emailDeliveryConfigured?: boolean;
+  emailProvider?: string;
+  hasActiveMasterKey?: boolean;
+  hasSecondaryRecovery?: boolean;
+  lockedOut?: boolean;
+  remainingSeconds?: number;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/recovery/status', {
+      credentials: 'same-origin',
+      cache: 'no-store',
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok) return { success: false };
+    return data;
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function initiateEmergencyRecoveryServer(): Promise<{
+  success: boolean;
+  challengeId?: string;
+  expiresAt?: string;
+  emailMasked?: string;
+  delivery?: { delivered: boolean; configured: boolean; provider: string; error?: string };
+  hasSecondaryRecovery?: boolean;
+  lockedOut?: boolean;
+  remainingSeconds?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/recovery/initiate', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        lockedOut: Boolean(data.lockedOut),
+        remainingSeconds: data.remainingSeconds,
+        error: data.error || 'تعذر بدء استعادة ملكية المنصة.',
+      };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بخادم استعادة الطوارئ.' };
+  }
+}
+
+export async function executeEmergencyRecoveryServer(params: {
+  challengeId?: string;
+  emailOtp?: string;
+  recoveryCode?: string;
+  ownerPassphrase?: string;
+  newPin?: string;
+  newAccessCode?: string;
+  revokeAllTrustedDevices?: boolean;
+  revokeLostMasterKeys?: boolean;
+}): Promise<{
+  success: boolean;
+  revokedSessions?: number;
+  revokedDevices?: number;
+  revokedMasterKeys?: number;
+  recoveryOnboardingToken?: string;
+  attemptsLeft?: number;
+  lockedOut?: boolean;
+  remainingSeconds?: number;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/recovery/execute', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        attemptsLeft: data.attemptsLeft,
+        lockedOut: Boolean(data.lockedOut),
+        remainingSeconds: data.remainingSeconds,
+        error: data.error || 'تعذر تنفيذ استعادة الملكية الطارئة.',
+      };
+    }
+    clearOwnerSecuritySession();
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بخادم استعادة الطوارئ.' };
+  }
+}
+

@@ -1,5 +1,19 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Shield, Lock, AlertTriangle, CheckCircle, RefreshCw, LayoutDashboard } from 'lucide-react';
+import {
+  Shield,
+  Lock,
+  AlertTriangle,
+  CheckCircle,
+  RefreshCw,
+  LayoutDashboard,
+  Fingerprint,
+  Smartphone,
+  Mail,
+  KeyRound,
+  Loader2,
+  Check,
+  X,
+} from 'lucide-react';
 import emailjs from '@emailjs/browser';
 import {
   setOwnerUnlocked,
@@ -12,6 +26,19 @@ import {
   updatePinServer,
   clearPendingVaultGateToken,
   hasPendingVaultGateToken,
+  obtainMasterKeyStepUpProof,
+  createCrossDeviceMasterKeyChallenge,
+  pollMasterKeyApprovalStatus,
+  completeMasterKeyApprovalLogin,
+  authenticateMasterKeyPhoneQueue,
+  decideMasterKeyApprovalServer,
+  sendFallbackOtpServer,
+  verifyFallbackOtpServer,
+  fetchPublicRecoveryStatus,
+  initiateEmergencyRecoveryServer,
+  executeEmergencyRecoveryServer,
+  registerMasterKeyFlow,
+  type PendingMasterKeyApprovalSummary,
 } from '../../lib/security';
 
 const EMAILJS_SERVICE_ID = import.meta.env.VITE_EMAILJS_SERVICE_ID || 'YOUR_SERVICE_ID';
@@ -19,6 +46,8 @@ const EMAILJS_TEMPLATE_ID = import.meta.env.VITE_EMAILJS_TEMPLATE_ID || 'YOUR_TE
 const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY || 'YOUR_PUBLIC_KEY';
 
 const SESSION_DURATION = 15 * 60 * 1000;
+
+type VaultModalView = 'pin' | 'change_pin' | 'awaiting_approval' | 'phone_queue' | 'recovery';
 
 interface OwnerSecurityRoomProps {
   onUnlockSuccess?: () => void;
@@ -29,12 +58,12 @@ interface OwnerSecurityRoomProps {
 export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOpenNonce = 0 }: OwnerSecurityRoomProps) {
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [modalView, setModalView] = useState<VaultModalView>('pin');
 
   const [pin, setPin] = useState<string[]>(['', '', '', '', '', '']);
   const [confirmPin, setConfirmPin] = useState<string[]>(['', '', '', '', '', '']);
   const [oldPin, setOldPin] = useState<string[]>(['', '', '', '', '', '']);
 
-  const [isChangeMode, setIsChangeMode] = useState(false);
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [loading, setLoading] = useState(false);
@@ -44,19 +73,78 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
   const [lockoutTime, setLockoutTime] = useState(0);
   const wasUnlockedRef = useRef(false);
 
-  const openModal = (changeMode = false, initialError = '') => {
+  // Pending login Master Key approval state
+  const [pendingApproval, setPendingApproval] = useState<{
+    approvalId: string;
+    pollSecret: string;
+    challenge: string;
+    expiresAt: string;
+    emailMasked?: string;
+    hasActiveMasterKey?: boolean;
+    canUseEmailFallback?: boolean;
+  } | null>(null);
+  const [trustDeviceLabel, setTrustDeviceLabel] = useState('');
+  const [fallbackChallengeId, setFallbackChallengeId] = useState('');
+  const [fallbackOtp, setFallbackOtp] = useState('');
+  const approvalPollRef = useRef<number | null>(null);
+
+  // PIN Change Master Key Step-Up state
+  const [pinChangeRemoteChallenge, setPinChangeRemoteChallenge] = useState<{
+    approvalId: string;
+    pollSecret: string;
+    oldPin: string;
+    newPin: string;
+  } | null>(null);
+
+  // Phone Queue Approval Mode (Samsung Galaxy A05)
+  const [phoneAuthToken, setPhoneAuthToken] = useState('');
+  const [phoneQueueItems, setPhoneQueueItems] = useState<PendingMasterKeyApprovalSummary[]>([]);
+
+  // Independent Emergency Owner Recovery state
+  const [recoveryInfo, setRecoveryInfo] = useState<{
+    ownerEmailMasked?: string;
+    emailDeliveryConfigured?: boolean;
+    hasActiveMasterKey?: boolean;
+    hasSecondaryRecovery?: boolean;
+  } | null>(null);
+  const [recoveryChallengeId, setRecoveryChallengeId] = useState('');
+  const [recoveryEmailOtp, setRecoveryEmailOtp] = useState('');
+  const [recoveryCodeInput, setRecoveryCodeInput] = useState('');
+  const [recoveryPassphraseInput, setRecoveryPassphraseInput] = useState('');
+  const [recoveryNewPin, setRecoveryNewPin] = useState('');
+  const [recoveryNewAccessCode, setRecoveryNewAccessCode] = useState('');
+  const [recoveryOnboardingToken, setRecoveryOnboardingToken] = useState('');
+
+  const stopPolling = () => {
+    if (approvalPollRef.current) {
+      window.clearInterval(approvalPollRef.current);
+      approvalPollRef.current = null;
+    }
+  };
+
+  const openModal = (view: VaultModalView = 'pin', initialError = '') => {
+    stopPolling();
     setIsModalOpen(true);
-    setIsChangeMode(changeMode);
+    setModalView(view);
     setError(initialError);
     setSuccessMsg('');
     setPin(['', '', '', '', '', '']);
     setConfirmPin(['', '', '', '', '', '']);
     setOldPin(['', '', '', '', '', '']);
+    setPinChangeRemoteChallenge(null);
 
-    setTimeout(() => {
-      const firstInputId = changeMode ? 'old-pin-0' : 'pin-0';
-      document.getElementById(firstInputId)?.focus();
-    }, 150);
+    if (view === 'recovery') {
+      void fetchPublicRecoveryStatus().then((st) => {
+        if (st.success) setRecoveryInfo(st);
+      });
+    }
+
+    if (view === 'pin' || view === 'change_pin') {
+      setTimeout(() => {
+        const firstInputId = view === 'change_pin' ? 'old-pin-0' : 'pin-0';
+        document.getElementById(firstInputId)?.focus();
+      }, 150);
+    }
   };
 
   useEffect(() => {
@@ -106,13 +194,14 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       }
 
       if (active && hasPendingVaultGateToken()) {
-        openModal(false);
+        openModal('pin');
       }
     };
 
     void syncInitialSession();
     return () => {
       active = false;
+      stopPolling();
     };
   }, []);
 
@@ -121,7 +210,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       if (isUnlocked) {
         if (onUnlockSuccess) onUnlockSuccess();
       } else if (hasPendingVaultGateToken()) {
-        openModal(false);
+        openModal('pin');
       }
     }
   }, [vaultOpenNonce, isUnlocked]);
@@ -131,21 +220,31 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       if (isUnlocked) {
         if (onUnlockSuccess) onUnlockSuccess();
       } else if (hasPendingVaultGateToken()) {
-        openModal(false);
+        openModal('pin');
       }
+    };
+    const handleOpenRecoveryEvent = () => {
+      openModal('recovery');
+    };
+    const handleOpenPhoneQueueEvent = () => {
+      openModal('phone_queue');
     };
     const handleSessionExpired = () => {
       const hadActiveSession = wasUnlockedRef.current;
       wasUnlockedRef.current = false;
       setIsUnlocked(false);
       if (hadActiveSession) {
-        openModal(false, 'انتهت جلسة الخادم (أو أُعيد تشغيل الخادم). أدخل رمز الـ PIN لتنشيط الجلسة ومتابعة التعديل.');
+        openModal('pin', 'انتهت جلسة الخادم (أو أُعيد تشغيل الخادم). أدخل رمز الـ PIN لتنشيط الجلسة ومتابعة التعديل.');
       }
     };
     window.addEventListener('open_echox_vault', handleOpenVaultEvent);
+    window.addEventListener('open_echox_recovery', handleOpenRecoveryEvent);
+    window.addEventListener('open_echox_phone_approve', handleOpenPhoneQueueEvent);
     window.addEventListener('echox_session_expired', handleSessionExpired);
     return () => {
       window.removeEventListener('open_echox_vault', handleOpenVaultEvent);
+      window.removeEventListener('open_echox_recovery', handleOpenRecoveryEvent);
+      window.removeEventListener('open_echox_phone_approve', handleOpenPhoneQueueEvent);
       window.removeEventListener('echox_session_expired', handleSessionExpired);
     };
   }, [isUnlocked, onUnlockSuccess]);
@@ -168,14 +267,17 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       return;
     }
 
-    const templateParams = {
-      alert_type: type,
-      time: new Date().toLocaleString('ar-TN'),
-      details,
-    };
-
     emailjs
-      .send(EMAILJS_SERVICE_ID, EMAILJS_TEMPLATE_ID, templateParams, EMAILJS_PUBLIC_KEY)
+      .send(
+        EMAILJS_SERVICE_ID,
+        EMAILJS_TEMPLATE_ID,
+        {
+          alert_type: type,
+          time: new Date().toLocaleString('ar-TN'),
+          details,
+        },
+        EMAILJS_PUBLIC_KEY
+      )
       .catch((err) => console.warn('EmailJS notice:', err));
   };
 
@@ -208,7 +310,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
   ) => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      handleConfirmSubmit();
+      void handleConfirmSubmit();
       return;
     }
     if (e.key === 'Backspace') {
@@ -221,11 +323,42 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     }
   };
 
+  const startApprovalPolling = (approvalId: string, pollSecret: string) => {
+    stopPolling();
+    approvalPollRef.current = window.setInterval(async () => {
+      const st = await pollMasterKeyApprovalStatus(approvalId, pollSecret);
+      if (!st.success) return;
+      if (st.status === 'approved') {
+        stopPolling();
+        const completed = await completeMasterKeyApprovalLogin({
+          approvalId,
+          pollSecret,
+          trustDeviceName: trustDeviceLabel.trim() || undefined,
+        });
+        if (completed.success) {
+          setPendingApproval(null);
+          sendEmailAlert('دخول موثق بموافقة Master Key', 'تمت موافقة الهاتف الرئيسي على الجهاز الجديد.');
+          unlockVault();
+        } else {
+          setError(completed.error || 'تعذر إكمال الدخول بعد الموافقة.');
+        }
+      } else if (st.status === 'rejected') {
+        stopPolling();
+        setPendingApproval(null);
+        setError('تم رفض طلب الدخول من هاتف المالك الرئيسي (Samsung Galaxy A05).');
+      } else if (st.status === 'expired') {
+        stopPolling();
+        setPendingApproval(null);
+        setError('انتهت مهلة موافقة المفتاح الرئيسي. أعد المحاولة من جديد.');
+      }
+    }, 2000);
+  };
+
   const handleConfirmSubmit = async () => {
     if (lockoutTime > 0 || loading) return;
     const enteredPin = pin.join('');
 
-    if (isChangeMode) {
+    if (modalView === 'change_pin') {
       const enteredOldPin = oldPin.join('');
       const confirmedPinStr = confirmPin.join('');
 
@@ -243,7 +376,64 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
 
       setLoading(true);
       setError('');
-      const updateResult = await updatePinServer(enteredOldPin, enteredPin);
+      let updateResult = await updatePinServer(enteredOldPin, enteredPin);
+
+      if (!updateResult.success && updateResult.requiresMasterKeyAuth) {
+        // Attempt direct Master Key biometric step-up first if on Samsung Galaxy A05
+        const stepUp = await obtainMasterKeyStepUpProof('update_pin');
+        if (stepUp.success && stepUp.masterKeyProof) {
+          updateResult = await updatePinServer(enteredOldPin, enteredPin, {
+            masterKeyProof: stepUp.masterKeyProof,
+          });
+        } else {
+          // Otherwise open remote approval request for Master Key phone
+          const ch = await createCrossDeviceMasterKeyChallenge('update_pin');
+          setLoading(false);
+          if (!ch.success || !ch.approvalId || !ch.pollSecret) {
+            setError(ch.error || updateResult.error || 'يتطلب تغيير PIN موافقة المفتاح الرئيسي.');
+            return;
+          }
+          setPinChangeRemoteChallenge({
+            approvalId: ch.approvalId,
+            pollSecret: ch.pollSecret,
+            oldPin: enteredOldPin,
+            newPin: enteredPin,
+          });
+          setSuccessMsg('بانتظار موافقة هاتف Samsung Galaxy A05 على تغيير رمز PIN...');
+          stopPolling();
+          approvalPollRef.current = window.setInterval(async () => {
+            const st = await pollMasterKeyApprovalStatus(ch.approvalId!, ch.pollSecret!);
+            if (st.success && st.status === 'approved') {
+              stopPolling();
+              const comp = await completeMasterKeyApprovalLogin({
+                approvalId: ch.approvalId!,
+                pollSecret: ch.pollSecret!,
+              });
+              if (comp.success && comp.masterKeyProof) {
+                const retryRes = await updatePinServer(enteredOldPin, enteredPin, {
+                  masterKeyProof: comp.masterKeyProof,
+                });
+                if (retryRes.success) {
+                  setPinChangeRemoteChallenge(null);
+                  setSuccessMsg(retryRes.message || 'تم تغيير رمز الحماية بنجاح بعد موافقة المفتاح الرئيسي ✓');
+                  setTimeout(() => {
+                    setModalView('pin');
+                    setIsModalOpen(false);
+                  }, 1100);
+                } else {
+                  setError(retryRes.error || 'فشل حفظ الـ PIN الجديد.');
+                }
+              }
+            } else if (st.status === 'rejected' || st.status === 'expired') {
+              stopPolling();
+              setPinChangeRemoteChallenge(null);
+              setError('تم رفض أو انتهاء مهلة موافقة المفتاح الرئيسي.');
+            }
+          }, 2000);
+          return;
+        }
+      }
+
       setLoading(false);
 
       if (!updateResult.success) {
@@ -256,7 +446,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       sendEmailAlert('تغيير رمز الحماية', 'تم تغيير رمز PIN لمركز التحكم بنجاح.');
 
       setTimeout(() => {
-        setIsChangeMode(false);
+        setModalView('pin');
         setIsModalOpen(false);
       }, 1000);
       return;
@@ -271,6 +461,23 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     setLoading(true);
     setError('');
     const serverResult = await verifyPinServer(enteredPin);
+
+    if (serverResult.requiresMasterKeyApproval && serverResult.approvalId && serverResult.pollSecret && serverResult.challenge) {
+      setAttempts(0);
+      setLoading(false);
+      setPendingApproval({
+        approvalId: serverResult.approvalId,
+        pollSecret: serverResult.pollSecret,
+        challenge: serverResult.challenge,
+        expiresAt: serverResult.expiresAt || '',
+        emailMasked: serverResult.emailMasked,
+        hasActiveMasterKey: serverResult.hasActiveMasterKey,
+        canUseEmailFallback: serverResult.canUseEmailFallback,
+      });
+      setModalView('awaiting_approval');
+      startApprovalPolling(serverResult.approvalId, serverResult.pollSecret);
+      return;
+    }
 
     if (serverResult.success) {
       setAttempts(0);
@@ -303,15 +510,184 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     setLoading(false);
   };
 
+  const handleDirectSignWithThisPhone = async () => {
+    if (!pendingApproval) return;
+    setLoading(true);
+    setError('');
+    const dec = await decideMasterKeyApprovalServer({
+      approval: {
+        approvalId: pendingApproval.approvalId,
+        kind: 'device_login',
+        challenge: pendingApproval.challenge,
+        requestDevice: { defaultName: 'Current Phone', deviceType: 'mobile', browser: '', userAgentSummary: '', ip: '' },
+        status: 'pending',
+        trustDeviceRequested: true,
+        createdAt: new Date().toISOString(),
+        expiresAt: pendingApproval.expiresAt,
+      },
+      decision: 'approve',
+      trustDevice: true,
+    });
+    if (!dec.success) {
+      setLoading(false);
+      setError(dec.error || 'تعذر توقيع الموافقة من هذا الجهاز.');
+      return;
+    }
+    stopPolling();
+    const completed = await completeMasterKeyApprovalLogin({
+      approvalId: pendingApproval.approvalId,
+      pollSecret: pendingApproval.pollSecret,
+      trustDeviceName: trustDeviceLabel.trim() || 'Samsung Galaxy A05 (Master Key)',
+    });
+    setLoading(false);
+    if (!completed.success) {
+      setError(completed.error || 'تعذر إكمال الدخول.');
+      return;
+    }
+    setPendingApproval(null);
+    unlockVault();
+  };
+
+  const handleSendFallbackOtp = async () => {
+    setLoading(true);
+    setError('');
+    const res = await sendFallbackOtpServer();
+    setLoading(false);
+    if (!res.success) {
+      setError(res.error || 'تعذر إرسال رمز البريد.');
+      return;
+    }
+    setFallbackChallengeId(res.challengeId || '');
+    setSuccessMsg(`تم إرسال رمز التحقق إلى ${res.emailMasked || 'بريد المالك'}.`);
+  };
+
+  const handleVerifyFallbackOtp = async () => {
+    if (!pendingApproval || !fallbackChallengeId || !fallbackOtp.trim()) return;
+    setLoading(true);
+    setError('');
+    const res = await verifyFallbackOtpServer({
+      approvalId: pendingApproval.approvalId,
+      pollSecret: pendingApproval.pollSecret,
+      challengeId: fallbackChallengeId,
+      emailOtp: fallbackOtp.trim(),
+    });
+    setLoading(false);
+    if (!res.success) {
+      setError(res.error || 'رمز التحقق عبر البريد غير صحيح.');
+      return;
+    }
+    setSuccessMsg('تم تأكيد البريد بنجاح! جاري فتح الجلسة...');
+  };
+
+  const handleOpenPhoneQueue = async () => {
+    setLoading(true);
+    setError('');
+    setSuccessMsg('');
+    const authRes = await authenticateMasterKeyPhoneQueue();
+    setLoading(false);
+    if (!authRes.success || !authRes.phoneAuthToken) {
+      setError(authRes.error || 'تعذر التحقق من هوية المفتاح الرئيسي على هذا الهاتف.');
+      return;
+    }
+    setPhoneAuthToken(authRes.phoneAuthToken);
+    setPhoneQueueItems(authRes.pendingApprovals || []);
+    setSuccessMsg('تم التحقق من هوية هاتف Samsung Galaxy A05 بنجاح ✓');
+  };
+
+  const handlePhoneQueueDecision = async (
+    item: PendingMasterKeyApprovalSummary,
+    decision: 'approve' | 'reject',
+    trustDevice: boolean
+  ) => {
+    setLoading(true);
+    setError('');
+    const res = await decideMasterKeyApprovalServer({
+      approval: item,
+      decision,
+      trustDevice,
+      phoneAuthToken,
+    });
+    setLoading(false);
+    if (!res.success) {
+      setError(res.error || 'تعذر تنفيذ قرار المفتاح الرئيسي.');
+      return;
+    }
+    setPhoneQueueItems((prev) => prev.filter((x) => x.approvalId !== item.approvalId));
+    setSuccessMsg(res.message || 'تم تنفيذ القرار بنجاح ✓');
+  };
+
+  const handleInitiateEmergencyRecovery = async () => {
+    setLoading(true);
+    setError('');
+    const res = await initiateEmergencyRecoveryServer();
+    setLoading(false);
+    if (!res.success) {
+      setError(res.error || 'تعذر بدء استعادة الطوارئ.');
+      return;
+    }
+    setRecoveryChallengeId(res.challengeId || '');
+    setSuccessMsg(
+      res.delivery?.delivered
+        ? `تم إرسال رمز طوارئ إلى ${res.emailMasked}.`
+        : 'تم فتح جلسة الاستعادة الطارئة — أدخل رمز الاستعادة أو عبارة المالك المستقلة.'
+    );
+  };
+
+  const handleExecuteEmergencyRecovery = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoading(true);
+    setError('');
+    const res = await executeEmergencyRecoveryServer({
+      challengeId: recoveryChallengeId || undefined,
+      emailOtp: recoveryEmailOtp.trim() || undefined,
+      recoveryCode: recoveryCodeInput.trim() || undefined,
+      ownerPassphrase: recoveryPassphraseInput.trim() || undefined,
+      newPin: recoveryNewPin.trim(),
+      newAccessCode: recoveryNewAccessCode.trim(),
+      revokeAllTrustedDevices: true,
+      revokeLostMasterKeys: true,
+    });
+    setLoading(false);
+    if (!res.success) {
+      setError(res.error || 'فشل التحقق من عوامل استعادة المالك.');
+      triggerShake();
+      return;
+    }
+    setRecoveryOnboardingToken(res.recoveryOnboardingToken || '');
+    setSuccessMsg(res.message || 'تمت استعادة ملكية المنصة وإبطال جميع الجلسات والمفاتيح السابقة بنجاح ✓');
+  };
+
+  const handleRegisterReplacementMasterKeyAfterRecovery = async () => {
+    if (!recoveryOnboardingToken) return;
+    setLoading(true);
+    setError('');
+    const res = await registerMasterKeyFlow({
+      label: 'NIAPOLOR Replacement Master Key',
+      deviceModelLabel: 'Samsung Galaxy A05 (Replacement)',
+      osLabel: 'Android 15',
+      isReplacement: true,
+      recoveryOnboardingToken,
+    });
+    setLoading(false);
+    if (!res.success) {
+      setError(res.error || 'تعذر تسجيل المفتاح الرئيسي البديل.');
+      return;
+    }
+    setRecoveryOnboardingToken('');
+    setSuccessMsg('تم تسجيل المفتاح الرئيسي البديل بنجاح! يمكنك الآن الدخول بالشيفرة ورمز الـ PIN الجديدين.');
+  };
+
   const triggerShake = () => {
     setShake(true);
     setTimeout(() => setShake(false), 500);
   };
 
   const unlockVault = () => {
+    stopPolling();
     wasUnlockedRef.current = true;
     setIsUnlocked(true);
     setIsModalOpen(false);
+    setModalView('pin');
 
     const sessionPayload = {
       unlocked: true,
@@ -381,7 +757,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
 
         <button
           type="button"
-          onClick={() => openModal(true)}
+          onClick={() => openModal('change_pin')}
           className="bg-white/5 hover:bg-white/10 text-gray-300 px-2.5 py-1.5 rounded-xl transition border border-white/10 flex items-center gap-1 cursor-pointer"
         >
           <RefreshCw className="w-3 h-3 text-[#F59E0B]" />
@@ -403,96 +779,374 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
   if (!isModalOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 backdrop-blur-xl p-4 animate-fadeIn">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/85 backdrop-blur-xl p-4 animate-fadeIn overflow-y-auto">
       <div
-        className={`relative w-full max-w-md bg-[#0A0A0F] border border-[#F59E0B]/30 rounded-2xl p-6 sm:p-8 shadow-2xl text-white ${
+        className={`relative w-full max-w-md bg-[#0A0A0F] border border-[#F59E0B]/30 rounded-2xl p-6 sm:p-8 shadow-2xl text-white my-auto ${
           shake ? 'animate-shake' : ''
         }`}
       >
-        <div className="flex flex-col items-center mb-6">
+        <div className="flex flex-col items-center mb-5 text-center">
           <div className="w-12 h-12 rounded-2xl bg-[#F59E0B]/10 border border-[#F59E0B]/30 flex items-center justify-center text-[#F59E0B] mb-3 shadow-inner">
-            <Shield className="w-6 h-6" />
+            {modalView === 'phone_queue' || modalView === 'awaiting_approval' ? (
+              <Fingerprint className="w-6 h-6" />
+            ) : modalView === 'recovery' ? (
+              <KeyRound className="w-6 h-6" />
+            ) : (
+              <Shield className="w-6 h-6" />
+            )}
           </div>
           <h2 className="text-lg font-bold tracking-wider text-white">NIAPOLOR VAULT</h2>
           <p className="text-xs text-gray-400 mt-1">
-            {isChangeMode ? 'تغيير رمز الـ PIN الحالي' : 'أدخل رمز الـ PIN السري للمتابعة إلى مركز التحكم'}
+            {modalView === 'change_pin'
+              ? 'تغيير رمز الـ PIN الحالي'
+              : modalView === 'awaiting_approval'
+              ? 'تأكيد الجهاز عبر المفتاح الرئيسي (Samsung Galaxy A05)'
+              : modalView === 'phone_queue'
+              ? 'وضع الهاتف الرئيسي: الموافقة التشفيرية على الأجهزة'
+              : modalView === 'recovery'
+              ? 'استعادة الملكية الطارئة المستقلة (Owner Recovery)'
+              : 'أدخل رمز الـ PIN السري للمتابعة إلى مركز التحكم'}
           </p>
         </div>
 
-        <div className="space-y-4">
-          {isChangeMode && (
+        {/* VIEW 1 & 2: PIN Entry or PIN Change */}
+        {(modalView === 'pin' || modalView === 'change_pin') && (
+          <div className="space-y-4">
+            {modalView === 'change_pin' && (
+              <div>
+                <label className="block text-xs font-semibold text-gray-400 mb-2 text-center">الرمز القديم</label>
+                <div className="flex justify-center gap-2" dir="ltr">
+                  {oldPin.map((digit, idx) => (
+                    <input
+                      key={idx}
+                      id={`old-pin-${idx}`}
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={1}
+                      value={digit}
+                      onChange={(e) => handlePinChange(idx, e.target.value, 'old')}
+                      onKeyDown={(e) => handleKeyDownInput(idx, e, 'old')}
+                      className="w-10 h-11 text-center text-lg font-bold bg-[#111118] border border-white/10 rounded-xl focus:border-[#F59E0B] outline-none text-[#F59E0B] font-mono shadow-inner"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div>
-              <label className="block text-xs font-semibold text-gray-400 mb-2 text-center">الرمز القديم</label>
+              <label className="block text-xs font-semibold text-gray-400 mb-2 text-center">
+                {modalView === 'change_pin' ? 'الرمز الجديد' : 'رمز الـ PIN'}
+              </label>
               <div className="flex justify-center gap-2" dir="ltr">
-                {oldPin.map((digit, idx) => (
+                {pin.map((digit, idx) => (
                   <input
                     key={idx}
-                    id={`old-pin-${idx}`}
+                    id={`pin-${idx}`}
                     type="password"
                     inputMode="numeric"
                     maxLength={1}
                     value={digit}
-                    onChange={(e) => handlePinChange(idx, e.target.value, 'old')}
-                    onKeyDown={(e) => handleKeyDownInput(idx, e, 'old')}
+                    disabled={lockoutTime > 0}
+                    onChange={(e) => handlePinChange(idx, e.target.value, 'pin')}
+                    onKeyDown={(e) => handleKeyDownInput(idx, e, 'pin')}
                     className="w-10 h-11 text-center text-lg font-bold bg-[#111118] border border-white/10 rounded-xl focus:border-[#F59E0B] outline-none text-[#F59E0B] font-mono shadow-inner"
                   />
                 ))}
               </div>
             </div>
-          )}
 
-          <div>
-            <label className="block text-xs font-semibold text-gray-400 mb-2 text-center">
-              {isChangeMode ? 'الرمز الجديد' : 'رمز الـ PIN'}
-            </label>
-            <div className="flex justify-center gap-2" dir="ltr">
-              {pin.map((digit, idx) => (
-                <input
-                  key={idx}
-                  id={`pin-${idx}`}
-                  type="password"
-                  inputMode="numeric"
-                  maxLength={1}
-                  value={digit}
-                  disabled={lockoutTime > 0}
-                  onChange={(e) => handlePinChange(idx, e.target.value, 'pin')}
-                  onKeyDown={(e) => handleKeyDownInput(idx, e, 'pin')}
-                  className="w-10 h-11 text-center text-lg font-bold bg-[#111118] border border-white/10 rounded-xl focus:border-[#F59E0B] outline-none text-[#F59E0B] font-mono shadow-inner"
-                />
-              ))}
-            </div>
+            {modalView === 'change_pin' && (
+              <div>
+                <label className="block text-xs font-semibold text-gray-400 mb-2 text-center mt-3">تأكيد الرمز الجديد</label>
+                <div className="flex justify-center gap-2" dir="ltr">
+                  {confirmPin.map((digit, idx) => (
+                    <input
+                      key={idx}
+                      id={`pin-conf-${idx}`}
+                      type="password"
+                      inputMode="numeric"
+                      maxLength={1}
+                      value={digit}
+                      onChange={(e) => handlePinChange(idx, e.target.value, 'confirm')}
+                      onKeyDown={(e) => handleKeyDownInput(idx, e, 'confirm')}
+                      className="w-10 h-11 text-center text-lg font-bold bg-[#111118] border border-white/10 rounded-xl focus:border-[#F59E0B] outline-none text-[#F59E0B] font-mono shadow-inner"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {pinChangeRemoteChallenge && (
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-300 text-center space-y-1">
+                <Loader2 className="w-4 h-4 animate-spin mx-auto" />
+                <p>طلب تغيير الـ PIN بانتظار موافقة Samsung Galaxy A05...</p>
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={loading || lockoutTime > 0}
+              onClick={() => void handleConfirmSubmit()}
+              className="w-full mt-5 py-3 rounded-xl bg-[#F59E0B] text-black font-bold text-sm hover:bg-[#F59E0B]/90 disabled:opacity-50 transition shadow-lg shadow-[#F59E0B]/20 cursor-pointer"
+            >
+              {loading ? 'جاري التحقق عبر الخادم...' : modalView === 'change_pin' ? 'تأكيد وتغيير الرمز' : 'تأكيد ودخول'}
+            </button>
+
+            {modalView === 'pin' && (
+              <div className="pt-2 flex flex-col gap-2 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => openModal('phone_queue')}
+                  className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-gray-200 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Smartphone className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <span>وضع الهاتف الرئيسي: الموافقة على جهاز معلق</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openModal('recovery')}
+                  className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-amber-400 flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>استعادة ملكية المالك الطارئة (فقدان الجهاز أو الرمز)</span>
+                </button>
+              </div>
+            )}
           </div>
+        )}
 
-          {isChangeMode && (
+        {/* VIEW 3: Awaiting Cross-Device Master Key Approval */}
+        {modalView === 'awaiting_approval' && pendingApproval && (
+          <div className="space-y-4">
+            <div className="p-4 rounded-xl bg-white/5 border border-[#F59E0B]/30 text-center space-y-2">
+              <Loader2 className="w-6 h-6 text-[#F59E0B] animate-spin mx-auto" />
+              <p className="text-xs font-bold text-white">
+                {pendingApproval.hasActiveMasterKey
+                  ? 'بانتظار موافقة وتوقيع المفتاح الرئيسي (Samsung Galaxy A05)'
+                  : 'هذا الجهاز غير مسجل في قائمة الأجهزة الموثوقة'}
+              </p>
+              <p className="text-[11px] text-gray-400 leading-relaxed">
+                {pendingApproval.hasActiveMasterKey
+                  ? 'افتح NIAPOLOR على هاتفك الرئيسي Samsung Galaxy A05 واضغط «وضع الهاتف الرئيسي: الموافقة على جهاز معلق» ثم وقّع بالبصمة.'
+                  : 'يلزم تأكيد الدخول عبر بريد المالك أو من الهاتف الرئيسي.'}
+              </p>
+            </div>
+
             <div>
-              <label className="block text-xs font-semibold text-gray-400 mb-2 text-center mt-3">تأكيد الرمز الجديد</label>
-              <div className="flex justify-center gap-2" dir="ltr">
-                {confirmPin.map((digit, idx) => (
-                  <input
-                    key={idx}
-                    id={`pin-conf-${idx}`}
-                    type="password"
-                    inputMode="numeric"
-                    maxLength={1}
-                    value={digit}
-                    onChange={(e) => handlePinChange(idx, e.target.value, 'confirm')}
-                    onKeyDown={(e) => handleKeyDownInput(idx, e, 'confirm')}
-                    className="w-10 h-11 text-center text-lg font-bold bg-[#111118] border border-white/10 rounded-xl focus:border-[#F59E0B] outline-none text-[#F59E0B] font-mono shadow-inner"
-                  />
+              <label className="block text-[11px] text-gray-400 mb-1">اسم الجهاز عند الحفظ كجهاز موثوق (اختياري)</label>
+              <input
+                type="text"
+                value={trustDeviceLabel}
+                onChange={(e) => setTrustDeviceLabel(e.target.value)}
+                placeholder="مثال: حاسوب المكتب الشخصي"
+                className="w-full text-xs py-2.5 px-3 rounded-xl bg-[#111118] border border-white/10 text-white"
+              />
+            </div>
+
+            {pendingApproval.hasActiveMasterKey && (
+              <button
+                type="button"
+                disabled={loading}
+                onClick={() => void handleDirectSignWithThisPhone()}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#F59E0B] text-black text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Fingerprint className="w-4 h-4" />
+                <span>التوقيع مباشرة بهذا الهاتف (Samsung Galaxy A05)</span>
+              </button>
+            )}
+
+            {pendingApproval.canUseEmailFallback && (
+              <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleSendFallbackOtp()}
+                  className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <span>إرسال رمز تحقق لبريد المالك ({pendingApproval.emailMasked})</span>
+                </button>
+                {fallbackChallengeId && (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={fallbackOtp}
+                      onChange={(e) => setFallbackOtp(e.target.value)}
+                      placeholder="OTP 6 أرقام..."
+                      dir="ltr"
+                      className="flex-1 text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleVerifyFallbackOtp()}
+                      className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                    >
+                      تأكيد
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* VIEW 4: Master Key Phone Approval Queue */}
+        {modalView === 'phone_queue' && (
+          <div className="space-y-4">
+            {!phoneAuthToken ? (
+              <div className="space-y-3">
+                <p className="text-xs text-gray-300 leading-relaxed text-center">
+                  قم بالتحقق الحيوي عبر نظام مفاتيح <strong className="text-white">Samsung Galaxy A05</strong> لعرض والموافقة على طلبات الدخول المعلقة من الأجهزة الأخرى.
+                </p>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleOpenPhoneQueue()}
+                  className="w-full py-3 px-4 rounded-xl bg-[#F59E0B] text-black text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Fingerprint className="w-4 h-4" />
+                  <span>{loading ? 'جاري التحقق الحيوي...' : 'فتح قائمة الطلبات بالبصمة / قفل الشاشة'}</span>
+                </button>
+              </div>
+            ) : phoneQueueItems.length === 0 ? (
+              <div className="p-4 rounded-xl bg-white/5 border border-white/10 text-xs text-gray-300 text-center">
+                لا توجد طلبات دخول معلقة حالياً.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-64 overflow-y-auto">
+                {phoneQueueItems.map((item) => (
+                  <div key={item.approvalId} className="p-3.5 rounded-xl bg-white/5 border border-[#F59E0B]/30 space-y-2">
+                    <div className="text-xs font-bold text-white">{item.requestDevice.defaultName}</div>
+                    <div className="text-[11px] font-mono text-gray-400">
+                      IP: {item.requestDevice.ip} · {item.requestDevice.browser} · {item.requestDevice.userAgentSummary}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handlePhoneQueueDecision(item, 'approve', false)}
+                        className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <Check className="w-3 h-3" />
+                        <span>موافقة بالبصمة</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handlePhoneQueueDecision(item, 'approve', true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-[#F59E0B] text-black text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>موافقة + حفظ الجهاز</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handlePhoneQueueDecision(item, 'reject', false)}
+                        className="px-2.5 py-1.5 rounded-lg bg-red-600/80 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>رفض</span>
+                      </button>
+                    </div>
+                  </div>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+          </div>
+        )}
 
-          <button
-            type="button"
-            disabled={loading || lockoutTime > 0}
-            onClick={handleConfirmSubmit}
-            className="w-full mt-5 py-3 rounded-xl bg-[#F59E0B] text-black font-bold text-sm hover:bg-[#F59E0B]/90 disabled:opacity-50 transition shadow-lg shadow-[#F59E0B]/20 cursor-pointer"
-          >
-            {loading ? 'جاري التحقق عبر الخادم...' : isChangeMode ? 'تأكيد وتغيير الرمز' : 'تأكيد ودخول'}
-          </button>
-        </div>
+        {/* VIEW 5: Independent Emergency Owner Recovery */}
+        {modalView === 'recovery' && (
+          <div className="space-y-3">
+            {recoveryOnboardingToken ? (
+              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-3 text-center">
+                <p className="text-xs font-bold text-emerald-300">
+                  تمت استعادة السيادة وإبطال جميع الجلسات والمفاتيح السابقة بنجاح ✓
+                </p>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleRegisterReplacementMasterKeyAfterRecovery()}
+                  className="w-full py-2.5 px-4 rounded-xl bg-[#F59E0B] text-black text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Fingerprint className="w-4 h-4" />
+                  <span>تسجيل هذا الهاتف كمفتاح رئيسي بديل الآن</span>
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={(e) => void handleExecuteEmergencyRecovery(e)} className="space-y-3">
+                <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-gray-300 leading-relaxed">
+                  بريد المالك المقفل: <strong className="font-mono text-white">{recoveryInfo?.ownerEmailMasked || '...'}</strong>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => void handleInitiateEmergencyRecovery()}
+                  className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5 text-[#F59E0B]" />
+                  <span>طلب رمز استعادة إلى البريد الرسمي</span>
+                </button>
+
+                {recoveryChallengeId && (
+                  <input
+                    type="text"
+                    value={recoveryEmailOtp}
+                    onChange={(e) => setRecoveryEmailOtp(e.target.value)}
+                    placeholder="رمز البريد الإلكتروني (6 أرقام)"
+                    dir="ltr"
+                    className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10 font-mono"
+                  />
+                )}
+
+                <input
+                  type="text"
+                  value={recoveryCodeInput}
+                  onChange={(e) => setRecoveryCodeInput(e.target.value)}
+                  placeholder="أو رمز الاستعادة الطارئ (AAAA-BBBB-CCCC)"
+                  dir="ltr"
+                  className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10 font-mono"
+                />
+
+                <input
+                  type="password"
+                  value={recoveryPassphraseInput}
+                  onChange={(e) => setRecoveryPassphraseInput(e.target.value)}
+                  placeholder="أو عبارة التحقق المستقلة للمالك"
+                  className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10"
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <input
+                    type="password"
+                    maxLength={6}
+                    value={recoveryNewPin}
+                    onChange={(e) => setRecoveryNewPin(e.target.value.replace(/\D/g, ''))}
+                    placeholder="PIN جديد (6 أرقام)"
+                    dir="ltr"
+                    className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10 font-mono"
+                  />
+                  <input
+                    type="password"
+                    value={recoveryNewAccessCode}
+                    onChange={(e) => setRecoveryNewAccessCode(e.target.value)}
+                    placeholder="شيفرة دخول سرية جديدة"
+                    className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full py-2.5 rounded-xl bg-[#F59E0B] text-black text-xs font-bold cursor-pointer"
+                >
+                  {loading ? 'جاري التنفيذ...' : 'استعادة الملكية وإلغاء الجلسات المخترقة'}
+                </button>
+              </form>
+            )}
+          </div>
+        )}
 
         {error && (
           <div className="mt-4 p-3 rounded-xl bg-red-500/10 border border-red-500/20 text-red-400 text-xs text-center flex items-center justify-center gap-2 font-medium">
@@ -514,10 +1168,27 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
           </div>
         )}
 
-        <div className="mt-6 flex items-center justify-end text-xs pt-2 border-t border-white/5">
+        <div className="mt-5 flex items-center justify-between text-xs pt-2 border-t border-white/5">
+          {modalView !== 'pin' && modalView !== 'change_pin' ? (
+            <button
+              type="button"
+              onClick={() => {
+                stopPolling();
+                setModalView('pin');
+                setError('');
+                setSuccessMsg('');
+              }}
+              className="text-[#F59E0B] hover:underline cursor-pointer"
+            >
+              العودة لشاشة PIN
+            </button>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
             onClick={() => {
+              stopPolling();
               setIsModalOpen(false);
               clearPendingVaultGateToken();
             }}

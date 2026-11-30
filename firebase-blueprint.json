@@ -94,6 +94,27 @@
         "createdAt": { "type": "string" }
       },
       "required": ["snapshotId", "kind", "payloadSha256", "createdAt"]
+    },
+    "OwnerProtectionVault": {
+      "title": "OwnerProtectionVault",
+      "description": "Server-only Advanced Owner Protection vault stored at echox_system_state/echox_owner_protection_vault (hashes only, never client-exposed)",
+      "type": "object",
+      "properties": {
+        "schemaVersion": { "type": "number" },
+        "ownerEmail": { "type": "string", "format": "email" },
+        "emailVerified": { "type": "boolean" },
+        "ownerIdentityInitialized": { "type": "boolean" },
+        "enforceTrustedDeviceVerification": { "type": "boolean" },
+        "independentPassphraseArgon2": { "type": "string" },
+        "recoveryCodes": { "type": "array" },
+        "masterKeys": { "type": "array" },
+        "pendingLoginApprovals": { "type": "array" },
+        "trustedDevices": { "type": "array" },
+        "adminSessions": { "type": "array" },
+        "securityNotifications": { "type": "array" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["schemaVersion", "ownerEmail", "ownerIdentityInitialized", "updatedAt"]
     }
   },
   "firestore": {
@@ -123,7 +144,7 @@
     },
     "/echox_system_state/{docId}": {
       "schema": { "$ref": "#/entities/SystemState" },
-      "description": "Server-only durable storage for storefront, security hashes, payments, chat, and notifications"
+      "description": "Server-only durable storage for storefront, security hashes, owner protection vault, payments, chat, and notifications"
     }
   }
 }

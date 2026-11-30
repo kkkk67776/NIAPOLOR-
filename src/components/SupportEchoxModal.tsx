@@ -82,7 +82,7 @@ export const SupportEchoxModal: React.FC = () => {
       if (res.ok && res.details) {
         setCcpDetails(res.details);
       } else {
-        setCcpError(res.error || 'تعذر تحميل بيانات التحويل البريدي.');
+        setCcpError(res.error || t.payments.ccpLoadError);
       }
     });
     return () => {
@@ -109,7 +109,7 @@ export const SupportEchoxModal: React.FC = () => {
     if (!file) return;
     const res = await readReceiptFileAsDataUrl(file);
     if (!res.ok) {
-      setErrorMsg(res.error || 'صيغة الصورة غير صالحة.');
+      setErrorMsg(res.error || t.payments.invalidReceiptImage);
       return;
     }
     setErrorMsg('');
@@ -153,7 +153,7 @@ export const SupportEchoxModal: React.FC = () => {
         ? {
             transferProof: {
               referenceNumber: proofRef.trim() || 'CCP-SUPPORT',
-              senderName: supporterName.trim() || 'داعم NIAPOLOR',
+              senderName: supporterName.trim() || t.payments.defaultSupporterSender,
               receiptImageDataUrl: proofImage || undefined,
             },
           }
@@ -455,7 +455,7 @@ export const SupportEchoxModal: React.FC = () => {
                     {ccpLoading ? (
                       <div className="flex items-center gap-2 text-[#7A756D] dark:text-[#8E8980]">
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        <span>جاري تحميل بيانات التحويل...</span>
+                        <span>{t.payments.loadingTransferDetails}</span>
                       </div>
                     ) : ccpError ? (
                       <p className="text-red-600 dark:text-red-400 font-bold">{ccpError}</p>
@@ -494,12 +494,12 @@ export const SupportEchoxModal: React.FC = () => {
                             type="text"
                             value={proofRef}
                             onChange={(e) => setProofRef(e.target.value)}
-                            placeholder="رقم وصل التحويل (اختياري)"
+                            placeholder={t.payments.receiptRefOptional}
                             className="w-full text-[11px] py-1.5 px-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418]"
                           />
                           <label className="flex items-center justify-center gap-1.5 py-1.5 px-2.5 rounded-xl border border-dashed border-[#D6D0C4] dark:border-[#32323C] hover:border-[#FF6B00] text-[11px] font-bold cursor-pointer">
                             <Upload className="w-3.5 h-3.5 text-[#FF6B00]" />
-                            <span>{proofImage ? 'تم إرفاق صورة الوصل ✓' : 'إرفاق صورة الوصل (اختياري)'}</span>
+                            <span>{proofImage ? t.payments.receiptAttached : t.payments.attachReceiptOptional}</span>
                             <input
                               type="file"
                               accept="image/jpeg,image/png,image/webp"

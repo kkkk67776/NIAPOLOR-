@@ -60,16 +60,21 @@ import {
   signCustomerSessionToken,
   verifyCustomerSessionToken,
   revokeCustomerSession,
+  getCustomerAccountsRecoverySnapshot,
+  restoreCustomerAccountsRecoverySnapshot,
 } from './server/customerEngine';
 import {
   getAdminLegalConsents,
+  getLegalConsentsRecoverySnapshot,
   hydrateLegalConsentsFromCloud,
   maskIpForAudit,
   recordLegalConsentEvent,
+  restoreLegalConsentsRecoverySnapshot,
   syncLegalConsentsIfStale,
   updatePrivacyRequestStatus,
   validateExplicitConsentPayload,
 } from './server/legalEngine';
+import { resolveLegalDisclosures } from './src/lib/legal';
 import {
   resolveCustomerLang,
   getCustomerAuthMessage,
@@ -94,6 +99,7 @@ import {
   getStoreRecoverySnapshot,
   restoreStoreRecoverySnapshot,
   initStorePaymentBridge,
+  updateLockedOwnerLoginEmailInStore,
 } from './server/storeEngine';
 import {
   atomicWriteJsonSync,
@@ -161,7 +167,9 @@ import {
   getMediaStorageStatus,
   MAX_PRODUCT_IMAGE_UPLOAD_BYTES,
   readStoredProductImage,
+  readStoredTransferReceipt,
   uploadVerifiedProductImage,
+  verifyTransferReceiptToken,
 } from './server/mediaStorage';
 import {
   getServerHmacStatus,
@@ -169,6 +177,55 @@ import {
   HmacSecretNotConfiguredError,
   requireServerHmacSecret,
 } from './server/hmacKey';
+import {
+  approvePendingLoginViaEmailOtpFallback,
+  buildTrustedDeviceCookieHeader,
+  checkMasterKeyApprovalStatus,
+  completeMasterKeyRegistration,
+  consumeApprovedMasterKeyRequest,
+  createEmailVerificationChallenge,
+  createMasterKeyRegistrationOptions,
+  createMasterKeyStepUpOptions,
+  createPendingMasterKeyApproval,
+  createPersistentAdminSession,
+  decideMasterKeyApproval,
+  generateAndStoreRecoveryCodes,
+  getLockedOwnerEmail,
+  getOwnerProtectionEnforcementState,
+  getOwnerSecurityCenterOverview,
+  hasActiveMasterKey,
+  hasSecondaryOwnerRecoveryFactor,
+  hydrateOwnerProtectionFromCloud,
+  inspectSignedSingleUseToken,
+  issueSignedSingleUseToken,
+  isMultiDeviceProtectionEnforced,
+  isPersistentSessionActive,
+  listPendingMasterKeyApprovals,
+  listPersistentAdminSessions,
+  maskEmailAddress,
+  notifyOwnerSecurityEvent,
+  recordEmergencyRecoveryCompletion,
+  registerTrustedDevice,
+  removeTrustedDevice,
+  renameTrustedDevice,
+  revokeAllPersistentSessions,
+  revokeMasterKey,
+  revokeSinglePersistentSession,
+  revokeTrustedDevice,
+  rotateSessionRefreshToken,
+  setIndependentOwnerPassphrase,
+  syncOwnerProtectionIfStale,
+  touchTrustedDeviceAccess,
+  TRUSTED_DEVICE_COOKIE_NAME,
+  updateOwnerProtectionSettings,
+  updateVerifiedOwnerEmail,
+  verifyAndConsumeEmailChallenge,
+  verifyAndConsumeSignedSingleUseToken,
+  verifyIndependentOwnerProof,
+  verifyMasterKeyStepUp,
+  verifyTrustedDeviceToken,
+} from './server/ownerProtectionEngine';
+import { getEmailDeliveryStatus } from './server/securityMailer';
 
 dotenv.config();
 
@@ -284,6 +341,46 @@ function buildSessionCookie(req: Request, value: string, maxAgeSeconds: number):
   const sameSite = https && isAiStudioPreviewRequest(req) ? 'None' : 'Lax';
   const secureFlag = https || sameSite === 'None' ? '; Secure' : '';
   return `__session=${value}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=${sameSite}; HttpOnly${secureFlag}`;
+}
+
+const REFRESH_TOKEN_COOKIE_NAME = 'niapolor_refresh';
+
+function buildRefreshCookie(req: Request, value: string, maxAgeSeconds: number): string {
+  const https = isHttpsRequest(req);
+  const sameSite = https && isAiStudioPreviewRequest(req) ? 'None' : 'Lax';
+  const secureFlag = https || sameSite === 'None' ? '; Secure' : '';
+  return `${REFRESH_TOKEN_COOKIE_NAME}=${value}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=${sameSite}; HttpOnly${secureFlag}`;
+}
+
+function getEffectiveRpId(req: Request): string {
+  const originHost = extractHostname(String(req.headers.origin || ''));
+  if (originHost) return originHost;
+  const authHost = resolveAuthoritativeHost(req);
+  if (authHost) return authHost;
+  const configured = extractHostname(process.env.SITE_URL || process.env.VITE_SITE_URL || '');
+  return configured || 'niapolor.pages.dev';
+}
+
+function getAllowedWebAuthnOrigins(req: Request): string[] {
+  const origins = new Set<string>();
+  const add = (val: unknown) => {
+    const raw = typeof val === 'string' ? val.trim().replace(/\/$/, '') : '';
+    if (!raw) return;
+    try {
+      const u = new URL(raw);
+      origins.add(`${u.protocol}//${u.host}`.toLowerCase());
+    } catch {}
+  };
+  add(req.headers.origin);
+  add(getRequestOrigin(req));
+  add(process.env.SITE_URL);
+  add(process.env.VITE_SITE_URL);
+  add('https://niapolor.pages.dev');
+  const host = (req.get('host') || '').trim();
+  if (host) {
+    add(`${isHttpsRequest(req) ? 'https' : 'http'}://${host}`);
+  }
+  return Array.from(origins);
 }
 
 function buildCustomerSessionCookie(req: Request, value: string, maxAgeSeconds: number): string {
@@ -471,7 +568,7 @@ app.use((req: Request, res: Response, next) => {
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      'Content-Type, Authorization, X-CSRF-Token, X-File-Name, X-Chat-Token, X-Tracking-Phone, X-Requested-With'
+      'Content-Type, Authorization, X-CSRF-Token, X-File-Name, X-Chat-Token, X-Tracking-Phone, X-Requested-With, X-Master-Key-Proof, X-Owner-Proof, X-Master-Key-Phone-Token'
     );
     if (req.method === 'OPTIONS') {
       return res.status(204).end();
@@ -487,7 +584,9 @@ app.use((req: Request, res: Response, next) => {
   const p = req.path.toLowerCase();
   res.setHeader(
     'Cross-Origin-Resource-Policy',
-    p.startsWith('/api/media/') || p.startsWith('/assets/') ? 'cross-origin' : 'same-site'
+    p.startsWith('/api/media/') || p.startsWith('/api/payments/receipts/') || p.startsWith('/assets/')
+      ? 'cross-origin'
+      : 'same-site'
   );
   if (isHttpsRequest(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
@@ -972,6 +1071,11 @@ function extractSessionTokenFromReq(req: Request): string {
   return '';
 }
 
+function isAuthorizedOwnerEmail(email: string): boolean {
+  const clean = (email || '').trim().toLowerCase();
+  return clean === OWNER_EMAIL || clean === getLockedOwnerEmail();
+}
+
 function resolveSessionRecord(req: Request): {
   rawSessionId: string;
   email: string;
@@ -984,7 +1088,7 @@ function resolveSessionRecord(req: Request): {
   const parsed = verifySignedSessionDetailed(cookieVal);
   if (!parsed) return null;
 
-  if (isSessionRevoked(parsed.sessionId)) {
+  if (isSessionRevoked(parsed.sessionId) || !isPersistentSessionActive(parsed.sessionId)) {
     activeSessions.delete(parsed.sessionId);
     return null;
   }
@@ -1007,7 +1111,7 @@ function resolveSessionRecord(req: Request): {
   // Rehydrate valid stateless v2 token after serverless/free-tier process restart (not revoked)
   if (parsed.expiresAt && parsed.codeVerified) {
     const restored = {
-      email: OWNER_EMAIL,
+      email: getLockedOwnerEmail() || OWNER_EMAIL,
       owner: true,
       codeVerified: true,
       expiresAt: parsed.expiresAt,
@@ -1158,7 +1262,7 @@ app.post('/api/createOwnerSession', (req: Request, res: Response) => {
 // 3.1 CSRF Token Mint for active authenticated Vault session
 app.get('/api/security/csrf', (req: Request, res: Response) => {
   const session = resolveSessionRecord(req);
-  if (!session || session.email !== OWNER_EMAIL || !session.owner || !session.codeVerified) {
+  if (!session || !isAuthorizedOwnerEmail(session.email) || !session.owner || !session.codeVerified) {
     return res.status(401).json({ success: false, error: 'جلسة غير نشطة.' });
   }
   const csrfToken = issueCsrfToken(session.rawSessionId);
@@ -1170,8 +1274,9 @@ app.get('/api/security/csrf', (req: Request, res: Response) => {
 // 4. owner/me (Route Guard Server Verification)
 app.get('/api/owner/me', async (req: Request, res: Response) => {
   await syncCentralSecurityIfStale(true).catch(() => {});
+  await syncOwnerProtectionIfStale(false).catch(() => {});
   const session = resolveSessionRecord(req);
-  if (!session || session.email !== OWNER_EMAIL || !session.owner) {
+  if (!session || !isAuthorizedOwnerEmail(session.email) || !session.owner) {
     return res.status(401).json({ authenticated: false, error: 'جلسة منتهية أو غير مصرح بها.' });
   }
 
@@ -1271,10 +1376,67 @@ app.post('/api/security/verifyCode', async (req: Request, res: Response) => {
   }
 });
 
-// 6. updateSecurityCode (Owner can change their PIN through Argon2id)
+async function verifySensitiveOwnerAuth(
+  req: Request,
+  res: Response
+): Promise<{ ok: boolean; method?: 'master_key' | 'owner_proof' | 'uninitialized_bootstrap' }> {
+  const state = getOwnerProtectionEnforcementState();
+  const mkToken = String(req.body?.masterKeyProof || req.headers['x-master-key-proof'] || '').trim();
+  const ownerProofToken = String(req.body?.ownerProofToken || req.headers['x-owner-proof'] || '').trim();
+  const secret = getHmacSecret();
+
+  if (mkToken) {
+    const mkRes = await verifyAndConsumeSignedSingleUseToken(mkToken, 'mkproof1', secret);
+    if (mkRes.valid) {
+      return { ok: true, method: 'master_key' };
+    }
+    res.status(403).json({
+      success: false,
+      requiresMasterKeyAuth: true,
+      hasActiveMasterKey: state.hasActiveMasterKey,
+      error: 'توقيع/إثبات المفتاح الرئيسي غير صالح أو منتهي الصلاحية أو مُستخدم مسبقاً.',
+    });
+    return { ok: false };
+  }
+
+  if (state.hasActiveMasterKey) {
+    res.status(403).json({
+      success: false,
+      requiresMasterKeyAuth: true,
+      hasActiveMasterKey: true,
+      error: 'تتطلب هذه العملية الحساسة موافقة وتوقيع المفتاح الرئيسي (Master Key — Samsung Galaxy A05). لا تكفي جلسة الإدارة أو الـ PIN.',
+    });
+    return { ok: false };
+  }
+
+  if (state.ownerIdentityInitialized || state.multiDeviceEnforced) {
+    if (ownerProofToken) {
+      const ownRes = await verifyAndConsumeSignedSingleUseToken(ownerProofToken, 'ownproof1', secret);
+      if (ownRes.valid) {
+        return { ok: true, method: 'owner_proof' };
+      }
+    }
+    res.status(403).json({
+      success: false,
+      requiresMasterKeyAuth: true,
+      requiresOwnerProof: true,
+      hasActiveMasterKey: false,
+      error: 'تتطلب هذه العملية الحساسة تحققاً مستقلاً لهوية المالك (بريد الاستعادة / رمز استعادة / عبارة المالك) أو مفتاحاً رئيسياً.',
+    });
+    return { ok: false };
+  }
+
+  return { ok: true, method: 'uninitialized_bootstrap' };
+}
+
+// 6. updateSecurityCode (Owner can change their PIN through Argon2id — gated by Master Key when active)
 app.post('/api/security/updateCode', async (req: Request, res: Response) => {
   if (!requireAdminAuth(req, res)) return;
   try {
+    await syncOwnerProtectionIfStale(false).catch(() => {});
+    const sensAuth = await verifySensitiveOwnerAuth(req, res);
+    if (!sensAuth.ok) return;
+
     if (!centralSecurityConfig) {
       await initCentralSecurityConfig();
     }
@@ -1308,6 +1470,12 @@ app.post('/api/security/updateCode', async (req: Request, res: Response) => {
       return res.status(503).json({ success: false, error: persistRes.error || 'تعذر حفظ شيفرة الأمان بشكل دائم على الخادم.' });
     }
 
+    await notifyOwnerSecurityEvent({
+      eventType: 'OWNER_PIN_CHANGED',
+      subject: 'NIAPOLOR Security Alert — Admin PIN Changed',
+      text: `The Admin PIN was updated (authorization: ${sensAuth.method}) from IP ${getClientIp(req)} at ${new Date().toISOString()}.`,
+    }).catch(() => {});
+
     return res.json({
       success: true,
       message: 'تم تحديث شيفرة الحماية السيادية وتشفيرها وحفظها بنجاح.'
@@ -1336,12 +1504,14 @@ app.post('/api/security/emergencyLockdown', async (req: Request, res: Response) 
       }
     }
 
-    const sessionCount = activeSessions.size;
+    const persistentRevoked = await revokeAllPersistentSessions('EMERGENCY_LOCKDOWN');
+    const sessionCount = Math.max(activeSessions.size, persistentRevoked);
     activeSessions.clear();
 
     res.setHeader('Set-Cookie', [
       buildSessionCookie(req, '', 0),
       buildCsrfCookie(req, '', 0),
+      buildRefreshCookie(req, '', 0),
     ]);
 
     appendSecurityAuditEvent({
@@ -1361,6 +1531,11 @@ app.post('/api/security/emergencyLockdown', async (req: Request, res: Response) 
       body: `تم إنهاء كافة الجلسات النشطة (${sessionCount} جلسة) من غرفة الأمان.`,
       url: '/owner/dashboard',
     });
+    await notifyOwnerSecurityEvent({
+      eventType: 'EMERGENCY_LOCKDOWN_EXECUTED',
+      subject: 'CRITICAL NIAPOLOR Security Alert — Emergency Lockdown Activated',
+      text: `Emergency Lockdown was activated from IP ${getClientIp(req)}, revoking ${sessionCount} active session(s) at ${new Date().toISOString()}.`,
+    }).catch(() => {});
 
     return res.json({
       success: true,
@@ -1624,7 +1799,8 @@ app.post('/api/security/logoutAllDevices', async (req: Request, res: Response) =
       return res.status(503).json({ success: false, error: persistRes.error || 'تعذر حفظ إنهاء الجلسات على الخادم.' });
     }
   }
-  const count = activeSessions.size;
+  const persistentRevoked = await revokeAllPersistentSessions('LOGOUT_ALL_DEVICES');
+  const count = Math.max(activeSessions.size, persistentRevoked);
   activeSessions.clear();
   appendSecurityAuditEvent({
     event: 'ALL_SESSIONS_REVOKED',
@@ -1634,9 +1810,15 @@ app.post('/api/security/logoutAllDevices', async (req: Request, res: Response) =
     summary: `إبطال جميع الجلسات النشطة على كل الأجهزة (${count} جلسة).`,
     meta: { revokedCount: count },
   });
+  await notifyOwnerSecurityEvent({
+    eventType: 'ALL_SESSIONS_REVOKED',
+    subject: 'NIAPOLOR Security Alert — All Admin Sessions Signed Out',
+    text: `All active admin sessions (${count}) were terminated from IP ${getClientIp(req)} at ${new Date().toISOString()}.`,
+  }).catch(() => {});
   res.setHeader('Set-Cookie', [
     buildSessionCookie(req, '', 0),
     buildCsrfCookie(req, '', 0),
+    buildRefreshCookie(req, '', 0),
   ]);
   return res.json({
     success: true,
@@ -1962,19 +2144,99 @@ app.post('/api/security/verifyPin', async (req: Request, res: Response) => {
         await revokeSessionId(reauthCheck.sessionId, reauthCheck.expiresAt || Date.now() + 3600_000).catch(() => {});
       }
 
+      await syncOwnerProtectionIfStale(false).catch(() => {});
+      const hmacSecret = getHmacSecret();
+      const cookies = parseCookies(req);
+      const rawDeviceToken =
+        cookies[TRUSTED_DEVICE_COOKIE_NAME] ||
+        (typeof req.body?.trustedDeviceToken === 'string' ? req.body.trustedDeviceToken : '');
+      const deviceCheck = verifyTrustedDeviceToken(rawDeviceToken, hmacSecret);
+      const userAgent = String(req.headers['user-agent'] || 'Browser');
+
+      // Also allow direct inline WebAuthn Master Key assertion on the primary phone itself
+      let inlineMasterKeyVerified = false;
+      if (
+        !deviceCheck.valid &&
+        req.body?.masterKeyChallengeId &&
+        req.body?.masterKeyAssertion &&
+        typeof req.body.masterKeyAssertion === 'object'
+      ) {
+        const mkRes = await verifyMasterKeyStepUp({
+          challengeId: String(req.body.masterKeyChallengeId),
+          expectedPurpose: 'master_key_stepup',
+          credentialId: String(req.body.masterKeyAssertion.id || req.body.masterKeyAssertion.rawId || ''),
+          authenticatorData: String(req.body.masterKeyAssertion.authenticatorData || ''),
+          clientDataJSON: String(req.body.masterKeyAssertion.clientDataJSON || ''),
+          signature: String(req.body.masterKeyAssertion.signature || ''),
+          allowedOrigins: getAllowedWebAuthnOrigins(req),
+          hmacSecret,
+          ip,
+        });
+        if (mkRes.ok && mkRes.masterKeyProof) {
+          await verifyAndConsumeSignedSingleUseToken(mkRes.masterKeyProof, 'mkproof1', hmacSecret);
+          inlineMasterKeyVerified = true;
+        }
+      }
+
+      if (isMultiDeviceProtectionEnforced() && !deviceCheck.valid && !inlineMasterKeyVerified) {
+        const approval = await createPendingMasterKeyApproval({
+          kind: 'device_login',
+          userAgent,
+          ip,
+          hmacSecret,
+        });
+
+        emitAdminNotification({
+          category: 'security',
+          severity: 'warning',
+          title: '🔐 طلب دخول من جهاز جديد يتطلب موافقة Master Key',
+          body: `محاولة دخول ناجحة بالـ PIN من ${approval.requestDevice.defaultName} (${ip}) بانتظار موافقة هاتف المالك.`,
+          url: `/owner/dashboard?approval=${encodeURIComponent(approval.approvalId)}`,
+        });
+
+        return res.status(202).json({
+          success: false,
+          requiresMasterKeyApproval: true,
+          approvalId: approval.approvalId,
+          pollSecret: approval.pollSecret,
+          challenge: approval.challenge,
+          expiresAt: approval.expiresAt,
+          emailMasked: approval.emailMasked,
+          hasActiveMasterKey: approval.hasActiveMasterKey,
+          canUseEmailFallback: !approval.hasActiveMasterKey && approval.delivery.configured,
+          message: approval.hasActiveMasterKey
+            ? 'تم التحقق من رمز PIN. بانتظار موافقة وتوقيع المفتاح الرئيسي (Samsung Galaxy A05) للسماح لهذا الجهاز بالدخول.'
+            : 'تم التحقق من رمز PIN. هذا الجهاز غير مسجل كجهاز موثوق؛ يلزم تأكيد الجهاز عبر بريد المالك أو المفتاح الرئيسي.',
+        });
+      }
+
+      if (deviceCheck.valid && deviceCheck.deviceId) {
+        await touchTrustedDeviceAccess(deviceCheck.deviceId, ip);
+      }
+
       const rawSessionId = `admin_${crypto.randomBytes(32).toString('hex')}`;
       const issuedAt = Date.now();
       const fiveDaysMs = 5 * 24 * 60 * 60 * 1000;
       const expiresAt = issuedAt + fiveDaysMs;
+      const effectiveEmail = getLockedOwnerEmail() || OWNER_EMAIL;
 
       activeSessions.set(rawSessionId, {
-        email: OWNER_EMAIL,
+        email: effectiveEmail,
         owner: true,
         codeVerified: true,
         expiresAt,
         ip,
-        userAgent: req.headers['user-agent'] || 'Browser',
-        createdAt: new Date(issuedAt).toISOString()
+        userAgent,
+        createdAt: new Date(issuedAt).toISOString(),
+      });
+
+      const { refreshToken } = await createPersistentAdminSession({
+        sessionId: rawSessionId,
+        deviceId: deviceCheck.valid ? deviceCheck.deviceId : undefined,
+        ip,
+        userAgent,
+        expiresAt,
+        hmacSecret,
       });
 
       const signedCookie = signSessionId(rawSessionId, issuedAt, expiresAt, true);
@@ -1983,23 +2245,36 @@ app.post('/api/security/verifyPin', async (req: Request, res: Response) => {
       res.setHeader('Set-Cookie', [
         buildSessionCookie(req, signedCookie, maxAgeSec),
         buildCsrfCookie(req, csrfToken, maxAgeSec),
+        buildRefreshCookie(req, refreshToken, maxAgeSec),
       ]);
 
       appendSecurityAuditEvent({
         event: 'OWNER_PIN_LOGIN_SUCCESS',
         severity: 'info',
-        actor: OWNER_EMAIL,
+        actor: effectiveEmail,
         ip,
         summary: 'دخول موثق إلى مركز التحكم عبر رمز PIN (Argon2id) بعد بوابة GateToken أحادية الاستخدام.',
-        meta: { sessionPrefix: rawSessionId.slice(0, 10) },
+        meta: {
+          sessionPrefix: rawSessionId.slice(0, 10),
+          ...(deviceCheck.valid && deviceCheck.deviceId ? { trustedDeviceId: deviceCheck.deviceId } : {}),
+        },
       });
+
+      if (!deviceCheck.valid) {
+        await notifyOwnerSecurityEvent({
+          eventType: 'OWNER_LOGIN_SUCCESS',
+          subject: 'NIAPOLOR Security Notice — Owner Control Room Login',
+          text: `Owner logged into NIAPOLOR Control Room from IP ${ip} (${userAgent.slice(0, 120)}) at ${new Date().toISOString()}.`,
+        }).catch(() => {});
+      }
 
       return res.json({
         success: true,
         sessionId: rawSessionId,
         sessionToken: signedCookie,
         csrfToken,
-        message: 'تم التحقق بنجاح والدخول إلى مركز التحكم.'
+        trustedDeviceId: deviceCheck.valid ? deviceCheck.deviceId : undefined,
+        message: 'تم التحقق بنجاح والدخول إلى مركز التحكم.',
       });
     }
 
@@ -2024,6 +2299,11 @@ app.post('/api/security/verifyPin', async (req: Request, res: Response) => {
         url: '/owner/dashboard',
         meta: { ip, type: 'pin_lockout' },
       });
+      await notifyOwnerSecurityEvent({
+        eventType: 'OWNER_PIN_LOCKOUT',
+        subject: 'CRITICAL NIAPOLOR Security Alert — Brute-Force PIN Lockout Triggered',
+        text: `Repeated wrong PIN attempts from IP ${ip} triggered a ${waitSec}s lockout at ${new Date().toISOString()}.`,
+      }).catch(() => {});
       return res.status(429).json({
         success: false,
         lockedOut: true,
@@ -2067,7 +2347,7 @@ app.post('/api/security/verifyPin', async (req: Request, res: Response) => {
   }
 });
 
-// 3. Update Access Code (Admin session + current PIN verification + rate limited)
+// 3. Update Access Code (Admin session + current PIN/code + Master Key / Owner verification)
 app.post('/api/security/updateAccessCode', async (req: Request, res: Response) => {
   if (!requireAdminAuth(req, res)) return;
   try {
@@ -2076,6 +2356,10 @@ app.post('/api/security/updateAccessCode', async (req: Request, res: Response) =
     if (!rate.allowed) {
       return res.status(429).json({ error: `محاولات كثيرة، يرجى الانتظار ${rate.retryAfterSeconds} ثانية.` });
     }
+
+    await syncOwnerProtectionIfStale(false).catch(() => {});
+    const sensAuth = await verifySensitiveOwnerAuth(req, res);
+    if (!sensAuth.ok) return;
 
     if (!centralSecurityConfig) {
       await initCentralSecurityConfig();
@@ -2136,9 +2420,10 @@ app.post('/api/security/updateAccessCode', async (req: Request, res: Response) =
     appendSecurityAuditEvent({
       event: 'ACCESS_CODE_CHANGED',
       severity: 'warning',
-      actor: OWNER_EMAIL,
+      actor: getLockedOwnerEmail() || OWNER_EMAIL,
       ip,
       summary: 'تغيير رمز الوصول السري وإعادة تشفيره عبر Argon2id.',
+      meta: { authorization: sensAuth.method || 'session' },
     });
     emitAdminNotification({
       category: 'security',
@@ -2147,6 +2432,11 @@ app.post('/api/security/updateAccessCode', async (req: Request, res: Response) =
       body: `تم تحديث رمز الوصول بنجاح من العنوان ${ip}.`,
       url: '/owner/dashboard',
     });
+    await notifyOwnerSecurityEvent({
+      eventType: 'ACCESS_CODE_CHANGED',
+      subject: 'NIAPOLOR Security Alert — Secret Access Code Changed',
+      text: `The secret entrance access code was changed (authorization: ${sensAuth.method}) from IP ${ip} at ${new Date().toISOString()}.`,
+    }).catch(() => {});
 
     return res.json({
       success: true,
@@ -2159,7 +2449,7 @@ app.post('/api/security/updateAccessCode', async (req: Request, res: Response) =
   }
 });
 
-// 4. Update PIN (Admin session + current PIN verification + rate limited)
+// 4. Update PIN (Admin session + current PIN + Master Key / Owner verification)
 app.post('/api/security/updatePin', async (req: Request, res: Response) => {
   if (!requireAdminAuth(req, res)) return;
   try {
@@ -2168,6 +2458,10 @@ app.post('/api/security/updatePin', async (req: Request, res: Response) => {
     if (!rate.allowed) {
       return res.status(429).json({ error: `محاولات كثيرة، يرجى الانتظار ${rate.retryAfterSeconds} ثانية.` });
     }
+
+    await syncOwnerProtectionIfStale(false).catch(() => {});
+    const sensAuth = await verifySensitiveOwnerAuth(req, res);
+    if (!sensAuth.ok) return;
 
     if (!centralSecurityConfig) {
       await initCentralSecurityConfig();
@@ -2224,9 +2518,10 @@ app.post('/api/security/updatePin', async (req: Request, res: Response) => {
     appendSecurityAuditEvent({
       event: 'OWNER_PIN_CHANGED',
       severity: 'warning',
-      actor: OWNER_EMAIL,
+      actor: getLockedOwnerEmail() || OWNER_EMAIL,
       ip,
       summary: 'تغيير رمز الـ PIN الإداري وإعادة تشفيره عبر Argon2id.',
+      meta: { authorization: sensAuth.method || 'session' },
     });
     emitAdminNotification({
       category: 'security',
@@ -2235,6 +2530,11 @@ app.post('/api/security/updatePin', async (req: Request, res: Response) => {
       body: `تم تحديث رمز الـ PIN المشفر بنجاح من العنوان ${ip}.`,
       url: '/owner/dashboard',
     });
+    await notifyOwnerSecurityEvent({
+      eventType: 'OWNER_PIN_CHANGED',
+      subject: 'NIAPOLOR Security Alert — Admin PIN Updated',
+      text: `The Admin PIN was updated (authorization: ${sensAuth.method}) from IP ${ip} at ${new Date().toISOString()}.`,
+    }).catch(() => {});
 
     return res.json({
       success: true,
@@ -2252,6 +2552,24 @@ app.get('/api/security/sessions', (req: Request, res: Response) => {
   if (!requireAdminAuth(req, res)) return;
   const currentCookie = extractSessionTokenFromReq(req);
   const currentSessionId = currentCookie ? verifySignedSession(currentCookie) : null;
+  const persistent = listPersistentAdminSessions(currentSessionId);
+  if (persistent.length > 0) {
+    return res.json({
+      sessions: persistent.map((s) => ({
+        id: s.id,
+        sessionIdPrefix: s.sessionIdPrefix,
+        deviceName: s.deviceName,
+        deviceType: s.deviceType,
+        browser: s.browser,
+        ip: s.ip,
+        userAgent: s.userAgent,
+        createdAt: s.createdAt,
+        lastSeenAt: s.lastSeenAt,
+        isCurrent: s.isCurrent,
+      })),
+      securityEngine: 'Argon2id + HMAC-SHA256 + Master Key',
+    });
+  }
 
   const list: Array<{
     id: string;
@@ -2282,7 +2600,7 @@ app.get('/api/security/systemStatus', (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   const hmacStatus = getServerHmacStatus();
   const session = resolveSessionRecord(req);
-  const isAdmin = Boolean(session && session.email === OWNER_EMAIL && session.owner && session.codeVerified);
+  const isAdmin = Boolean(session && isAuthorizedOwnerEmail(session.email) && session.owner && session.codeVerified);
   if (!isAdmin) {
     return res.json({
       argon2idEnabled: true,
@@ -2295,6 +2613,7 @@ app.get('/api/security/systemStatus', (req: Request, res: Response) => {
     });
   }
   const persistence = getPersistenceStatus();
+  const prot = getOwnerProtectionEnforcementState();
   return res.json({
     argon2idEnabled: true,
     hashingAlgorithm: 'Argon2id (m=65536, t=3, p=4)',
@@ -2304,10 +2623,1048 @@ app.get('/api/security/systemStatus', (req: Request, res: Response) => {
     storageMode: persistence.storageMode,
     durablePersistence: persistence.durable,
     persistence,
-    activeSessionsCount: activeSessions.size,
+    activeSessionsCount: Math.max(activeSessions.size, listPersistentAdminSessions(null).length),
     accessCodeConfigured: true,
     pinConfigured: true,
+    hasActiveMasterKey: prot.hasActiveMasterKey,
+    multiDeviceEnforced: prot.multiDeviceEnforced,
     updatedAt: centralSecurityConfig?.updated_at || new Date().toISOString()
+  });
+});
+
+// ==========================================
+// 🛡️ NIAPOLOR MASTER KEY & ADVANCED OWNER PROTECTION APIS
+// ==========================================
+
+app.get('/api/owner-security/overview', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const hmacSecret = getValidatedHmacSecret() || '';
+  const cookies = parseCookies(req);
+  const currentCookie = extractSessionTokenFromReq(req);
+  const currentSessionId = currentCookie ? verifySignedSession(currentCookie) : null;
+  const devCheck = verifyTrustedDeviceToken(cookies[TRUSTED_DEVICE_COOKIE_NAME], hmacSecret);
+  const overview = getOwnerSecurityCenterOverview(currentSessionId, devCheck.valid ? devCheck.deviceId || null : null);
+  const persistence = getPersistenceStatus();
+  return res.json({
+    success: true,
+    overview,
+    auditLogs: getSecurityAuditLogs(30).entries,
+    persistence,
+  });
+});
+
+// Step 1: Register Primary Master Key (or replacement Master Key using recoveryOnboardingToken)
+app.post('/api/owner-security/master-key/register/options', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const hmacSecret = getHmacSecret();
+  const recoveryToken = String(req.body?.recoveryOnboardingToken || '').trim();
+  let isRecoveryReplacement = false;
+
+  if (recoveryToken) {
+    const recCheck = inspectSignedSingleUseToken(recoveryToken, 'recboard1', hmacSecret);
+    if (!recCheck.valid) {
+      return res.status(403).json({ success: false, error: 'رمز استكمال استعادة المفتاح الرئيسي غير صالح أو منتهي.' });
+    }
+    isRecoveryReplacement = true;
+  } else {
+    if (!requireAdminAuth(req, res)) return;
+    if (hasActiveMasterKey()) {
+      const sensAuth = await verifySensitiveOwnerAuth(req, res);
+      if (!sensAuth.ok) return;
+    }
+  }
+
+  const opts = await createMasterKeyRegistrationOptions({
+    rpId: getEffectiveRpId(req),
+    label: typeof req.body?.label === 'string' ? req.body.label : undefined,
+    deviceModelLabel: typeof req.body?.deviceModelLabel === 'string' ? req.body.deviceModelLabel : 'Samsung Galaxy A05',
+    osLabel: typeof req.body?.osLabel === 'string' ? req.body.osLabel : 'Android 15',
+    isReplacement: isRecoveryReplacement || req.body?.isReplacement === true,
+    ip: getClientIp(req),
+  });
+  return res.json({
+    success: true,
+    challengeId: opts.challengeId,
+    expiresAt: opts.expiresAt,
+    publicKey: opts.options,
+  });
+});
+
+app.post('/api/owner-security/master-key/register/verify', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const hmacSecret = getHmacSecret();
+  const recoveryToken = String(req.body?.recoveryOnboardingToken || '').trim();
+
+  if (recoveryToken) {
+    const recCheck = await verifyAndConsumeSignedSingleUseToken(recoveryToken, 'recboard1', hmacSecret);
+    if (!recCheck.valid) {
+      return res.status(403).json({ success: false, error: 'رمز استبدال المفتاح الرئيسي غير صالح أو مُستخدم مسبقاً.' });
+    }
+  } else {
+    if (!requireAdminAuth(req, res)) return;
+  }
+
+  const {
+    challengeId,
+    credential,
+    label,
+    deviceModelLabel,
+    osLabel,
+    authenticatorAttachment,
+  } = req.body || {};
+
+  const regRes = await completeMasterKeyRegistration({
+    challengeId: String(challengeId || ''),
+    attestationObject: String(credential?.attestationObject || ''),
+    clientDataJSON: String(credential?.clientDataJSON || ''),
+    rawId: typeof credential?.rawId === 'string' ? credential.rawId : credential?.id,
+    label,
+    deviceModelLabel,
+    osLabel,
+    authenticatorAttachment,
+    allowedOrigins: getAllowedWebAuthnOrigins(req),
+    userAgent: String(req.headers['user-agent'] || 'Android Browser'),
+    ip: getClientIp(req),
+  });
+  if (!regRes.ok || !regRes.masterKey) {
+    return res.status(regRes.statusCode || 403).json({ success: false, error: regRes.error });
+  }
+  return res.json({
+    success: true,
+    masterKey: {
+      keyId: regRes.masterKey.keyId,
+      label: regRes.masterKey.label,
+      deviceModelLabel: regRes.masterKey.deviceModelLabel,
+      osLabel: regRes.masterKey.osLabel,
+      publicKeyFingerprint: regRes.masterKey.publicKeyFingerprint,
+      createdAt: regRes.masterKey.createdAt,
+    },
+    revokedOldCount: regRes.revokedOldCount || 0,
+  });
+});
+
+// Master Key Step-Up Challenge for Sensitive Actions (or direct login from primary phone)
+app.post('/api/owner-security/master-key/stepup/options', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const opts = await createMasterKeyStepUpOptions({
+    purpose: 'master_key_stepup',
+    actionLabel: typeof req.body?.actionLabel === 'string' ? req.body.actionLabel : 'sensitive_action',
+    rpId: getEffectiveRpId(req),
+  });
+  if (!opts.ok) {
+    return res.status(opts.statusCode || 404).json({ success: false, error: opts.error });
+  }
+  return res.json({
+    success: true,
+    challengeId: opts.challengeId,
+    expiresAt: opts.expiresAt,
+    publicKey: opts.options,
+  });
+});
+
+app.post('/api/owner-security/master-key/stepup/verify', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const { challengeId, assertion } = req.body || {};
+  const verified = await verifyMasterKeyStepUp({
+    challengeId: String(challengeId || ''),
+    expectedPurpose: 'master_key_stepup',
+    credentialId: String(assertion?.id || assertion?.rawId || ''),
+    authenticatorData: String(assertion?.authenticatorData || ''),
+    clientDataJSON: String(assertion?.clientDataJSON || ''),
+    signature: String(assertion?.signature || ''),
+    allowedOrigins: getAllowedWebAuthnOrigins(req),
+    hmacSecret: getHmacSecret(),
+    ip: getClientIp(req),
+  });
+  if (!verified.ok) {
+    return res.status(verified.statusCode || 403).json({ success: false, error: verified.error });
+  }
+  return res.json({
+    success: true,
+    keyId: verified.keyId,
+    masterKeyProof: verified.masterKeyProof,
+  });
+});
+
+// Revoke a Master Key (requires another active Master Key OR independent Owner Proof if revoking lost phone)
+app.post('/api/owner-security/master-key/revoke', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const hmacSecret = getHmacSecret();
+  const mkToken = String(req.body?.masterKeyProof || req.headers['x-master-key-proof'] || '').trim();
+  const ownerProofToken = String(req.body?.ownerProofToken || '').trim();
+  let authorized = false;
+
+  if (mkToken) {
+    const mk = await verifyAndConsumeSignedSingleUseToken(mkToken, 'mkproof1', hmacSecret);
+    if (mk.valid) authorized = true;
+  } else if (ownerProofToken) {
+    const op = await verifyAndConsumeSignedSingleUseToken(ownerProofToken, 'ownproof1', hmacSecret);
+    if (op.valid) authorized = true;
+  } else if (req.body?.recoveryCode || req.body?.ownerPassphrase || (req.body?.challengeId && req.body?.emailOtp)) {
+    const indep = await verifyIndependentOwnerProof({
+      challengeId: req.body?.challengeId,
+      emailOtp: req.body?.emailOtp,
+      recoveryCode: req.body?.recoveryCode,
+      ownerPassphrase: req.body?.ownerPassphrase,
+      hmacSecret,
+      ip: getClientIp(req),
+    });
+    if (indep.ok) authorized = true;
+  }
+
+  if (!authorized) {
+    return res.status(403).json({
+      success: false,
+      requiresMasterKeyAuth: true,
+      requiresOwnerProof: true,
+      error: 'يتطلب إبطال المفتاح الرئيسي توقيع المفتاح الرئيسي أو إثبات المالك المستقل (رمز استعادة / عبارة المالك / OTP).',
+    });
+  }
+
+  const revRes = await revokeMasterKey({
+    keyId: String(req.body?.keyId || ''),
+    reason: String(req.body?.reason || 'OWNER_REVOKED'),
+    ip: getClientIp(req),
+  });
+  if (!revRes.ok) {
+    return res.status(revRes.statusCode || 400).json({ success: false, error: revRes.error });
+  }
+  return res.json({ success: true, message: 'تم إبطال المفتاح الرئيسي نهائياً.' });
+});
+
+// Cross-device Master Key Approval Queue & Phone-Auth flow
+app.post('/api/owner-security/master-key/approval/create-challenge', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const approval = await createPendingMasterKeyApproval({
+    kind: 'sensitive_action',
+    actionLabel: String(req.body?.actionLabel || 'sensitive_action'),
+    userAgent: String(req.headers['user-agent'] || 'Browser'),
+    ip: getClientIp(req),
+    hmacSecret: getHmacSecret(),
+  });
+  return res.json({
+    success: true,
+    approvalId: approval.approvalId,
+    pollSecret: approval.pollSecret,
+    challenge: approval.challenge,
+    expiresAt: approval.expiresAt,
+  });
+});
+
+app.post('/api/owner-security/master-key/approval/phone-auth/options', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = getClientIp(req);
+  const rate = checkSlidingWindowLimit('mkPhoneAuth', ip, 20, 5 * 60 * 1000);
+  if (!rate.allowed) {
+    return res.status(429).json({ success: false, error: `محاولات كثيرة، يرجى الانتظار ${rate.retryAfterSeconds} ثانية.` });
+  }
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const opts = await createMasterKeyStepUpOptions({
+    purpose: 'master_key_phone_auth',
+    actionLabel: 'approve_device_queue',
+    rpId: getEffectiveRpId(req),
+  });
+  if (!opts.ok) {
+    return res.status(opts.statusCode || 404).json({ success: false, error: opts.error });
+  }
+  return res.json({
+    success: true,
+    challengeId: opts.challengeId,
+    expiresAt: opts.expiresAt,
+    publicKey: opts.options,
+  });
+});
+
+app.post('/api/owner-security/master-key/approval/phone-auth/verify', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const { challengeId, assertion } = req.body || {};
+  const verified = await verifyMasterKeyStepUp({
+    challengeId: String(challengeId || ''),
+    expectedPurpose: 'master_key_phone_auth',
+    credentialId: String(assertion?.id || assertion?.rawId || ''),
+    authenticatorData: String(assertion?.authenticatorData || ''),
+    clientDataJSON: String(assertion?.clientDataJSON || ''),
+    signature: String(assertion?.signature || ''),
+    allowedOrigins: getAllowedWebAuthnOrigins(req),
+    hmacSecret: getHmacSecret(),
+    ip: getClientIp(req),
+  });
+  if (!verified.ok) {
+    return res.status(verified.statusCode || 403).json({ success: false, error: verified.error });
+  }
+  return res.json({
+    success: true,
+    phoneAuthToken: verified.phoneAuthToken,
+    pendingApprovals: listPendingMasterKeyApprovals(),
+  });
+});
+
+app.get('/api/owner-security/master-key/approval/pending', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const phoneToken = String(req.headers['x-master-key-phone-token'] || '').trim();
+  let allowed = false;
+  if (phoneToken) {
+    const chk = inspectSignedSingleUseToken(phoneToken, 'mkphone1', getHmacSecret());
+    if (chk.valid) allowed = true;
+  } else if (requireAdminAuth(req, res)) {
+    allowed = true;
+  } else {
+    return;
+  }
+  if (!allowed) {
+    return res.status(403).json({ success: false, error: 'مطلوب تصريح المفتاح الرئيسي أو جلسة المالك.' });
+  }
+  return res.json({
+    success: true,
+    pendingApprovals: listPendingMasterKeyApprovals(),
+  });
+});
+
+app.post('/api/owner-security/master-key/approval/decide', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = getClientIp(req);
+  const rate = checkSlidingWindowLimit('mkDecide', ip, 30, 5 * 60 * 1000);
+  if (!rate.allowed) {
+    return res.status(429).json({ success: false, error: `محاولات كثيرة، يرجى الانتظار ${rate.retryAfterSeconds} ثانية.` });
+  }
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+
+  const { approvalId, decision, trustDevice, assertion, phoneAuthToken } = req.body || {};
+  const cleanDecision = decision === 'reject' ? 'reject' : 'approve';
+
+  // For reject without WebAuthn assertion, require an active admin session OR valid phoneAuthToken
+  let allowAdminReject = false;
+  if (cleanDecision === 'reject' && !assertion) {
+    const sess = resolveSessionRecord(req);
+    if (sess && isAuthorizedOwnerEmail(sess.email) && sess.owner && sess.codeVerified) {
+      const csrfHeader = String(req.headers['x-csrf-token'] || '');
+      if (verifyCsrfToken(csrfHeader, sess.rawSessionId)) {
+        allowAdminReject = true;
+      }
+    } else if (phoneAuthToken) {
+      const chk = inspectSignedSingleUseToken(String(phoneAuthToken), 'mkphone1', getHmacSecret());
+      if (chk.valid) allowAdminReject = true;
+    }
+  }
+
+  const decided = await decideMasterKeyApproval({
+    approvalId: String(approvalId || ''),
+    decision: cleanDecision,
+    trustDevice: Boolean(trustDevice),
+    credentialId: assertion ? String(assertion.id || assertion.rawId || '') : undefined,
+    authenticatorData: assertion ? String(assertion.authenticatorData || '') : undefined,
+    clientDataJSON: assertion ? String(assertion.clientDataJSON || '') : undefined,
+    signature: assertion ? String(assertion.signature || '') : undefined,
+    allowedOrigins: getAllowedWebAuthnOrigins(req),
+    ip,
+    allowAdminRejectionWithoutWebAuthn: allowAdminReject,
+  });
+  if (!decided.ok) {
+    return res.status(decided.statusCode || 403).json({ success: false, error: decided.error });
+  }
+  return res.json({
+    success: true,
+    status: decided.approval?.status,
+    message:
+      cleanDecision === 'approve'
+        ? 'تمت الموافقة التشفيرية من المفتاح الرئيسي بنجاح.'
+        : 'تم رفض طلب الدخول وحظره.',
+  });
+});
+
+app.post('/api/owner-security/master-key/approval/status', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = getClientIp(req);
+  const rate = checkSlidingWindowLimit('mkPollStatus', ip, 90, 60 * 1000);
+  if (!rate.allowed) {
+    return res.status(429).json({ success: false, error: `تم تجاوز معدل الاستعلام، انتظر ${rate.retryAfterSeconds} ثانية.` });
+  }
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const { approvalId, pollSecret } = req.body || {};
+  const st = await checkMasterKeyApprovalStatus({
+    approvalId: String(approvalId || ''),
+    pollSecret: String(pollSecret || ''),
+    hmacSecret: getHmacSecret(),
+  });
+  if (!st.ok) {
+    return res.status(st.statusCode || 403).json({ success: false, error: st.error });
+  }
+  return res.json({ success: true, status: st.status, kind: st.kind, expiresAt: st.expiresAt });
+});
+
+app.post('/api/owner-security/master-key/approval/complete', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = getClientIp(req);
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const hmacSecret = getHmacSecret();
+  const { approvalId, pollSecret, trustDeviceName } = req.body || {};
+  const userAgent = String(req.headers['user-agent'] || 'Browser');
+
+  const consumed = await consumeApprovedMasterKeyRequest({
+    approvalId: String(approvalId || ''),
+    pollSecret: String(pollSecret || ''),
+    trustDeviceName: typeof trustDeviceName === 'string' ? trustDeviceName : undefined,
+    userAgent,
+    ip,
+    hmacSecret,
+  });
+  if (!consumed.ok) {
+    return res.status(consumed.statusCode || 403).json({ success: false, error: consumed.error });
+  }
+
+  if (consumed.kind === 'sensitive_action') {
+    return res.json({
+      success: true,
+      kind: 'sensitive_action',
+      masterKeyProof: consumed.masterKeyProof,
+    });
+  }
+
+  // Mint admin session after Master Key approval
+  const rawSessionId = `admin_${crypto.randomBytes(32).toString('hex')}`;
+  const issuedAt = Date.now();
+  const fiveDaysMs = 5 * 24 * 60 * 60 * 1000;
+  const expiresAt = issuedAt + fiveDaysMs;
+  const effectiveEmail = getLockedOwnerEmail() || OWNER_EMAIL;
+
+  activeSessions.set(rawSessionId, {
+    email: effectiveEmail,
+    owner: true,
+    codeVerified: true,
+    expiresAt,
+    ip,
+    userAgent,
+    createdAt: new Date(issuedAt).toISOString(),
+  });
+
+  const { refreshToken } = await createPersistentAdminSession({
+    sessionId: rawSessionId,
+    deviceId: consumed.trustedDevice?.deviceId,
+    ip,
+    userAgent,
+    expiresAt,
+    hmacSecret,
+  });
+
+  const signedCookie = signSessionId(rawSessionId, issuedAt, expiresAt, true);
+  const csrfToken = issueCsrfToken(rawSessionId);
+  const maxAgeSec = 5 * 24 * 3600;
+  const cookiesToSet = [
+    buildSessionCookie(req, signedCookie, maxAgeSec),
+    buildCsrfCookie(req, csrfToken, maxAgeSec),
+    buildRefreshCookie(req, refreshToken, maxAgeSec),
+  ];
+  if (consumed.signedDeviceToken) {
+    cookiesToSet.push(
+      buildTrustedDeviceCookieHeader(consumed.signedDeviceToken, {
+        isHttps: isHttpsRequest(req),
+        sameSiteNone: isHttpsRequest(req) && isAiStudioPreviewRequest(req),
+      })
+    );
+  }
+  res.setHeader('Set-Cookie', cookiesToSet);
+
+  return res.json({
+    success: true,
+    kind: 'device_login',
+    sessionId: rawSessionId,
+    sessionToken: signedCookie,
+    csrfToken,
+    trustedDeviceId: consumed.trustedDevice?.deviceId,
+    message: 'تمت المصادقة بموافقة المفتاح الرئيسي ومنح الجلسة بنجاح.',
+  });
+});
+
+// Optional fallback email OTP when NO active Master Key is registered yet
+app.post('/api/owner-security/master-key/approval/fallback-otp/send', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (hasActiveMasterKey()) {
+    return res.status(403).json({
+      success: false,
+      error: 'المفتاح الرئيسي مفعل؛ يجب الموافقة من الهاتف الرئيسي أو استخدام الاستعادة المستقلة.',
+    });
+  }
+  const ch = await createEmailVerificationChallenge({
+    purpose: 'new_device_verify',
+    hmacSecret: getHmacSecret(),
+    ip: getClientIp(req),
+  });
+  return res.json({
+    success: true,
+    challengeId: ch.challengeId,
+    expiresAt: ch.expiresAt,
+    emailMasked: ch.emailMasked,
+    delivery: ch.delivery,
+  });
+});
+
+app.post('/api/owner-security/master-key/approval/fallback-otp/verify', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const { approvalId, pollSecret, challengeId, emailOtp } = req.body || {};
+  const fallbackRes = await approvePendingLoginViaEmailOtpFallback({
+    approvalId: String(approvalId || ''),
+    pollSecret: String(pollSecret || ''),
+    challengeId: String(challengeId || ''),
+    emailOtp: String(emailOtp || ''),
+    hmacSecret: getHmacSecret(),
+    ip: getClientIp(req),
+  });
+  if (!fallbackRes.ok) {
+    return res.status(fallbackRes.statusCode || 403).json({ success: false, error: fallbackRes.error });
+  }
+  return res.json({ success: true });
+});
+
+// Persistent Sessions & Refresh Token Rotation (with Replay Detection)
+app.get('/api/owner-security/sessions', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const currentCookie = extractSessionTokenFromReq(req);
+  const currentSessionId = currentCookie ? verifySignedSession(currentCookie) : null;
+  return res.json({
+    success: true,
+    sessions: listPersistentAdminSessions(currentSessionId),
+  });
+});
+
+app.post('/api/owner-security/sessions/revoke', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const targetId = String(req.body?.sessionId || req.body?.sessionIdentifier || '').trim();
+  const rev = await revokeSinglePersistentSession(targetId, 'OWNER_REVOKED_SESSION', getClientIp(req));
+  if (!rev.ok) {
+    return res.status(rev.statusCode || 404).json({ success: false, error: rev.error });
+  }
+  return res.json({ success: true, message: 'تم إنهاء الجلسة المحددة فوراً.' });
+});
+
+app.post('/api/owner-security/sessions/refresh', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  await syncCentralSecurityIfStale(false).catch(() => {});
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const cookies = parseCookies(req);
+  const rawRefreshToken = String(cookies[REFRESH_TOKEN_COOKIE_NAME] || req.body?.refreshToken || '').trim();
+  if (!rawRefreshToken) {
+    return res.status(401).json({ success: false, error: 'رمز التحديث غير موجود.' });
+  }
+
+  const rotated = await rotateSessionRefreshToken({
+    rawRefreshToken,
+    ip: getClientIp(req),
+    hmacSecret: getHmacSecret(),
+    minSessionValidAfter: centralSecurityConfig?.min_session_valid_after || 0,
+  });
+  if (!rotated.ok || !rotated.session || !rotated.newRefreshToken) {
+    if (rotated.replayDetected) {
+      res.setHeader('Set-Cookie', [
+        buildSessionCookie(req, '', 0),
+        buildCsrfCookie(req, '', 0),
+        buildRefreshCookie(req, '', 0),
+      ]);
+    }
+    return res.status(rotated.statusCode || 401).json({
+      success: false,
+      replayDetected: Boolean(rotated.replayDetected),
+      error: rotated.error,
+    });
+  }
+
+  const issuedAt = Date.now();
+  const signedCookie = signSessionId(rotated.session.sessionId, issuedAt, rotated.session.expiresAt, true);
+  const csrfToken = issueCsrfToken(rotated.session.sessionId);
+  const maxAgeSec = Math.max(60, Math.floor((rotated.session.expiresAt - issuedAt) / 1000));
+  res.setHeader('Set-Cookie', [
+    buildSessionCookie(req, signedCookie, maxAgeSec),
+    buildCsrfCookie(req, csrfToken, maxAgeSec),
+    buildRefreshCookie(req, rotated.newRefreshToken, maxAgeSec),
+  ]);
+
+  return res.json({
+    success: true,
+    sessionToken: signedCookie,
+    csrfToken,
+    refreshGeneration: rotated.session.refreshGeneration,
+  });
+});
+
+// Multi-Device Registry (gated by Master Key / Owner verification)
+app.post('/api/owner-security/devices/register', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const sensAuth = await verifySensitiveOwnerAuth(req, res);
+  if (!sensAuth.ok) return;
+
+  const reg = await registerTrustedDevice({
+    confirmTrust: req.body?.confirmTrust === true,
+    name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+    userAgent: String(req.headers['user-agent'] || 'Browser'),
+    ip: getClientIp(req),
+    hmacSecret: getHmacSecret(),
+    actor: getLockedOwnerEmail() || OWNER_EMAIL,
+  });
+  if (!reg.ok || !reg.signedDeviceToken) {
+    return res.status(reg.statusCode || 400).json({ success: false, error: reg.error });
+  }
+  res.setHeader('Set-Cookie', [
+    buildTrustedDeviceCookieHeader(reg.signedDeviceToken, {
+      isHttps: isHttpsRequest(req),
+      sameSiteNone: isHttpsRequest(req) && isAiStudioPreviewRequest(req),
+    }),
+  ]);
+  return res.json({
+    success: true,
+    device: {
+      deviceId: reg.device?.deviceId,
+      name: reg.device?.name,
+      deviceType: reg.device?.deviceType,
+      browser: reg.device?.browser,
+      firstRegisteredAt: reg.device?.firstRegisteredAt,
+      trusted: reg.device?.trusted,
+    },
+  });
+});
+
+app.patch('/api/owner-security/devices/:deviceId', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const renamed = await renameTrustedDevice(req.params.deviceId, String(req.body?.name || ''), getClientIp(req));
+  if (!renamed.ok) {
+    return res.status(renamed.statusCode || 400).json({ success: false, error: renamed.error });
+  }
+  return res.json({ success: true, device: renamed.device });
+});
+
+app.post('/api/owner-security/devices/:deviceId/revoke', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const sensAuth = await verifySensitiveOwnerAuth(req, res);
+  if (!sensAuth.ok) return;
+
+  const rev = await revokeTrustedDevice(
+    req.params.deviceId,
+    String(req.body?.reason || 'OWNER_REVOKED'),
+    getClientIp(req)
+  );
+  if (!rev.ok) {
+    return res.status(rev.statusCode || 404).json({ success: false, error: rev.error });
+  }
+  return res.json({ success: true, revokedSessionsCount: rev.revokedSessionsCount });
+});
+
+app.delete('/api/owner-security/devices/:deviceId', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const sensAuth = await verifySensitiveOwnerAuth(req, res);
+  if (!sensAuth.ok) return;
+
+  const rem = await removeTrustedDevice(req.params.deviceId, getClientIp(req));
+  if (!rem.ok) {
+    return res.status(rem.statusCode || 404).json({ success: false, error: rem.error });
+  }
+  return res.json({ success: true });
+});
+
+// Owner Email Verification & Master-Key-Gated Email Change
+app.post('/api/owner-security/email/send-verify', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const ch = await createEmailVerificationChallenge({
+    purpose: 'email_verify',
+    hmacSecret: getHmacSecret(),
+    ip: getClientIp(req),
+  });
+  return res.json({
+    success: true,
+    challengeId: ch.challengeId,
+    expiresAt: ch.expiresAt,
+    emailMasked: ch.emailMasked,
+    delivery: ch.delivery,
+  });
+});
+
+app.post('/api/owner-security/email/verify-otp', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const { challengeId, otpCode } = req.body || {};
+  const verified = await verifyAndConsumeEmailChallenge({
+    challengeId: String(challengeId || ''),
+    otpCode: String(otpCode || ''),
+    expectedPurpose: 'email_verify',
+    hmacSecret: getHmacSecret(),
+    ip: getClientIp(req),
+  });
+  if (!verified.ok) {
+    return res.status(verified.statusCode || 403).json({ success: false, error: verified.error });
+  }
+  return res.json({ success: true, emailVerified: true });
+});
+
+app.post('/api/owner-security/email/change-request', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const sensAuth = await verifySensitiveOwnerAuth(req, res);
+  if (!sensAuth.ok) return;
+
+  const newEmail = String(req.body?.newEmail || '').trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+    return res.status(400).json({ success: false, error: 'صيغة البريد الإلكتروني الجديد غير صالحة.' });
+  }
+
+  const ch = await createEmailVerificationChallenge({
+    purpose: 'email_change',
+    targetEmail: newEmail,
+    pendingNewEmail: newEmail,
+    hmacSecret: getHmacSecret(),
+    ip: getClientIp(req),
+  });
+  const confirmToken = issueSignedSingleUseToken('ownproof1', `emailchg:${newEmail}`, 15 * 60 * 1000, getHmacSecret());
+  return res.json({
+    success: true,
+    challengeId: ch.challengeId,
+    confirmToken,
+    expiresAt: ch.expiresAt,
+    emailMasked: ch.emailMasked,
+    delivery: ch.delivery,
+  });
+});
+
+app.post('/api/owner-security/email/change-confirm', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const hmacSecret = getHmacSecret();
+  const { newEmail, challengeId, otpCode, confirmToken } = req.body || {};
+  const tokenCheck = await verifyAndConsumeSignedSingleUseToken(String(confirmToken || ''), 'ownproof1', hmacSecret);
+  if (!tokenCheck.valid || tokenCheck.payloadPart !== `emailchg:${String(newEmail || '').trim().toLowerCase()}`) {
+    return res.status(403).json({ success: false, error: 'تصريح تغيير البريد غير صالح أو منتهي الصلاحية.' });
+  }
+
+  const updated = await updateVerifiedOwnerEmail({
+    newEmail: String(newEmail || ''),
+    newEmailChallengeId: String(challengeId || ''),
+    newEmailOtp: String(otpCode || ''),
+    hmacSecret,
+    ip: getClientIp(req),
+  });
+  if (!updated.ok || !updated.ownerEmail) {
+    return res.status(updated.statusCode || 403).json({ success: false, error: updated.error });
+  }
+  await updateLockedOwnerLoginEmailInStore(updated.ownerEmail).catch(() => {});
+  return res.json({ success: true, ownerEmail: updated.ownerEmail });
+});
+
+// Recovery Codes, Independent Passphrase & Protection Settings (Master-Key gated)
+app.post('/api/owner-security/recovery-codes/regenerate', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  if (hasActiveMasterKey() || getOwnerProtectionEnforcementState().ownerIdentityInitialized) {
+    const sensAuth = await verifySensitiveOwnerAuth(req, res);
+    if (!sensAuth.ok) return;
+  }
+  const gen = await generateAndStoreRecoveryCodes(getClientIp(req));
+  if (!gen.ok) {
+    return res.status(503).json({ success: false, error: gen.error });
+  }
+  return res.json({
+    success: true,
+    recoveryCodes: gen.plaintextCodes,
+    message: 'تم توليد 8 رموز استعادة طوارئ جديدة (تُعرض لمرة واحدة فقط).',
+  });
+});
+
+app.post('/api/owner-security/passphrase/set', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  if (hasActiveMasterKey() || getOwnerProtectionEnforcementState().ownerIdentityInitialized) {
+    const sensAuth = await verifySensitiveOwnerAuth(req, res);
+    if (!sensAuth.ok) return;
+  }
+  const resSet = await setIndependentOwnerPassphrase(String(req.body?.passphrase || ''), getClientIp(req));
+  if (!resSet.ok) {
+    return res.status(400).json({ success: false, error: resSet.error });
+  }
+  return res.json({ success: true, message: 'تم حفظ عبارة التحقق المستقلة للمالك بتشفير Argon2id.' });
+});
+
+app.post('/api/owner-security/settings/update', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const sensAuth = await verifySensitiveOwnerAuth(req, res);
+  if (!sensAuth.ok) return;
+
+  const upd = await updateOwnerProtectionSettings({
+    enforceTrustedDeviceVerification: req.body?.enforceTrustedDeviceVerification,
+    ip: getClientIp(req),
+  });
+  if (!upd.ok) {
+    return res.status(upd.statusCode || 503).json({ success: false, error: upd.error });
+  }
+  return res.json({ success: true });
+});
+
+// Independent Owner Emergency Recovery (Works even if PIN, Secret Access Code, Admin Session & Primary Phone are ALL lost/compromised)
+app.get('/api/owner-security/recovery/status', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const ip = getClientIp(req);
+  const lockState = checkLockout('ownerRecovery', ip);
+  const prot = getOwnerProtectionEnforcementState();
+  const delivery = getEmailDeliveryStatus();
+  return res.json({
+    success: true,
+    ownerEmailMasked: maskEmailAddress(getLockedOwnerEmail()),
+    emailDeliveryConfigured: delivery.configured,
+    emailProvider: delivery.provider,
+    hasActiveMasterKey: prot.hasActiveMasterKey,
+    hasSecondaryRecovery: prot.hasSecondaryRecovery,
+    lockedOut: lockState.locked,
+    remainingSeconds: lockState.remainingSeconds,
+  });
+});
+
+app.post('/api/owner-security/recovery/initiate', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = getClientIp(req);
+  const lockState = checkLockout('ownerRecovery', ip);
+  if (lockState.locked) {
+    return res.status(429).json({
+      success: false,
+      lockedOut: true,
+      remainingSeconds: lockState.remainingSeconds,
+      error: `تم قفل استعادة الطوارئ مؤقتاً لمدة ${lockState.remainingSeconds} ثانية.`,
+    });
+  }
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const ch = await createEmailVerificationChallenge({
+    purpose: 'owner_recovery',
+    hmacSecret: getHmacSecret(),
+    ip,
+  });
+  appendSecurityAuditEvent({
+    event: 'OWNER_EMERGENCY_RECOVERY_INITIATED',
+    severity: 'critical',
+    actor: getLockedOwnerEmail(),
+    ip,
+    summary: `بدء طلب استعادة ملكية طارئة مستقل من ${ip}.`,
+  });
+  return res.json({
+    success: true,
+    challengeId: ch.challengeId,
+    expiresAt: ch.expiresAt,
+    emailMasked: ch.emailMasked,
+    delivery: ch.delivery,
+    hasSecondaryRecovery: hasSecondaryOwnerRecoveryFactor(),
+  });
+});
+
+app.post('/api/owner-security/recovery/execute', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const ip = getClientIp(req);
+  const globalLock = checkGlobalAuthLockout('ownerRecovery');
+  if (globalLock.locked) {
+    return res.status(429).json({
+      success: false,
+      lockedOut: true,
+      remainingSeconds: globalLock.remainingSeconds,
+      error: `تم تجميد بوابة الاستعادة الطارئة مؤقتاً لمدة ${globalLock.remainingSeconds} ثانية.`,
+    });
+  }
+  const lockState = checkLockout('ownerRecovery', ip);
+  if (lockState.locked) {
+    return res.status(429).json({
+      success: false,
+      lockedOut: true,
+      remainingSeconds: lockState.remainingSeconds,
+      error: `محاولات فاشلة متكررة: تم قفل الاستعادة مؤقتاً لمدة ${lockState.remainingSeconds} ثانية.`,
+    });
+  }
+
+  await syncCentralSecurityIfStale(true).catch(() => {});
+  await syncOwnerProtectionIfStale(false).catch(() => {});
+  const hmacSecret = getHmacSecret();
+  const delivery = getEmailDeliveryStatus();
+  const hasSecondary = hasSecondaryOwnerRecoveryFactor();
+
+  const {
+    challengeId,
+    emailOtp,
+    recoveryCode,
+    ownerPassphrase,
+    newPin,
+    newAccessCode,
+    revokeAllTrustedDevices,
+    revokeLostMasterKeys,
+  } = req.body || {};
+
+  // Require independent proof:
+  // 1) If email delivery is configured, verify Email OTP (when challengeId+emailOtp provided OR required if no recoveryCode/passphrase)
+  // 2) Require secondary factor (recovery code or owner passphrase) whenever configured
+  let emailVerifiedOk = false;
+  let secondaryVerifiedOk = false;
+
+  if (delivery.configured) {
+    if (challengeId && emailOtp) {
+      const otpRes = await verifyAndConsumeEmailChallenge({
+        challengeId: String(challengeId),
+        otpCode: String(emailOtp),
+        expectedPurpose: 'owner_recovery',
+        hmacSecret,
+        ip,
+      });
+      if (!otpRes.ok) {
+        const fail = recordFailedAttempt('ownerRecovery', ip, 5, 60000);
+        recordGlobalFailedAuth('ownerRecovery', 15, 15 * 60 * 1000, 15 * 60 * 1000);
+        return res.status(otpRes.statusCode || 403).json({
+          success: false,
+          attemptsLeft: fail.attemptsLeft,
+          error: otpRes.error,
+        });
+      }
+      emailVerifiedOk = true;
+    } else if (!hasSecondary) {
+      recordFailedAttempt('ownerRecovery', ip, 5, 60000);
+      return res.status(403).json({
+        success: false,
+        error: 'يلزم رمز التحقق المرسل إلى بريد المالك لتنفيذ الاستعادة الطارئة.',
+      });
+    }
+  }
+
+  if (hasSecondary) {
+    if (recoveryCode || ownerPassphrase) {
+      const secRes = await verifyIndependentOwnerProof({
+        recoveryCode: typeof recoveryCode === 'string' ? recoveryCode : undefined,
+        ownerPassphrase: typeof ownerPassphrase === 'string' ? ownerPassphrase : undefined,
+        hmacSecret,
+        ip,
+      });
+      if (!secRes.ok) {
+        const fail = recordFailedAttempt('ownerRecovery', ip, 5, 60000);
+        recordGlobalFailedAuth('ownerRecovery', 15, 15 * 60 * 1000, 15 * 60 * 1000);
+        return res.status(403).json({
+          success: false,
+          attemptsLeft: fail.attemptsLeft,
+          error: secRes.error,
+        });
+      }
+      secondaryVerifiedOk = true;
+    } else if (!emailVerifiedOk) {
+      recordFailedAttempt('ownerRecovery', ip, 5, 60000);
+      return res.status(403).json({
+        success: false,
+        error: 'يلزم إدخال رمز استعادة طوارئ صالح أو عبارة تحقق المالك المستقلة.',
+      });
+    }
+  }
+
+  // Must pass AT LEAST ONE real cryptographic factor, and if both email & secondary are present, require at least one (or both if email was initiated)
+  if (!emailVerifiedOk && !secondaryVerifiedOk) {
+    return res.status(403).json({
+      success: false,
+      error: 'لا توجد عوامل استعادة مستقلة مُهيأة أو مقدمة (يلزم رمز البريد الإلكتروني أو رمز الاستعادة أو عبارة المالك).',
+    });
+  }
+
+  const cleanNewPin = typeof newPin === 'string' ? newPin.trim() : '';
+  const cleanNewAccessCode = typeof newAccessCode === 'string' ? newAccessCode.trim() : '';
+  if (!cleanNewPin && !cleanNewAccessCode) {
+    return res.status(400).json({
+      success: false,
+      error: 'يرجى تحديد رمز PIN جديد (6 أرقام) و/أو رمز وصول سري جديد.',
+    });
+  }
+  if (cleanNewPin && !/^\d{6}$/.test(cleanNewPin)) {
+    return res.status(400).json({ success: false, error: 'يجب أن يتكون رمز PIN الجديد من 6 أرقام بالضبط.' });
+  }
+  if (cleanNewAccessCode && cleanNewAccessCode.length < 4) {
+    return res.status(400).json({ success: false, error: 'يجب أن يتكون رمز الوصول السري الجديد من 4 محارف على الأقل.' });
+  }
+
+  if (!centralSecurityConfig) {
+    await initCentralSecurityConfig();
+  }
+  const snapshot: CentralSecurityConfig = {
+    ...centralSecurityConfig!,
+    history: [...(centralSecurityConfig!.history || [])],
+  };
+
+  if (cleanNewPin) {
+    const pinHash = await argon2.hash(cleanNewPin, { type: argon2.argon2id });
+    centralSecurityConfig!.pin_argon2 = pinHash;
+    const legacyLock: OwnerLockConfigData = {
+      lock_type: 'pin',
+      lock_hash: pinHash,
+      code_hash: pinHash,
+      updated_at: new Date().toISOString(),
+      failed_attempts: [],
+    };
+    await savePersistentJson(CLOUD_OWNER_LOCK_KEY, OWNER_LOCK_FILE, legacyLock, { allowEphemeral: true });
+    ownerLockConfig = legacyLock;
+  }
+  if (cleanNewAccessCode) {
+    centralSecurityConfig!.access_code_argon2 = await argon2.hash(cleanNewAccessCode, { type: argon2.argon2id });
+  }
+
+  centralSecurityConfig!.min_session_valid_after = Date.now() + 1;
+  centralSecurityConfig!.updated_at = new Date().toISOString();
+  centralSecurityConfig!.history = [
+    { type: 'EMERGENCY_OWNER_RECOVERY', timestamp: new Date().toISOString() },
+    ...(centralSecurityConfig!.history || []),
+  ].slice(0, 10);
+
+  const persistRes = await persistCentralSecurityConfig(centralSecurityConfig!);
+  if (!persistRes.ok) {
+    centralSecurityConfig = snapshot;
+    return res.status(503).json({ success: false, error: persistRes.error });
+  }
+
+  activeSessions.clear();
+  const completion = await recordEmergencyRecoveryCompletion({
+    revokeAllTrustedDevices: revokeAllTrustedDevices !== false,
+    revokeLostMasterKeys: revokeLostMasterKeys !== false,
+    ip,
+  });
+  if (!completion.ok) {
+    return res.status(completion.statusCode || 503).json({ success: false, error: completion.error });
+  }
+
+  resetBucket('ownerRecovery', ip);
+  resetBucket('pin', ip);
+  resetBucket('accessCode', ip);
+
+  const recoveryOnboardingToken = issueSignedSingleUseToken('recboard1', 'replace_master_key', 10 * 60 * 1000, hmacSecret);
+
+  res.setHeader('Set-Cookie', [
+    buildSessionCookie(req, '', 0),
+    buildCsrfCookie(req, '', 0),
+    buildRefreshCookie(req, '', 0),
+    buildTrustedDeviceCookieHeader('', {
+      isHttps: isHttpsRequest(req),
+      sameSiteNone: isHttpsRequest(req) && isAiStudioPreviewRequest(req),
+      maxAgeSeconds: 0,
+    }),
+  ]);
+
+  return res.json({
+    success: true,
+    revokedSessions: completion.revokedSessions,
+    revokedDevices: completion.revokedDevices,
+    revokedMasterKeys: completion.revokedMasterKeys,
+    recoveryOnboardingToken,
+    message: 'تمت استعادة ملكية المنصة بنجاح وإعادة تعيين الاعتماد وإبطال جميع الجلسات والمفاتيح السابقة.',
   });
 });
 
@@ -2321,7 +3678,7 @@ function requireAdminAuth(req: Request, res: Response): { email: string; rawSess
     res.status(401).json({ error: 'وصول مرفوض: جلسة مركز التحكم مطلوبة أو منتهية.' });
     return null;
   }
-  if (session.email !== OWNER_EMAIL || !session.owner || !session.codeVerified) {
+  if (!isAuthorizedOwnerEmail(session.email) || !session.owner || !session.codeVerified) {
     res.status(403).json({ error: 'وصول غير مصرح به: صلاحيات مركز التحكم مطلوبة.' });
     return null;
   }
@@ -2661,6 +4018,45 @@ const handleTransferProofSubmit = async (req: Request, res: Response) => {
 
 app.post('/api/payments/poste-ccp/proof', handleTransferProofSubmit);
 app.post('/api/payments/bank-transfer/proof', handleTransferProofSubmit);
+
+app.get('/api/payments/receipts/:fileName', async (req: Request, res: Response) => {
+  const fileName = String(req.params.fileName || '').trim();
+  const sess = resolveSessionRecord(req);
+  const isAdmin = Boolean(sess && sess.email === OWNER_EMAIL && sess.owner && sess.codeVerified);
+  const st = typeof req.query.st === 'string' ? req.query.st.trim() : '';
+  const hmacSecret = getValidatedHmacSecret() || '';
+  const hasValidSig = Boolean(st && hmacSecret && verifyTransferReceiptToken(fileName, st, hmacSecret));
+
+  if (!isAdmin && !hasValidSig) {
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(st ? 403 : 401).json({
+      success: false,
+      error: 'صلاحية عرض وصل التحويل مفقودة أو غير صالحة.',
+    });
+  }
+
+  const asset = await readStoredTransferReceipt(fileName);
+  if (!asset) {
+    return res.status(404).json({
+      success: false,
+      error: 'ملف وصل التحويل غير موجود.',
+    });
+  }
+
+  const ifNoneMatch = String(req.headers['if-none-match'] || '').trim();
+  if (ifNoneMatch && ifNoneMatch === asset.etag) {
+    return res.status(304).end();
+  }
+
+  res.setHeader('Content-Type', asset.mime);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.setHeader('ETag', asset.etag);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+  res.setHeader('Content-Length', String(asset.buffer.length));
+  return res.status(200).send(asset.buffer);
+});
 
 // 5. Customer Request Cancellation / Refund
 app.post('/api/payments/request-refund', async (req: Request, res: Response) => {
@@ -4056,6 +5452,20 @@ app.post('/api/customer/privacy/request', async (req: Request, res: Response) =>
   return res.status(201).json({ success: true, entry: saved.entry });
 });
 
+// Public Legal Information & Mandatory Merchant Disclosures
+app.get('/api/legal/info', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  await syncStoreStateIfStale(false).catch(() => {});
+  const lang = extractCustomerLang(req);
+  const pub = getPublicStoreState();
+  const disclosures = resolveLegalDisclosures(pub.siteSettings, lang);
+  return res.json({
+    success: true,
+    disclosures,
+    policyMeta: getStoreLegalPolicyMeta(),
+  });
+});
+
 // Explicit Cookie / Local Storage Choice Recording (Visitor Action Only)
 app.post('/api/legal/cookie-consent', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -4290,6 +5700,8 @@ function collectCurrentRecoveryBundle(): RecoveryPayloadBundle {
     payments: getPaymentRecoverySnapshot(),
     chatConfig: getPublicChatConfig(),
     notificationSettings: { ...getNotificationSettingsSnapshot() },
+    customerAccounts: getCustomerAccountsRecoverySnapshot(),
+    legalConsents: getLegalConsentsRecoverySnapshot(),
   };
 }
 
@@ -4421,6 +5833,8 @@ app.post('/api/admin/security/backup/create', async (req: Request, res: Response
     syncPaymentDbIfStale(true).catch(() => {}),
     syncChatDbIfStale(true).catch(() => {}),
     syncNotificationsIfStale(true).catch(() => {}),
+    syncCustomerAccountsIfStale(true).catch(() => {}),
+    syncLegalConsentsIfStale(true).catch(() => {}),
   ]);
   const created = await createSignedRecoverySnapshot({
     label: typeof req.body?.label === 'string' ? req.body.label : undefined,
@@ -4446,6 +5860,8 @@ app.post('/api/admin/security/backup/dry-run', async (req: Request, res: Respons
   await Promise.all([
     syncStoreStateIfStale(true).catch(() => {}),
     syncPaymentDbIfStale(true).catch(() => {}),
+    syncCustomerAccountsIfStale(true).catch(() => {}),
+    syncLegalConsentsIfStale(true).catch(() => {}),
   ]);
   let rawBundle: unknown = req.body?.bundle;
   if (!rawBundle && typeof req.body?.snapshotId === 'string') {
@@ -4485,6 +5901,12 @@ app.post('/api/admin/security/backup/restore', async (req: Request, res: Respons
     rawBundle = snap;
   }
 
+  await Promise.all([
+    syncStoreStateIfStale(true).catch(() => {}),
+    syncPaymentDbIfStale(true).catch(() => {}),
+    syncCustomerAccountsIfStale(true).catch(() => {}),
+    syncLegalConsentsIfStale(true).catch(() => {}),
+  ]);
   const currentBundle = collectCurrentRecoveryBundle();
   const analysis = dryRunRecoveryBundle({
     rawBundle,
@@ -4537,6 +5959,27 @@ app.post('/api/admin/security/backup/restore', async (req: Request, res: Respons
   if (!payRes.ok) {
     await restoreStoreRecoverySnapshot(currentBundle.store).catch(() => {});
     return res.status(payRes.statusCode || 503).json({ success: false, error: payRes.error });
+  }
+
+  if (extracted.customerAccounts) {
+    const custRes = await restoreCustomerAccountsRecoverySnapshot(extracted.customerAccounts);
+    if (!custRes.ok) {
+      await restoreStoreRecoverySnapshot(currentBundle.store).catch(() => {});
+      await restorePaymentRecoverySnapshot(currentBundle.payments, { preserveLiveSecrets: false }).catch(() => {});
+      return res.status(custRes.statusCode || 503).json({ success: false, error: custRes.error });
+    }
+  }
+
+  if (extracted.legalConsents) {
+    const legalRes = await restoreLegalConsentsRecoverySnapshot(extracted.legalConsents);
+    if (!legalRes.ok) {
+      await restoreStoreRecoverySnapshot(currentBundle.store).catch(() => {});
+      await restorePaymentRecoverySnapshot(currentBundle.payments, { preserveLiveSecrets: false }).catch(() => {});
+      if (currentBundle.customerAccounts) {
+        await restoreCustomerAccountsRecoverySnapshot(currentBundle.customerAccounts).catch(() => {});
+      }
+      return res.status(legalRes.statusCode || 503).json({ success: false, error: legalRes.error });
+    }
   }
 
   await syncCatalogSnapshot(storeRes.state.products, { replaceAll: true }).catch(() => {});
@@ -4598,6 +6041,19 @@ app.post('/api/admin/security/backup/rollback', async (req: Request, res: Respon
     return res.status(payRes.statusCode || 503).json({ success: false, error: payRes.error });
   }
 
+  if (targetSnap.payload.customerAccounts) {
+    const custRes = await restoreCustomerAccountsRecoverySnapshot(targetSnap.payload.customerAccounts);
+    if (!custRes.ok) {
+      return res.status(custRes.statusCode || 503).json({ success: false, error: custRes.error });
+    }
+  }
+  if (targetSnap.payload.legalConsents) {
+    const legalRes = await restoreLegalConsentsRecoverySnapshot(targetSnap.payload.legalConsents);
+    if (!legalRes.ok) {
+      return res.status(legalRes.statusCode || 503).json({ success: false, error: legalRes.error });
+    }
+  }
+
   await syncCatalogSnapshot(storeRes.state.products, { replaceAll: true }).catch(() => {});
   await restoreChatConfigSnapshot(targetSnap.payload.chatConfig).catch(() => {});
   await restoreNotificationSettingsSnapshot(targetSnap.payload.notificationSettings).catch(() => {});
@@ -4641,6 +6097,7 @@ async function ensureServerInitialized(): Promise<void> {
         initCentralSecurityConfig().catch((err) => console.error('[Security] Init notice:', err)),
         hydrateUsedGateNoncesFromCloud().catch((err) => console.error('[Security] Gate nonces hydrate notice:', err)),
         hydrateSecurityEngineFromCloud().catch((err) => console.error('[SecurityEngine] Cloud hydrate notice:', err)),
+        hydrateOwnerProtectionFromCloud().catch((err) => console.error('[OwnerProtection] Cloud hydrate notice:', err)),
         hydrateRateLimitsFromCloud().catch((err) => console.error('[Security] Rate limit hydrate notice:', err)),
         hydrateOwnerLockConfigFromCloud().catch((err) => console.error('[LockConfig] Cloud hydrate notice:', err)),
         hydratePaymentDbFromCloud().catch((err) => console.error('[PaymentEngine] Cloud hydrate notice:', err)),

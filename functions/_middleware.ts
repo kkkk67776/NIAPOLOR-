@@ -58,7 +58,9 @@ export async function onRequest(context: MiddlewareContext): Promise<Response> {
   const p = url.pathname.toLowerCase();
   newResponse.headers.set(
     'Cross-Origin-Resource-Policy',
-    p.startsWith('/assets/') || p.startsWith('/api/media/') ? 'cross-origin' : 'same-site'
+    p.startsWith('/assets/') || p.startsWith('/api/media/') || p.startsWith('/api/payments/receipts/')
+      ? 'cross-origin'
+      : 'same-site'
   );
   newResponse.headers.set('Content-Security-Policy', STRICT_CSP);
 
@@ -79,8 +81,13 @@ export async function onRequest(context: MiddlewareContext): Promise<Response> {
     newResponse.headers.set('X-Robots-Tag', 'noindex, nofollow');
   }
 
-  // Authentication responses, including Set-Cookie, must never be cached by an edge or browser.
-  if (url.pathname.startsWith('/api/')) {
+  // Authentication responses and dynamic API endpoints must never be cached,
+  // while immutable product media and private receipt endpoints manage their own Cache-Control.
+  if (
+    url.pathname.startsWith('/api/') &&
+    !url.pathname.startsWith('/api/media/products/') &&
+    !url.pathname.startsWith('/api/payments/receipts/')
+  ) {
     newResponse.headers.set('Cache-Control', 'no-store');
   }
 

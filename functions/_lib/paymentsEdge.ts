@@ -3,6 +3,8 @@ import type {
   FinancialActivityLog,
   GovernorateShippingRule,
   InventoryAuditEntry,
+  Language,
+  LegalConsentRecord,
   Order,
   OrderItem,
   OrderStatus,
@@ -44,6 +46,12 @@ import {
 } from './firestoreEdge';
 import { appendEdgeAdminNotification } from './notificationsEdge';
 import { verifyEdgeCustomerSession } from './customerEdge';
+import {
+  getEdgeLegalStoreMeta,
+  maskEdgeIpForAudit,
+  recordEdgeLegalConsentEvent,
+  validateEdgeExplicitConsentPayload,
+} from './legalEdge';
 
 const CLOUD_PAYMENT_KEY = 'echox:payment_system_data';
 const CLOUD_STORE_KEY = 'echox:storefront_state';
@@ -430,6 +438,80 @@ function sanitizeReceiptImageDataUrl(raw?: string): { ok: boolean; value?: strin
   }
 
   return { ok: true, value: `data:image/${declared};base64,${cleanB64}` };
+}
+
+const VALID_EDGE_RECEIPT_FILENAME_RE = /^(rcpt_[a-zA-Z0-9_-]{8,80})\.(jpe?g|png|webp|gif)$/i;
+const EDGE_FIRESTORE_RECEIPT_MAX_BYTES = 650 * 1024;
+
+async function signEdgeTransferReceiptToken(fileName: string, hmacSecret: string | null): Promise<string> {
+  if (!hmacSecret || hmacSecret.length < 16) return '';
+  const sig = await hmacSha256Hex(hmacSecret, `receipt:${fileName}`);
+  return sig.slice(0, 24);
+}
+
+async function verifyEdgeTransferReceiptToken(
+  fileName: string,
+  token: string,
+  hmacSecret: string | null
+): Promise<boolean> {
+  const expected = await signEdgeTransferReceiptToken(fileName, hmacSecret);
+  if (!expected || !token || expected.length !== token.length) return false;
+  return timingSafeEqualHex(expected, token);
+}
+
+async function uploadEdgeVerifiedTransferReceipt(
+  env: EdgeEnv,
+  cleanDataUrl: string,
+  hmacSecret: string | null
+): Promise<{ ok: boolean; statusCode?: number; url?: string; error?: string }> {
+  const trimmed = String(cleanDataUrl || '').trim();
+  if (!trimmed) return { ok: true, url: undefined };
+  if (trimmed.startsWith('/api/payments/receipts/')) {
+    return { ok: true, url: trimmed };
+  }
+  const match = trimmed.match(/^data:image\/(png|jpeg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i);
+  if (!match) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'صيغة صورة الوصل غير مدعومة لأسباب أمنية.',
+    };
+  }
+  const declared = match[1].toLowerCase();
+  const cleanB64 = match[2];
+  const approxBytes = Math.floor((cleanB64.length * 3) / 4);
+  if (approxBytes > EDGE_FIRESTORE_RECEIPT_MAX_BYTES) {
+    return {
+      ok: false,
+      statusCode: 413,
+      error: 'حجم صورة الوصل يتجاوز الحد المسموح لتخزين Firestore المباشر (650 كيلوبايت). يرجى ضغط الصورة.',
+    };
+  }
+
+  const ext = declared === 'jpeg' ? 'jpg' : declared;
+  const receiptId = `rcpt_${Date.now()}_${randomHex(6)}`;
+  const fileName = `${receiptId}.${ext}`;
+  const sig = await signEdgeTransferReceiptToken(fileName, hmacSecret);
+  const accessUrl = sig ? `/api/payments/receipts/${fileName}?st=${sig}` : `/api/payments/receipts/${fileName}`;
+
+  const saved = await saveEdgeDoc(env, `echox:receipt_media:${receiptId}`, {
+    mediaId: receiptId,
+    fileName,
+    mime: `image/${declared}`,
+    format: declared.toUpperCase(),
+    sizeBytes: approxBytes,
+    provider: 'firestore',
+    createdAt: new Date().toISOString(),
+    dataBase64: cleanB64,
+  });
+  if (!saved.ok) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: saved.error || 'تعذر حفظ صورة الوصل في التخزين السحابي.',
+    };
+  }
+  return { ok: true, url: accessUrl };
 }
 
 function getCanonicalBankFields(bank: {
@@ -1432,6 +1514,61 @@ export async function handleEdgePaymentsRoute(
     return request.json().catch(() => ({}));
   };
 
+  // 0. Stream Private Signed Transfer Receipt
+  const receiptMatch = pathname.match(/^\/api\/payments\/receipts\/([^/]+)$/);
+  if (method === 'GET' && receiptMatch) {
+    const fileName = decodeURIComponent(receiptMatch[1] || '').trim();
+    const match = fileName.match(VALID_EDGE_RECEIPT_FILENAME_RE);
+    const sess = await verifyEdgeOwnerSession(request, env);
+    const isAdmin = Boolean(sess && sess.codeVerified);
+    const url = new URL(request.url);
+    const st = (url.searchParams.get('st') || '').trim();
+    const hmacSecret = await resolveOrCreateEdgeHmacSecret(env);
+    const hasValidSig = await verifyEdgeTransferReceiptToken(fileName, st, hmacSecret);
+
+    if (!isAdmin && !hasValidSig) {
+      return jsonResponse(
+        { success: false, error: 'صلاحية عرض وصل التحويل مفقودة أو غير صالحة.' },
+        st ? 403 : 401
+      );
+    }
+    if (!match) {
+      return jsonResponse({ success: false, error: 'ملف وصل التحويل غير موجود.' }, 404);
+    }
+
+    const receiptId = match[1];
+    const loaded = await loadEdgeDocWithMeta<{ mime?: string; dataBase64?: string }>(
+      env,
+      `echox:receipt_media:${receiptId}`
+    );
+    if (!loaded.ok || !loaded.data?.dataBase64) {
+      // Allow proxy fallback to upstream Node backend in case asset was stored on R2/disk
+      return null;
+    }
+
+    try {
+      const binStr = atob(loaded.data.dataBase64);
+      const bytes = new Uint8Array(binStr.length);
+      for (let i = 0; i < binStr.length; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      const mime = loaded.data.mime || 'image/jpeg';
+      return new Response(bytes, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Cache-Control': 'private, max-age=86400',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Robots-Tag': 'noindex, nofollow',
+          'Cross-Origin-Resource-Policy': 'cross-origin',
+          'Content-Length': String(bytes.length),
+        },
+      });
+    } catch {
+      return jsonResponse({ success: false, error: 'بيانات صورة الوصل غير صالحة.' }, 500);
+    }
+  }
+
   // 1. Public Payment Config
   if (method === 'GET' && pathname === '/api/payments/config') {
     const loaded = await loadEdgeDocWithMeta<Partial<PaymentSystemDatabase>>(env, CLOUD_PAYMENT_KEY);
@@ -1639,6 +1776,39 @@ export async function handleEdgePaymentsRoute(
     const origin = getEdgeRequestOrigin(request, env);
     const custSess = await verifyEdgeCustomerSession(request, env);
 
+    const rawLangHeader = String(input.lang || request.headers.get('accept-language') || '').toLowerCase();
+    const reqLang: Language = rawLangHeader.startsWith('fr')
+      ? 'fr'
+      : rawLangHeader.startsWith('en')
+      ? 'en'
+      : 'ar';
+    const enforceCheckoutConsent = Boolean(
+      request.headers.get('origin') ||
+        request.headers.get('referer') ||
+        input?.legalConsent !== undefined ||
+        input?.requireLegalConsent === true
+    );
+    let verifiedConsentRecord: LegalConsentRecord | undefined;
+    if (enforceCheckoutConsent) {
+      const policyMeta = await getEdgeLegalStoreMeta(env);
+      const consentCheck = validateEdgeExplicitConsentPayload(input?.legalConsent, reqLang, {
+        source: 'checkout_order',
+        policyVersion: policyMeta.policyVersion,
+        requireReturns: true,
+      });
+      if (!consentCheck.ok) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'LEGAL_CONSENT_REQUIRED',
+            error: consentCheck.error,
+          },
+          consentCheck.statusCode
+        );
+      }
+      verifiedConsentRecord = consentCheck.record;
+    }
+
     // Load storefront products lazily only if needed for an item missing from catalog
     let storefrontProductsCache: Product[] | null | undefined;
     const getStorefrontProducts = async (): Promise<Product[] | null> => {
@@ -1662,6 +1832,7 @@ export async function handleEdgePaymentsRoute(
     };
 
     let createdGatewaySession: { externalPaymentId?: string; paymentUrl?: string } | null = null;
+    let cachedCheckoutReceiptUrl: string | undefined;
 
     const mut = await mutateEdgeDocWithRetry<PaymentSystemDatabase, CheckoutResult>(
       env,
@@ -1947,12 +2118,29 @@ export async function handleEdgePaymentsRoute(
                 },
               };
             }
+            let storedReceiptUrl = cleanImg.value;
+            if (storedReceiptUrl && storedReceiptUrl.startsWith('data:image/')) {
+              if (!cachedCheckoutReceiptUrl) {
+                const upRes = await uploadEdgeVerifiedTransferReceipt(env, storedReceiptUrl, hmacSecret);
+                if (!upRes.ok) {
+                  return {
+                    skipWrite: true,
+                    result: {
+                      errStatus: upRes.statusCode || 400,
+                      errMsg: upRes.error,
+                    },
+                  };
+                }
+                cachedCheckoutReceiptUrl = upRes.url;
+              }
+              storedReceiptUrl = cachedCheckoutReceiptUrl;
+            }
             initialPaymentStatus = 'Payment Verification';
             submittedProof = {
               referenceNumber: String(input.transferProof.referenceNumber || paymentReference).trim(),
               senderName: String(input.transferProof.senderName || input.customerName).trim(),
               transferDate: input.transferProof.transferDate || now.split('T')[0],
-              receiptImageDataUrl: cleanImg.value,
+              receiptImageDataUrl: storedReceiptUrl,
               notes: input.transferProof.notes?.trim(),
               submittedAt: now,
             };
@@ -2064,6 +2252,7 @@ export async function handleEdgePaymentsRoute(
           createdAt: now,
           updatedAt: now,
           notes: String(input.notes || '').trim(),
+          ...(verifiedConsentRecord ? { legalConsent: verifiedConsentRecord } : {}),
           statusHistory: [
             {
               status: 'new',
@@ -2188,6 +2377,25 @@ export async function handleEdgePaymentsRoute(
 
     if (out.order) {
       const ord = out.order;
+      if (verifiedConsentRecord) {
+        const consentTask = recordEdgeLegalConsentEvent(env, {
+          source: 'checkout_order',
+          actorType: custSess ? 'customer' : 'guest',
+          actorId: custSess?.customerId || ord.customerPhone,
+          actorLabel: ord.customerName,
+          trackingNumber: ord.trackingNumber,
+          termsAccepted: verifiedConsentRecord.termsAccepted,
+          privacyAccepted: verifiedConsentRecord.privacyAccepted,
+          returnsAccepted: verifiedConsentRecord.returnsAccepted,
+          termsVersion: verifiedConsentRecord.termsVersion,
+          privacyVersion: verifiedConsentRecord.privacyVersion,
+          language: verifiedConsentRecord.language,
+          ipMasked: maskEdgeIpForAudit(ip),
+          acceptedAt: verifiedConsentRecord.acceptedAt,
+        }).catch(() => {});
+        if (waitUntil) waitUntil(consentTask);
+        else await consentTask;
+      }
       const govLabel = getGovernorateName(ord.shippingAddress?.governorate || '', 'ar');
       const delLabel = ord.shippingAddress?.delegation || ord.shippingAddress?.city || '';
       const notifTask = appendEdgeAdminNotification(env, {
@@ -2248,6 +2456,7 @@ export async function handleEdgePaymentsRoute(
     }
 
     const cleanTrack = String(body?.trackingNumber || '').trim().toUpperCase();
+    let cachedProofReceiptUrl: string | undefined;
     const mut = await mutateEdgeDocWithRetry<
       PaymentSystemDatabase,
       { errStatus?: number; errMsg?: string; order?: Order }
@@ -2278,12 +2487,24 @@ export async function handleEdgePaymentsRoute(
         };
       }
 
+      let storedReceiptUrl = cleanImg.value;
+      if (storedReceiptUrl && storedReceiptUrl.startsWith('data:image/')) {
+        if (!cachedProofReceiptUrl) {
+          const upRes = await uploadEdgeVerifiedTransferReceipt(env, storedReceiptUrl, hmacSecret);
+          if (!upRes.ok) {
+            return { skipWrite: true, result: { errStatus: upRes.statusCode || 400, errMsg: upRes.error } };
+          }
+          cachedProofReceiptUrl = upRes.url;
+        }
+        storedReceiptUrl = cachedProofReceiptUrl;
+      }
+
       const now = new Date().toISOString();
       const proof: TransferProof = {
         referenceNumber: String(body.referenceNumber).trim(),
         senderName: String(body.senderName).trim(),
         transferDate: body.transferDate || now.split('T')[0],
-        receiptImageDataUrl: cleanImg.value,
+        receiptImageDataUrl: storedReceiptUrl,
         notes: body.notes?.trim(),
         submittedAt: now,
       };
@@ -2946,6 +3167,7 @@ export async function handleEdgePaymentsRoute(
     const payMethod = normalizePaymentMethod(payload?.method || 'cod');
     const origin = getEdgeRequestOrigin(request, env);
     let createdSupportGateway: { externalPaymentId?: string; paymentUrl?: string; provider?: string } | null = null;
+    let cachedSupportReceiptUrl: string | undefined;
 
     const mut = await mutateEdgeDocWithRetry<
       PaymentSystemDatabase,
@@ -2983,12 +3205,24 @@ export async function handleEdgePaymentsRoute(
           if (!cleanImg.ok) {
             return { skipWrite: true, result: { errStatus: 400, errMsg: cleanImg.error } };
           }
+          let storedReceiptUrl = cleanImg.value;
+          if (storedReceiptUrl && storedReceiptUrl.startsWith('data:image/')) {
+            if (!cachedSupportReceiptUrl) {
+              const hmacSecret = await resolveOrCreateEdgeHmacSecret(env);
+              const upRes = await uploadEdgeVerifiedTransferReceipt(env, storedReceiptUrl, hmacSecret);
+              if (!upRes.ok) {
+                return { skipWrite: true, result: { errStatus: upRes.statusCode || 400, errMsg: upRes.error } };
+              }
+              cachedSupportReceiptUrl = upRes.url;
+            }
+            storedReceiptUrl = cachedSupportReceiptUrl;
+          }
           initialStatus = 'Payment Verification';
           proof = {
             referenceNumber: String(payload.transferProof.referenceNumber).trim(),
             senderName: String(payload.transferProof.senderName || payload.supporterName || 'داعم NIAPOLOR').trim(),
             transferDate: payload.transferProof.transferDate || now.split('T')[0],
-            receiptImageDataUrl: cleanImg.value,
+            receiptImageDataUrl: storedReceiptUrl,
             notes: payload.transferProof.notes?.trim(),
             submittedAt: now,
           };

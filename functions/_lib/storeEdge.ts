@@ -281,6 +281,7 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
 
     let prevProductsSnapshot: Product[] = [];
     let prevBannersSnapshot: PromoBanner[] = [];
+    let rejectedOwnerEmailChange = false;
 
     const mut = await mutateEdgeDocWithRetry<StorefrontDatabase, StorefrontDatabase>(
       env,
@@ -289,6 +290,18 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
         const current = mergeStoreState(raw);
         prevProductsSnapshot = current.products;
         prevBannersSnapshot = current.banners;
+
+        if (
+          patch.ownerSettings &&
+          typeof patch.ownerSettings === 'object' &&
+          typeof patch.ownerSettings.loginEmail === 'string' &&
+          patch.ownerSettings.loginEmail.trim() &&
+          patch.ownerSettings.loginEmail.trim().toLowerCase() !==
+            (current.ownerSettings.loginEmail || '').trim().toLowerCase()
+        ) {
+          rejectedOwnerEmailChange = true;
+          return { skipWrite: true, result: current };
+        }
 
         const next: StorefrontDatabase = {
           ...current,
@@ -338,6 +351,7 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
           next.ownerSettings = {
             ...next.ownerSettings,
             ...patch.ownerSettings,
+            loginEmail: current.ownerSettings.loginEmail,
             bio: mergeMultilingual(next.ownerSettings.bio, patch.ownerSettings.bio),
           };
         }
@@ -346,6 +360,17 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
         return { nextDoc: next, result: next };
       }
     );
+
+    if (rejectedOwnerEmailChange) {
+      return jsonResponse(
+        {
+          success: false,
+          error:
+            'لا يمكن تغيير البريد المعتمد لاستعادة الملكية من الجلسة الإدارية العادية؛ يتطلب ذلك تحققاً مستقلاً عبر مركز أمان المالك.',
+        },
+        403
+      );
+    }
 
     if (!mut.ok || !mut.result) {
       return jsonResponse({ success: false, error: mut.error }, mut.statusCode || 503);

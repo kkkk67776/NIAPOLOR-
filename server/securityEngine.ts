@@ -81,11 +81,24 @@ export interface RecoverablePaymentSlice {
   secretsOmitted?: boolean;
 }
 
+export interface RecoverableCustomerAccountsSlice {
+  customers: any[];
+  revokedSessionIds?: Record<string, number>;
+  updatedAt: string;
+}
+
+export interface RecoverableLegalConsentsSlice {
+  entries: any[];
+  updatedAt: string;
+}
+
 export interface RecoveryPayloadBundle {
   store: RecoverableStoreSlice;
   payments: RecoverablePaymentSlice;
   chatConfig: SupportChatConfig;
   notificationSettings: Record<string, boolean>;
+  customerAccounts?: RecoverableCustomerAccountsSlice;
+  legalConsents?: RecoverableLegalConsentsSlice;
 }
 
 export interface RecoverySnapshotRecord {
@@ -120,6 +133,8 @@ export interface RecoveryDryRunResult {
     categories: RecoveryDryRunSectionDiff;
     banners: RecoveryDryRunSectionDiff;
     orders: RecoveryDryRunSectionDiff;
+    customerAccounts?: RecoveryDryRunSectionDiff;
+    legalConsents?: RecoveryDryRunSectionDiff;
     siteSettingsChanged: boolean;
     chatConfigChanged: boolean;
     notificationSettingsChanged: boolean;
@@ -910,6 +925,8 @@ export function listRecoverySnapshots() {
     productsCount: s.payload?.store?.products?.length || 0,
     companiesCount: s.payload?.store?.companies?.length || 0,
     ordersCount: s.payload?.payments?.orders?.length || 0,
+    customersCount: s.payload?.customerAccounts?.customers?.length || 0,
+    legalConsentsCount: s.payload?.legalConsents?.entries?.length || 0,
   }));
 }
 
@@ -940,6 +957,12 @@ export async function createSignedRecoverySnapshot(params: {
         : sanitizePaymentSliceForExport(params.payload.payments),
     chatConfig: JSON.parse(JSON.stringify(params.payload.chatConfig)),
     notificationSettings: JSON.parse(JSON.stringify(params.payload.notificationSettings)),
+    ...(params.payload.customerAccounts
+      ? { customerAccounts: JSON.parse(JSON.stringify(params.payload.customerAccounts)) }
+      : {}),
+    ...(params.payload.legalConsents
+      ? { legalConsents: JSON.parse(JSON.stringify(params.payload.legalConsents)) }
+      : {}),
   };
 
   const { payloadSha256, signatureHmac } = signRecoveryPayload(params.hmacSecret, safePayload);
@@ -1224,6 +1247,20 @@ export function dryRunRecoveryBundle(params: {
     warnings.push('هذه النسخة تحتوي على الكاتالوج والإعدادات فقط ولن تُعدّل سجلات الطلبات الحالية.');
   }
 
+  const incomingCustomers = Array.isArray(incoming.customerAccounts?.customers)
+    ? incoming.customerAccounts.customers
+    : null;
+  const customerAccountsDiff = incomingCustomers
+    ? computeArrayDiff(cur.customerAccounts?.customers || [], incomingCustomers)
+    : undefined;
+
+  const incomingConsents = Array.isArray(incoming.legalConsents?.entries)
+    ? incoming.legalConsents.entries
+    : null;
+  const legalConsentsDiff = incomingConsents
+    ? computeArrayDiff(cur.legalConsents?.entries || [], incomingConsents)
+    : undefined;
+
   const siteSettingsChanged =
     Boolean(store.siteSettings && Object.keys(store.siteSettings).length > 0) &&
     canonicalJsonStringify(store.siteSettings) !== canonicalJsonStringify(cur.store.siteSettings);
@@ -1248,6 +1285,8 @@ export function dryRunRecoveryBundle(params: {
         categories: categoriesDiff,
         banners: bannersDiff,
         orders: ordersDiff,
+        ...(customerAccountsDiff ? { customerAccounts: customerAccountsDiff } : {}),
+        ...(legalConsentsDiff ? { legalConsents: legalConsentsDiff } : {}),
         siteSettingsChanged,
         chatConfigChanged,
         notificationSettingsChanged,

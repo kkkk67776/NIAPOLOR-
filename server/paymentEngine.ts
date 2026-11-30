@@ -16,6 +16,7 @@ import {
   type RecoverablePaymentSlice,
 } from './securityEngine';
 import { getValidatedHmacSecret, requireServerHmacSecret } from './hmacKey';
+import { uploadVerifiedTransferReceiptDataUrl } from './mediaStorage';
 import type {
   CouponRule,
   DelegationShippingOverride,
@@ -2383,12 +2384,24 @@ export async function processServerCheckout(input: ServerCheckoutInput): Promise
         if (!cleanImg.ok) {
           return { ok: false, statusCode: 400, error: cleanImg.error };
         }
+        let storedReceiptUrl = cleanImg.value;
+        if (cleanImg.value) {
+          const uploaded = await uploadVerifiedTransferReceiptDataUrl({
+            dataUrl: cleanImg.value,
+            actorIp: input.actorIp,
+            hmacSecret: getValidatedHmacSecret() || '',
+          });
+          if (!uploaded.ok) {
+            return { ok: false, statusCode: uploaded.statusCode || 400, error: uploaded.error };
+          }
+          storedReceiptUrl = uploaded.url;
+        }
         initialPaymentStatus = 'Payment Verification';
         submittedProof = {
           referenceNumber: (input.transferProof.referenceNumber || paymentReference).trim(),
           senderName: (input.transferProof.senderName || input.customerName).trim(),
           transferDate: input.transferProof.transferDate || now.split('T')[0],
-          receiptImageDataUrl: cleanImg.value,
+          receiptImageDataUrl: storedReceiptUrl,
           notes: input.transferProof.notes?.trim(),
           submittedAt: now,
         };
@@ -2689,6 +2702,18 @@ export async function submitBankTransferProof(payload: {
     if (!cleanImg.ok) {
       return { ok: false, statusCode: 400, error: cleanImg.error };
     }
+    let storedReceiptUrl = cleanImg.value;
+    if (cleanImg.value) {
+      const uploaded = await uploadVerifiedTransferReceiptDataUrl({
+        dataUrl: cleanImg.value,
+        actorIp: payload.actorIp,
+        hmacSecret: getValidatedHmacSecret() || '',
+      });
+      if (!uploaded.ok) {
+        return { ok: false, statusCode: uploaded.statusCode || 400, error: uploaded.error };
+      }
+      storedReceiptUrl = uploaded.url;
+    }
 
     const snapshot = JSON.stringify(paymentDb);
     const now = new Date().toISOString();
@@ -2696,7 +2721,7 @@ export async function submitBankTransferProof(payload: {
       referenceNumber: payload.referenceNumber.trim(),
       senderName: payload.senderName.trim(),
       transferDate: payload.transferDate || now.split('T')[0],
-      receiptImageDataUrl: cleanImg.value,
+      receiptImageDataUrl: storedReceiptUrl,
       notes: payload.notes?.trim(),
       submittedAt: now,
     };
@@ -3974,12 +3999,24 @@ export async function createSupportContribution(payload: {
       if (!cleanImg.ok) {
         return { ok: false, statusCode: 400, error: cleanImg.error };
       }
+      let storedReceiptUrl = cleanImg.value;
+      if (cleanImg.value) {
+        const uploaded = await uploadVerifiedTransferReceiptDataUrl({
+          dataUrl: cleanImg.value,
+          actorIp: payload.actorIp,
+          hmacSecret: getValidatedHmacSecret() || '',
+        });
+        if (!uploaded.ok) {
+          return { ok: false, statusCode: uploaded.statusCode || 400, error: uploaded.error };
+        }
+        storedReceiptUrl = uploaded.url;
+      }
       initialStatus = 'Payment Verification';
       proof = {
         referenceNumber: payload.transferProof.referenceNumber.trim(),
         senderName: (payload.transferProof.senderName || payload.supporterName || 'داعم NIAPOLOR').trim(),
         transferDate: payload.transferProof.transferDate || now.split('T')[0],
-        receiptImageDataUrl: cleanImg.value,
+        receiptImageDataUrl: storedReceiptUrl,
         notes: payload.transferProof.notes?.trim(),
         submittedAt: now,
       };

@@ -865,3 +865,227 @@ export async function deleteStoredProductImageByUrl(rawUrl: string): Promise<Med
   };
 }
 
+// ==========================================
+// 🧾 PRIVATE TRANSFER RECEIPT MEDIA STORAGE
+// ==========================================
+const VALID_RECEIPT_FILENAME_RE = /^(rcpt_[a-zA-Z0-9_-]{8,80})\.(jpe?g|png|webp)$/i;
+
+function getReceiptUploadsDir(): string {
+  const dir = path.join(getMediaUploadsDir(), 'receipts');
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  return dir;
+}
+
+export function signTransferReceiptToken(fileName: string, hmacSecret: string): string {
+  if (!hmacSecret || hmacSecret.length < 16) return '';
+  return crypto.createHmac('sha256', hmacSecret).update(`receipt:${fileName}`).digest('hex').slice(0, 24);
+}
+
+export function verifyTransferReceiptToken(fileName: string, token: string, hmacSecret: string): boolean {
+  const expected = signTransferReceiptToken(fileName, hmacSecret);
+  if (!expected || !token || expected.length !== token.length) return false;
+  try {
+    return crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(token));
+  } catch {
+    return false;
+  }
+}
+
+export async function uploadVerifiedTransferReceiptDataUrl(params: {
+  dataUrl: string;
+  actorIp?: string;
+  hmacSecret: string;
+}): Promise<{ ok: boolean; statusCode?: number; url?: string; error?: string }> {
+  const raw = String(params.dataUrl || '').trim();
+  if (!raw) return { ok: true, url: undefined };
+  if (raw.startsWith('/api/payments/receipts/')) {
+    return { ok: true, url: raw };
+  }
+
+  const m = raw.match(/^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!m) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'صيغة صورة الوصل غير مدعومة لأسباب أمنية. يرجى رفع صورة PNG أو JPG أو WEBP فقط.',
+    };
+  }
+  const buffer = Buffer.from(m[2].replace(/\s+/g, ''), 'base64');
+  if (buffer.length > 3.6 * 1024 * 1024) {
+    return {
+      ok: false,
+      statusCode: 413,
+      error: 'حجم صورة وصل التحويل كبير جداً (الحد الأقصى 3.5 ميغابايت).',
+    };
+  }
+
+  const magic = detectProductImageMagicBytes(buffer);
+  if (!magic) {
+    quarantineSuspiciousItem({
+      source: 'transfer_receipt_upload',
+      reason: 'صيغة وصل تحويل غير صالحة عند الفحص الثنائي',
+      severity: 'critical',
+      actorIp: params.actorIp || 'unknown',
+      mimeDeclared: m[1],
+      payloadHash: sha256Hex(buffer),
+      payloadPreview: buffer.subarray(0, 64).toString('utf8'),
+    });
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'تعذر التحقق من سلامة صورة الوصل. يُسمح فقط بصور JPEG أو PNG أو WebP.',
+    };
+  }
+
+  const receiptId = `rcpt_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  const fileName = `${receiptId}.${magic.ext}`;
+  const objectKey = `receipts/${fileName}`;
+  const sig = signTransferReceiptToken(fileName, params.hmacSecret);
+  const accessUrl = sig ? `/api/payments/receipts/${fileName}?st=${sig}` : `/api/payments/receipts/${fileName}`;
+
+  if (isR2Configured()) {
+    const r2Res = await putObjectToR2(objectKey, buffer, magic.mime);
+    if (!r2Res.ok) {
+      return {
+        ok: false,
+        statusCode: 502,
+        error: r2Res.error || 'تعذر حفظ صورة وصل التحويل في Cloudflare R2.',
+      };
+    }
+    try {
+      atomicWriteBinarySync(path.join(getReceiptUploadsDir(), fileName), buffer);
+    } catch {}
+    return { ok: true, url: accessUrl };
+  }
+
+  const persistence = getPersistenceStatus();
+  if (isCloudPersistenceEnabled()) {
+    if (persistence.provider === 'firestore' && buffer.length > FIRESTORE_CLOUD_IMAGE_MAX_BYTES) {
+      return {
+        ok: false,
+        statusCode: 413,
+        error:
+          'حجم صورة الوصل يتجاوز حد Firestore المباشر (650 كيلوبايت) بدون ربط Cloudflare R2. يرجى ضغط الصورة.',
+      };
+    }
+    const cloudSave = await saveCloudJson(`echox:receipt_media:${receiptId}`, {
+      mediaId: receiptId,
+      fileName,
+      mime: magic.mime,
+      format: magic.format,
+      sizeBytes: buffer.length,
+      sha256: sha256Hex(buffer),
+      provider: persistence.provider,
+      createdAt: new Date().toISOString(),
+      dataBase64: buffer.toString('base64'),
+    });
+    if (!cloudSave.ok) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: cloudSave.error || 'تعذر حفظ صورة الوصل في التخزين السحابي.',
+      };
+    }
+  } else if (!persistence.durable && process.env.NODE_ENV === 'production') {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: 'تعذر تأكيد الحفظ الدائم لوصل التحويل لعدم ربط تخزين سحابي أو قرص دائم.',
+    };
+  }
+
+  try {
+    atomicWriteBinarySync(path.join(getReceiptUploadsDir(), fileName), buffer);
+  } catch (err: any) {
+    if (!isCloudPersistenceEnabled()) {
+      return {
+        ok: false,
+        statusCode: 500,
+        error: `تعذر حفظ صورة وصل التحويل: ${err?.message || String(err)}`,
+      };
+    }
+  }
+
+  return { ok: true, url: accessUrl };
+}
+
+export async function readStoredTransferReceipt(rawFileName: string): Promise<StoredMediaAsset | null> {
+  const cleanName = (rawFileName || '').split('?')[0].trim();
+  const match = cleanName.match(VALID_RECEIPT_FILENAME_RE);
+  if (!match) return null;
+
+  const receiptId = match[1];
+  const diskFilePath = path.join(getReceiptUploadsDir(), cleanName);
+
+  if (fs.existsSync(diskFilePath)) {
+    try {
+      const buffer = fs.readFileSync(diskFilePath);
+      const magic = detectProductImageMagicBytes(buffer);
+      if (magic) {
+        return {
+          mediaId: receiptId,
+          fileName: cleanName,
+          buffer,
+          mime: magic.mime,
+          format: magic.format,
+          sizeBytes: buffer.length,
+          etag: `"${sha256Hex(buffer).slice(0, 24)}"`,
+          provider: getPersistenceStatus().provider,
+        };
+      }
+    } catch {}
+  }
+
+  if (isCloudPersistenceEnabled()) {
+    const cloudRecord = await loadCloudJson<CloudMediaRecord>(`echox:receipt_media:${receiptId}`);
+    if (cloudRecord && typeof cloudRecord.dataBase64 === 'string' && cloudRecord.dataBase64.length > 0) {
+      try {
+        const buffer = Buffer.from(cloudRecord.dataBase64, 'base64');
+        const magic = detectProductImageMagicBytes(buffer);
+        if (magic) {
+          try {
+            atomicWriteBinarySync(diskFilePath, buffer);
+          } catch {}
+          return {
+            mediaId: receiptId,
+            fileName: cleanName,
+            buffer,
+            mime: magic.mime,
+            format: magic.format,
+            sizeBytes: buffer.length,
+            etag: `"${sha256Hex(buffer).slice(0, 24)}"`,
+            provider: cloudRecord.provider || getPersistenceStatus().provider,
+          };
+        }
+      } catch {}
+    }
+  }
+
+  if (isR2Configured()) {
+    const r2Buf = await getObjectFromR2(`receipts/${cleanName}`);
+    if (r2Buf) {
+      const magic = detectProductImageMagicBytes(r2Buf);
+      if (magic) {
+        try {
+          atomicWriteBinarySync(diskFilePath, r2Buf);
+        } catch {}
+        return {
+          mediaId: receiptId,
+          fileName: cleanName,
+          buffer: r2Buf,
+          mime: magic.mime,
+          format: magic.format,
+          sizeBytes: r2Buf.length,
+          etag: `"${sha256Hex(r2Buf).slice(0, 24)}"`,
+          provider: 'cloudflare-r2',
+        };
+      }
+    }
+  }
+
+  return null;
+}
+
+

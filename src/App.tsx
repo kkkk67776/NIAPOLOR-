@@ -258,6 +258,21 @@ const AppContent: React.FC = () => {
         });
       }
 
+      const recoveryParam = params.get('owner_recovery');
+      const approveParam = params.get('master_key_approve');
+      if (recoveryParam === '1' || approveParam === '1') {
+        const cleanParams = new URLSearchParams(params.toString());
+        cleanParams.delete('owner_recovery');
+        cleanParams.delete('master_key_approve');
+        const nextQs = cleanParams.toString();
+        window.history.replaceState({}, '', `${path}${nextQs ? `?${nextQs}` : ''}`);
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent(approveParam === '1' ? 'open_echox_phone_approve' : 'open_echox_recovery')
+          );
+        }, 80);
+      }
+
       if (path === '/owner/dashboard' || path === '/owner_dashboard') {
         if (isOwnerUnlocked()) {
           setCurrentView('/owner/dashboard');

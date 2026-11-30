@@ -528,9 +528,24 @@ export async function updateAdminStoreState(
     };
   }
   if (patch.ownerSettings && typeof patch.ownerSettings === 'object') {
+    if (
+      typeof patch.ownerSettings.loginEmail === 'string' &&
+      patch.ownerSettings.loginEmail.trim() &&
+      patch.ownerSettings.loginEmail.trim().toLowerCase() !==
+        (prev.ownerSettings.loginEmail || '').trim().toLowerCase()
+    ) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error:
+          'لا يمكن تغيير البريد المعتمد لاستعادة الملكية من الجلسة الإدارية العادية؛ يتطلب ذلك تحققاً مستقلاً عبر مركز أمان المالك.',
+        state: getAdminStoreState(),
+      };
+    }
     next.ownerSettings = {
       ...next.ownerSettings,
       ...patch.ownerSettings,
+      loginEmail: prev.ownerSettings.loginEmail,
       bio: mergeMultilingual(next.ownerSettings.bio, patch.ownerSettings.bio),
     };
   }
@@ -552,6 +567,26 @@ export async function updateAdminStoreState(
   storeDb = next;
   lastStoreCloudSyncAt = Date.now();
   return { ok: true, state: getAdminStoreState() };
+}
+
+export async function updateLockedOwnerLoginEmailInStore(newEmail: string): Promise<void> {
+  await syncStoreStateIfStale(true).catch(() => {});
+  const prev = storeDb;
+  const next: StorefrontDatabase = {
+    ...storeDb,
+    ownerSettings: {
+      ...storeDb.ownerSettings,
+      loginEmail: newEmail.trim().toLowerCase(),
+    },
+    updatedAt: new Date().toISOString(),
+  };
+  const persisted = await persistStoreState(next);
+  if (persisted.ok) {
+    storeDb = next;
+    lastStoreCloudSyncAt = Date.now();
+  } else {
+    storeDb = prev;
+  }
 }
 
 export async function addPublicProductReview(

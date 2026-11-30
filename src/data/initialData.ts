@@ -25,9 +25,9 @@ export const INITIAL_COMPANIES: Company[] = [
     address: 'طريق قابس كلم 3، صفاقس',
     governorate: 'sfax',
     description: {
-      ar: 'شركة رائدة في توريد وتوزيع قطع غيار السيارات والشاحنات الأصلية.',
-      fr: 'Spécialiste de la distribution de pièces détachées automobiles d’origine.',
-      en: 'Leading automotive genuine spare parts distributor in Central & South Tunisia.'
+      ar: 'شركة رائدة في توريد وتوزيع المعدات التقنية والأجهزة المنزلية والملحقات الأصلية.',
+      fr: 'Spécialiste de la distribution d’équipements techniques, appareils modernes et accessoires d’origine.',
+      en: 'Leading distributor of modern hardware, appliances, and genuine accessories in Central & South Tunisia.'
     }
   },
   {

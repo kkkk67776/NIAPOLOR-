@@ -1250,7 +1250,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                       {ccpLoading ? (
                         <div className="flex items-center gap-2 text-[#7A756D] dark:text-[#8E8980]">
                           <Loader2 className="w-4 h-4 animate-spin text-[#FF6B00]" />
-                          <span>جاري تحميل بيانات التحويل المعتمدة...</span>
+                          <span>{t.payments.loadingTransferDetails}</span>
                         </div>
                       ) : ccpError ? (
                         <div className="text-red-600 dark:text-red-400 font-bold flex items-center gap-2">
@@ -1320,8 +1320,8 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                               <Upload className="w-3.5 h-3.5" />
                               <span>
                                 {showCheckoutProof
-                                  ? 'إخفاء نموذج وصل التحويل (يمكنك رفعه بعد إنشاء الطلب)'
-                                  : 'لديك وصل التحويل جاهز؟ أرفقه الآن مع الطلب (اختياري)'}
+                                  ? t.payments.hideProofForm
+                                  : t.payments.showProofForm}
                               </span>
                             </button>
 
@@ -1345,7 +1345,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                                 </div>
                                 <label className="flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg border border-dashed border-[#D6D0C4] dark:border-[#32323C] hover:border-[#FF6B00] text-[11px] font-bold cursor-pointer">
                                   <Upload className="w-3.5 h-3.5 text-[#FF6B00]" />
-                                  <span>{proofImageDataUrl ? 'تم إرفاق صورة الوصل ✓' : 'اختر صورة الوصل (JPEG / PNG / WebP)'}</span>
+                                  <span>{proofImageDataUrl ? t.payments.receiptAttached : t.payments.chooseReceiptImage}</span>
                                   <input
                                     type="file"
                                     accept="image/jpeg,image/png,image/webp"
@@ -1361,7 +1361,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                                       onClick={() => setProofImageDataUrl('')}
                                       className="text-[11px] text-red-600 font-bold cursor-pointer"
                                     >
-                                      حذف الصورة
+                                      {t.payments.removeImage}
                                     </button>
                                   </div>
                                 )}

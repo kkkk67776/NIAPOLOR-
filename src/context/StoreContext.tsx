@@ -3,8 +3,7 @@ import {
   Language, 
   Product, 
   Company, 
-  Order, 
-  OrderItem, 
+  Order,
   OrderStatus, 
   CustomerAddress, 
   CustomerUser, 
@@ -116,7 +115,6 @@ interface StoreContextType {
   clearCart: () => void;
   couponCode: string;
   discountRate: number;
-  applyCoupon: (code: string) => boolean;
   applyCouponServer: (code: string) => Promise<{ ok: boolean; discount?: number; error?: string }>;
   clearCoupon: () => void;
   syncCartProductPrices: (updatedPrices: Array<{ productId: string; oldPrice: number; newPrice: number }>) => void;
@@ -208,15 +206,6 @@ interface StoreContextType {
   refreshStoreState: () => Promise<void>;
   refreshAdminStoreState: () => Promise<{ ok: boolean; error?: string }>;
   orders: Order[];
-  createOrder: (orderData: {
-    customerName: string;
-    customerEmail?: string;
-    customerPhone: string;
-    shippingAddress: CustomerAddress;
-    paymentMethod: PaymentMethodType;
-    carrierName?: string;
-    notes?: string;
-  }) => Order;
   createServerOrder: (orderData: {
     customerName: string;
     customerEmail?: string;
@@ -1327,17 +1316,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }));
   };
 
-  const applyCoupon = (code: string): boolean => {
-    const clean = code.trim().toUpperCase();
-    if (clean === 'NIAPOLOR2026' || clean === 'NIAPOLOR10' || clean === 'ECHOX2026' || clean === 'ECHOX10') {
-      setCouponCode(clean);
-      setDiscountRate(0.10);
-      setServerCouponDiscount(null);
-      return true;
-    }
-    return false;
-  };
-
   const cartSubtotal = cart.reduce((sum, item) => sum + (item.product.price * item.quantity), 0);
 
   const applyCouponServer = async (code: string): Promise<{ ok: boolean; discount?: number; error?: string }> => {
@@ -2164,72 +2142,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
-  const createOrder = (orderData: {
-    customerName: string;
-    customerEmail?: string;
-    customerPhone: string;
-    shippingAddress: CustomerAddress;
-    paymentMethod: PaymentMethodType;
-    carrierName?: string;
-    notes?: string;
-  }): Order => {
-    const randomSuffix = Math.floor(100000 + Math.random() * 900000);
-    const trackingNumber = `ECH-TN-${randomSuffix}`;
-    const now = new Date().toISOString();
-
-    const orderItems: OrderItem[] = cart.map(item => ({
-      productId: item.product.id,
-      productName: item.product.name,
-      productImage: item.product.images[0] || '',
-      companyId: item.product.companyId,
-      companyName: item.product.companyName,
-      unitPrice: item.product.price,
-      quantity: item.quantity,
-      totalPrice: item.product.price * item.quantity
-    }));
-
-    const initialPayStatus =
-      orderData.paymentMethod === 'bank_transfer' || orderData.paymentMethod === 'poste_ccp'
-        ? 'Awaiting Bank Transfer'
-        : orderData.paymentMethod === 'cod'
-        ? 'Cash on Delivery'
-        : 'Pending Payment';
-
-    const newOrder: Order = {
-      id: `ord_${Date.now()}`,
-      trackingNumber,
-      customerId: currentUser?.id,
-      customerName: orderData.customerName,
-      customerEmail: orderData.customerEmail,
-      customerPhone: orderData.customerPhone,
-      shippingAddress: orderData.shippingAddress,
-      items: orderItems,
-      subtotal: cartSubtotal,
-      discount: cartDiscountAmount,
-      taxAmount: cartTaxAmount,
-      shippingFee: cartShippingFee,
-      totalAmount: cartTotal,
-      status: 'new',
-      paymentMethod: orderData.paymentMethod,
-      paymentStatus: initialPayStatus,
-      carrierName: orderData.carrierName || 'NIAPOLOR Delivery Tunisie',
-      createdAt: now,
-      updatedAt: now,
-      notes: orderData.notes,
-      statusHistory: [
-        {
-          status: 'new',
-          timestamp: now,
-          note: 'تم تسجيل الطلب بنجاح عبر منصة NIAPOLOR'
-        }
-      ]
-    };
-
-    setOrders(prev => [newOrder, ...prev]);
-    clearCart();
-    return newOrder;
-  };
-
   const updateOrderStatus = async (
     orderId: string,
     status: OrderStatus,
@@ -2528,7 +2440,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       clearCart,
       couponCode,
       discountRate,
-      applyCoupon,
       applyCouponServer,
       clearCoupon,
       syncCartProductPrices,
@@ -2585,7 +2496,6 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       refreshStoreState,
       refreshAdminStoreState,
       orders,
-      createOrder,
       createServerOrder,
       updateOrderInState,
       syncOrdersFromServer,

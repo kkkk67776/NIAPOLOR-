@@ -12,7 +12,7 @@ import {
   resolveCustomerLang,
   validateCustomerPasswordStrength,
 } from '../../src/lib/customerAuthMessages';
-import type { CustomerAddress, CustomerUser, Order } from '../../src/types/index';
+import type { CustomerAddress, CustomerUser, LegalConsentRecord, Order } from '../../src/types/index';
 import {
   checkEdgeSlidingWindowLimit,
   EdgeEnv,
@@ -27,6 +27,13 @@ import {
   resolveSharedHmacSecret,
   timingSafeEqualHex,
 } from './firestoreEdge';
+import {
+  getEdgeLegalStoreMeta,
+  maskEdgeIpForAudit,
+  recordEdgeLegalConsentEvent,
+  validateEdgeExplicitConsentPayload,
+} from './legalEdge';
+import { appendEdgeAdminNotification } from './notificationsEdge';
 
 interface StoredCustomerRecord {
   id: string;
@@ -36,6 +43,7 @@ interface StoredCustomerRecord {
   passwordHash: string;
   addresses: CustomerAddress[];
   wishlist: string[];
+  legalConsent?: LegalConsentRecord;
   createdAt: string;
   updatedAt: string;
 }
@@ -277,6 +285,8 @@ export async function handleEdgeCustomerRoute(
       password?: string;
       confirmPassword?: unknown;
       lang?: string;
+      legalConsent?: unknown;
+      requireLegalConsent?: boolean;
     };
     const lang = extractEdgeLang(request, body.lang);
     const secErr = verifyEdgeCustomerMutationSecurity(request, env, lang);
@@ -289,6 +299,32 @@ export async function handleEdgeCustomerRoute(
         { success: false, error: getCustomerAuthMessage(lang, 'rateLimitRegister') },
         429
       );
+    }
+
+    const enforceRegisterConsent = Boolean(
+      request.headers.get('origin') ||
+        request.headers.get('referer') ||
+        body.legalConsent !== undefined ||
+        body.requireLegalConsent === true
+    );
+    let verifiedConsentRecord: LegalConsentRecord | undefined;
+    if (enforceRegisterConsent) {
+      const policyMeta = await getEdgeLegalStoreMeta(env);
+      const consentCheck = validateEdgeExplicitConsentPayload(body.legalConsent, lang, {
+        source: 'customer_registration',
+        policyVersion: policyMeta.policyVersion,
+      });
+      if (!consentCheck.ok) {
+        return jsonResponse(
+          {
+            success: false,
+            code: 'LEGAL_CONSENT_REQUIRED',
+            error: consentCheck.error,
+          },
+          consentCheck.statusCode
+        );
+      }
+      verifiedConsentRecord = consentCheck.record;
     }
 
     const fullName = String(body.fullName || '').trim().slice(0, 100);
@@ -335,6 +371,7 @@ export async function handleEdgeCustomerRoute(
         passwordHash,
         addresses: [],
         wishlist: [],
+        ...(verifiedConsentRecord ? { legalConsent: verifiedConsentRecord } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -354,6 +391,22 @@ export async function handleEdgeCustomerRoute(
     }
     if (!mut.result?.customer) {
       return jsonResponse({ success: false, error: getCustomerAuthMessage(lang, 'dbSaveFailed') }, 503);
+    }
+
+    if (verifiedConsentRecord) {
+      await recordEdgeLegalConsentEvent(env, {
+        source: 'customer_registration',
+        actorType: 'customer',
+        actorId: mut.result.customer.id,
+        actorLabel: mut.result.customer.email,
+        termsAccepted: verifiedConsentRecord.termsAccepted,
+        privacyAccepted: verifiedConsentRecord.privacyAccepted,
+        termsVersion: verifiedConsentRecord.termsVersion,
+        privacyVersion: verifiedConsentRecord.privacyVersion,
+        language: verifiedConsentRecord.language,
+        ipMasked: maskEdgeIpForAudit(ip),
+        acceptedAt: verifiedConsentRecord.acceptedAt,
+      }).catch(() => {});
     }
 
     const cookieVal = await signEdgeCustomerSession(mut.result.customer.id, env);
@@ -829,6 +882,134 @@ export async function handleEdgeCustomerRoute(
       })
       .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
     return jsonResponse({ success: true, orders: scoped }, 200, { 'Cache-Control': 'no-store' });
+  }
+
+  if (method === 'GET' && pathname === '/api/customer/privacy/export') {
+    const lang = extractEdgeLang(request);
+    const sess = await verifyEdgeCustomerSession(request, env);
+    if (!sess) {
+      return jsonResponse({ success: false, error: getCustomerAuthMessage(lang, 'loginRequiredProfile') }, 401);
+    }
+    const idorErr = checkEdgeIdorTampering(request, sess.customerId, lang);
+    if (idorErr) return idorErr;
+
+    const rate = checkEdgeSlidingWindowLimit('custPrivacyExport', sess.customerId, 10, 5 * 60_000);
+    if (!rate.allowed) {
+      return jsonResponse({ success: false, error: getCustomerAuthMessage(lang, 'rateLimitProfile') }, 429);
+    }
+
+    const [custLoaded, payLoaded] = await Promise.all([
+      loadEdgeDocWithMeta<Partial<CustomerAccountsDatabase>>(env, CLOUD_CUSTOMER_KEY),
+      loadEdgeDocWithMeta<{ orders?: Order[] }>(env, CLOUD_PAYMENT_KEY),
+    ]);
+    const db = mergeCustomerDb(custLoaded.data);
+    const found = db.customers.find((c) => c.id === sess.customerId);
+    if (!found) {
+      return jsonResponse({ success: false, error: getCustomerAuthMessage(lang, 'accountNotFound') }, 404);
+    }
+
+    const allOrders = Array.isArray(payLoaded.data?.orders) ? payLoaded.data!.orders : [];
+    const orders = allOrders
+      .filter((o) => Boolean(o.customerId && o.customerId === found.id))
+      .map((o) => {
+        const { trackingTokenHash: _h, trackingToken: _t, ...clean } = o;
+        return clean;
+      })
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    return jsonResponse(
+      {
+        success: true,
+        exportData: {
+          exportedAt: new Date().toISOString(),
+          legalBasis: 'Tunisia Organic Law No. 2004-63 (Personal Data Protection)',
+          customer: toPublicCustomerUser(found),
+          accountMeta: {
+            createdAt: found.createdAt,
+            updatedAt: found.updatedAt,
+            legalConsent: found.legalConsent || null,
+          },
+          orders,
+        },
+      },
+      200,
+      { 'Cache-Control': 'no-store' }
+    );
+  }
+
+  if (method === 'POST' && pathname === '/api/customer/privacy/request') {
+    const body = (await request.json().catch(() => ({}))) as {
+      requestType?: unknown;
+      details?: unknown;
+      customerId?: string;
+      lang?: string;
+    };
+    const lang = extractEdgeLang(request, body.lang);
+    const secErr = verifyEdgeCustomerMutationSecurity(request, env, lang);
+    if (secErr) return secErr;
+
+    const ip = getEdgeClientIp(request);
+    const sess = await verifyEdgeCustomerSession(request, env);
+    if (!sess) {
+      return jsonResponse({ success: false, error: getCustomerAuthMessage(lang, 'loginRequiredProfile') }, 401);
+    }
+    const idorErr = checkEdgeIdorTampering(request, sess.customerId, lang, body.customerId);
+    if (idorErr) return idorErr;
+
+    const rate = checkEdgeSlidingWindowLimit('custPrivacyReq', sess.customerId, 8, 15 * 60_000);
+    if (!rate.allowed) {
+      return jsonResponse({ success: false, error: getCustomerAuthMessage(lang, 'rateLimitProfile') }, 429);
+    }
+
+    const customer = await getEdgeCustomerById(env, sess.customerId);
+    if (!customer) {
+      return jsonResponse({ success: false, error: getCustomerAuthMessage(lang, 'accountNotFound') }, 404);
+    }
+
+    const requestType = body.requestType;
+    if (requestType !== 'rectification' && requestType !== 'erasure' && requestType !== 'opposition') {
+      return jsonResponse({ success: false, error: 'Invalid privacy request type.' }, 400);
+    }
+    const rawDetails = String(body.details || '').trim().slice(0, 600);
+    if (/<[^>]*>|<script|<iframe|javascript:|onerror=|onload=/i.test(rawDetails)) {
+      return jsonResponse({ success: false, error: 'Invalid characters in privacy request details.' }, 400);
+    }
+
+    const loaded = await loadEdgeDocWithMeta<Partial<CustomerAccountsDatabase>>(env, CLOUD_CUSTOMER_KEY);
+    const db = mergeCustomerDb(loaded.data);
+    const storedCust = db.customers.find((c) => c.id === customer.id);
+    const policyMeta = await getEdgeLegalStoreMeta(env);
+
+    const saved = await recordEdgeLegalConsentEvent(env, {
+      source: 'privacy_request',
+      actorType: 'customer',
+      actorId: customer.id,
+      actorLabel: `${customer.fullName} (${customer.email})`,
+      termsAccepted: Boolean(storedCust?.legalConsent?.termsAccepted ?? true),
+      privacyAccepted: true,
+      requestType,
+      requestDetails: rawDetails || undefined,
+      requestStatus: 'recorded',
+      termsVersion: policyMeta.policyVersion,
+      privacyVersion: policyMeta.policyVersion,
+      language: lang,
+      ipMasked: maskEdgeIpForAudit(ip),
+    });
+
+    if (!saved.ok || !saved.entry) {
+      return jsonResponse({ success: false, error: getCustomerAuthMessage(lang, 'dbSaveFailed') }, 503);
+    }
+
+    await appendEdgeAdminNotification(env, {
+      category: 'security',
+      severity: 'info',
+      title: `🛡️ طلب حماية معطيات (${requestType})`,
+      body: `${customer.fullName} (${customer.email}) قدّم طلباً وفق القانون الأساسي عدد 63 لسنة 2004.`,
+      url: '/owner/dashboard',
+      meta: { entryId: saved.entry.id, requestType },
+    }).catch(() => {});
+
+    return jsonResponse({ success: true, entry: saved.entry }, 201, { 'Cache-Control': 'no-store' });
   }
 
   return null;

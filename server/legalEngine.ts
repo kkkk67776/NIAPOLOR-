@@ -371,3 +371,44 @@ export function getAdminLegalConsents(opts?: {
     },
   };
 }
+
+export function getLegalConsentsRecoverySnapshot(): {
+  entries: LegalConsentAuditEntry[];
+  updatedAt: string;
+} {
+  return {
+    entries: JSON.parse(JSON.stringify((legalDb.entries || []).slice(0, MAX_AUDIT_ENTRIES))),
+    updatedAt: legalDb.updatedAt || new Date().toISOString(),
+  };
+}
+
+export async function restoreLegalConsentsRecoverySnapshot(raw: {
+  entries?: unknown[];
+  updatedAt?: string;
+}): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
+  return withLegalDbLock(async () => {
+    const nextDb: LegalConsentsDatabase = {
+      entries: Array.isArray(raw?.entries)
+        ? (JSON.parse(JSON.stringify(raw.entries)) as LegalConsentAuditEntry[]).slice(0, MAX_AUDIT_ENTRIES)
+        : [],
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await savePersistentJson(
+      CLOUD_LEGAL_CONSENTS_KEY,
+      LEGAL_CONSENTS_FILE,
+      nextDb,
+      { allowEphemeral: process.env.NODE_ENV !== 'production' }
+    );
+    if (!saved.ok) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: saved.error || 'تعذر استعادة سجلات الموافقات القانونية.',
+      };
+    }
+    legalDb = nextDb;
+    lastLegalSyncAt = Date.now();
+    return { ok: true };
+  });
+}
+

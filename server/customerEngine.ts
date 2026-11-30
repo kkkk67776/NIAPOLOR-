@@ -804,3 +804,47 @@ export async function deleteCustomerAddressServer(
   }
   return { ok: true, customer: mut.result?.customer };
 }
+
+export function getCustomerAccountsRecoverySnapshot(): {
+  customers: StoredCustomerRecord[];
+  revokedSessionIds: Record<string, number>;
+  updatedAt: string;
+} {
+  return {
+    customers: JSON.parse(JSON.stringify(customerDb.customers || [])),
+    revokedSessionIds: pruneRevokedSessions(customerDb.revokedSessionIds),
+    updatedAt: customerDb.updatedAt || new Date().toISOString(),
+  };
+}
+
+export async function restoreCustomerAccountsRecoverySnapshot(raw: {
+  customers?: unknown[];
+  revokedSessionIds?: Record<string, number>;
+  updatedAt?: string;
+}): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
+  return withCustomerDbLock(async () => {
+    const nextDb: CustomerAccountsDatabase = {
+      customers: Array.isArray(raw?.customers)
+        ? (JSON.parse(JSON.stringify(raw.customers)) as StoredCustomerRecord[])
+        : [],
+      revokedSessionIds: pruneRevokedSessions(raw?.revokedSessionIds),
+      updatedAt: new Date().toISOString(),
+    };
+    const saved = await persistCustomerDb(nextDb);
+    if (!saved.ok) {
+      return {
+        ok: false,
+        statusCode: 503,
+        error: saved.error || 'تعذر استعادة حسابات العملاء.',
+      };
+    }
+    customerDb = nextDb;
+    memoryRevokedCustomerSessions.clear();
+    for (const [sid, exp] of Object.entries(nextDb.revokedSessionIds || {})) {
+      memoryRevokedCustomerSessions.set(sid, exp);
+    }
+    lastCustomerSyncAt = Date.now();
+    return { ok: true };
+  });
+}
+

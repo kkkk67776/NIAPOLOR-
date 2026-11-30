@@ -51,6 +51,7 @@ import { PaymentManagementTab } from './PaymentManagementTab';
 import { SupportChatTab } from './SupportChatTab';
 import { NotificationsCenterTab } from './NotificationsCenterTab';
 import { SecretControlRoom } from './security/SecretControlRoom';
+import { OwnerSecurityCenter } from './security/OwnerSecurityCenter';
 import {
   canOrderShipClient,
   fetchAdminLegalConsents,
@@ -90,7 +91,11 @@ import {
   revokeAllSessionsServer,
   fetchSecuritySystemStatus,
   getAdminAuthHeaders,
-  notifySessionExpired
+  notifySessionExpired,
+  obtainMasterKeyStepUpProof,
+  createCrossDeviceMasterKeyChallenge,
+  pollMasterKeyApprovalStatus,
+  completeMasterKeyApprovalLogin
 } from '../lib/security';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
 import { normalizeProductImageUrl } from '../lib/imageUrl';
@@ -104,6 +109,7 @@ type DashboardTab =
   | 'overview'
   | 'notifications'
   | 'payment_management'
+  | 'owner_security_center'
   | 'account_security'
   | 'secret_control_room'
   | 'footer_info'
@@ -791,6 +797,44 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     setTimeout(() => setLegalProfileSaved(false), 4000);
   };
 
+  const awaitCrossDeviceProof = async (
+    actionLabel: string,
+    onPendingMessage: (msg: string) => void
+  ): Promise<string | null> => {
+    // Try direct biometric Master Key assertion on primary device first
+    const direct = await obtainMasterKeyStepUpProof(actionLabel);
+    if (direct.success && direct.masterKeyProof) {
+      return direct.masterKeyProof;
+    }
+
+    // Fall back to remote approval request on Samsung Galaxy A05
+    const ch = await createCrossDeviceMasterKeyChallenge(actionLabel);
+    if (!ch.success || !ch.approvalId || !ch.pollSecret) {
+      return null;
+    }
+    onPendingMessage('بانتظار موافقة المفتاح الرئيسي (Samsung Galaxy A05) — افتح الهاتف ووافق بالبصمة...');
+
+    const startedAt = Date.now();
+    while (Date.now() - startedAt < 180000) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const st = await pollMasterKeyApprovalStatus(ch.approvalId, ch.pollSecret);
+      if (st.status === 'approved') {
+        const completed = await completeMasterKeyApprovalLogin({
+          approvalId: ch.approvalId,
+          pollSecret: ch.pollSecret,
+        });
+        if (completed.success && completed.masterKeyProof) {
+          return completed.masterKeyProof;
+        }
+        return null;
+      }
+      if (st.status === 'rejected' || st.status === 'expired') {
+        return null;
+      }
+    }
+    return null;
+  };
+
   // Handlers for Centralized Argon2id Security & Access Management
   const handleUpdateAccessCode = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -814,7 +858,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       }
 
       setAccessCodeLoading(true);
-      const res = await updateAccessCodeServer(accessCodeCurrent.trim(), accessCodeNew.trim());
+      let res = await updateAccessCodeServer(accessCodeCurrent.trim(), accessCodeNew.trim());
+      if (!res.success && res.requiresMasterKeyAuth) {
+        const mkProof = await awaitCrossDeviceProof('update_access_code', (m) => setAccessCodeSuccess(m));
+        if (mkProof) {
+          res = await updateAccessCodeServer(accessCodeCurrent.trim(), accessCodeNew.trim(), {
+            masterKeyProof: mkProof,
+          });
+        }
+      }
       setAccessCodeLoading(false);
 
       if (res.success) {
@@ -825,6 +877,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         setAccessCodeStep(1);
         setTimeout(() => setAccessCodeSuccess(''), 5000);
       } else {
+        setAccessCodeSuccess('');
         setAccessCodeError(res.error || 'حدث خطأ أثناء تحديث رمز الوصول.');
       }
     }
@@ -853,7 +906,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       }
 
       setPinLoading(true);
-      const res = await updatePinServer(pinCurrent.trim(), cleanNew);
+      let res = await updatePinServer(pinCurrent.trim(), cleanNew);
+      if (!res.success && res.requiresMasterKeyAuth) {
+        const mkProof = await awaitCrossDeviceProof('update_pin', (m) => setPinSuccess(m));
+        if (mkProof) {
+          res = await updatePinServer(pinCurrent.trim(), cleanNew, {
+            masterKeyProof: mkProof,
+          });
+        }
+      }
       setPinLoading(false);
 
       if (res.success) {
@@ -864,6 +925,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         setPinStep(1);
         setTimeout(() => setPinSuccess(''), 5000);
       } else {
+        setPinSuccess('');
         setPinError(res.error || 'رمز PIN الحالي غير صحيح أو حدث خطأ أثناء التحديث.');
       }
     }
@@ -1532,6 +1594,19 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
         <button
           type="button"
+          onClick={() => setActiveTab('owner_security_center')}
+          className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer flex items-center gap-1.5 active:scale-95 ${
+            activeTab === 'owner_security_center'
+              ? 'bg-[#FF6B00] text-white shadow-xs'
+              : 'bg-[#F3F1EC] dark:bg-[#18181D] text-[#5A5854] dark:text-[#B5B0A8] border border-[#E6E2D8] dark:border-[#23232A] hover:border-[#FF6B00]'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span>{t.ownerSecurityCenter.tabLabel}</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('account_security')}
           className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer flex items-center gap-1.5 active:scale-95 ${
             activeTab === 'account_security'
@@ -1922,6 +1997,10 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
       {/* Tab 1.5: Comprehensive Payment Management Center */}
       {activeTab === 'payment_management' && <PaymentManagementTab />}
+
+      {activeTab === 'owner_security_center' && (
+        <OwnerSecurityCenter onNavigateToCredentials={() => setActiveTab('account_security')} />
+      )}
 
       {/* Tab 2: Account & Security */}
       {activeTab === 'account_security' && (() => {

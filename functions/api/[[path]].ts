@@ -19,6 +19,7 @@ import { appendEdgeAdminNotification, handleEdgeNotificationsRoute } from '../_l
 import { handleEdgePaymentsRoute } from '../_lib/paymentsEdge';
 import { handleEdgeStoreRoute } from '../_lib/storeEdge';
 import { handleEdgeCustomerRoute } from '../_lib/customerEdge';
+import { handleEdgeLegalRoute } from '../_lib/legalEdge';
 import { resolveSharedHmacSecret } from '../_lib/firestoreEdge';
 
 const DEFAULT_RENDER_BACKEND = 'https://echox-store.onrender.com';
@@ -461,7 +462,13 @@ function applyEdgeCorsHeaders(
   }
   headers.set('Vary', 'Origin');
   headers.set('X-Robots-Tag', 'noindex, nofollow');
-  headers.set('Cache-Control', 'no-store');
+  const urlPath = new URL(request.url).pathname;
+  if (
+    !urlPath.startsWith('/api/media/products/') &&
+    !(urlPath.startsWith('/api/payments/receipts/') && response.status === 200)
+  ) {
+    headers.set('Cache-Control', 'no-store');
+  }
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -516,6 +523,7 @@ async function handleEdgeApiRequest(context: EdgeContext): Promise<Response> {
     const isSensitiveEdgePath =
       pathname === '/api/createOwnerSession' ||
       pathname.startsWith('/api/owner/') ||
+      pathname.startsWith('/api/owner-security/') ||
       (pathname.startsWith('/api/security/') &&
         pathname !== '/api/security/status' &&
         pathname !== '/api/security/systemStatus') ||
@@ -547,6 +555,11 @@ async function handleEdgeApiRequest(context: EdgeContext): Promise<Response> {
     if (pathname.startsWith('/api/customer/')) {
       const custResponse = await handleEdgeCustomerRoute(edgeReq, env, pathname);
       if (custResponse) return custResponse;
+    }
+
+    if (pathname.startsWith('/api/legal/')) {
+      const legalResponse = await handleEdgeLegalRoute(edgeReq, env, pathname);
+      if (legalResponse) return legalResponse;
     }
 
     if (pathname.startsWith('/api/store/') || pathname.startsWith('/api/admin/store/')) {
@@ -606,7 +619,7 @@ export async function onRequest(context: EdgeContext): Promise<Response> {
         'Access-Control-Allow-Credentials': 'true',
         'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
         'Access-Control-Allow-Headers':
-          'Content-Type, Authorization, X-CSRF-Token, X-File-Name, X-Chat-Token, X-Tracking-Phone, X-Requested-With',
+          'Content-Type, Authorization, X-CSRF-Token, X-File-Name, X-Chat-Token, X-Tracking-Phone, X-Requested-With, X-Master-Key-Proof, X-Owner-Proof, X-Master-Key-Phone-Token',
         'Cache-Control': 'no-store',
         'X-Robots-Tag': 'noindex, nofollow',
       },
