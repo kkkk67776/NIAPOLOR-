@@ -14,6 +14,9 @@ import {
   revokeSessionId,
 } from './securityEngine';
 import {
+  emitAdminNotification,
+} from './notificationEngine';
+import {
   getEmailDeliveryStatus,
   sendOwnerSecurityEmail,
   type EmailDeliveryStatus,
@@ -28,8 +31,13 @@ import {
 export const CLOUD_OWNER_PROTECTION_KEY = 'echox:owner_protection_vault';
 export const OWNER_PROTECTION_FILE_NAME = 'owner_protection_vault.json';
 export const TRUSTED_DEVICE_COOKIE_NAME = 'niapolor_trusted_dev';
-export const TRUSTED_DEVICE_TTL_SECONDS = 180 * 24 * 3600; // 180 days (recognition only — NEVER bypasses PIN)
+export const TRUSTED_DEVICE_TTL_SECONDS = 180 * 24 * 3600; // 180 days (recognition only — NEVER bypasses auth)
 export const RECOVERY_CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+export const PRIMARY_DEVICE_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
+export const UNTRUSTED_EXPORT_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
+export const MIN_OWNER_PASSPHRASE_LENGTH = 14;
+export const RECOVERY_CODES_COUNT = 10;
+export const RECOVERY_CODE_DIGITS = 8;
 
 export type DeviceType =
   | 'android'
@@ -45,6 +53,7 @@ export type DeviceType =
 export interface RecoveryCodeRecord {
   id: string;
   keyId: string;
+  format?: 'numeric8' | 'legacy_nia';
   hint: string;
   codeHash: string;
   createdAt: string;
@@ -75,6 +84,8 @@ export interface PersistentAdminSessionRecord {
   browser: string;
   ip: string;
   userAgent: string;
+  authMethod?: 'webauthn' | 'pin' | 'master_key_approval';
+  riskLevel?: 'low' | 'medium' | 'high';
   createdAt: string;
   lastSeenAt: string;
   expiresAt: number;
@@ -129,6 +140,12 @@ export interface MasterKeyRecord {
   rpId: string;
   registeredOrigin: string;
   isPrimaryMasterKey: boolean;
+  primaryActivatedAt?: string;
+  userPresent?: boolean;
+  userVerified?: boolean;
+  backupEligible?: boolean;
+  backupState?: boolean;
+  isDeviceBound?: boolean;
   userVerificationEnforced: true;
   createdAt: string;
   lastUsedAt: string;
@@ -139,7 +156,12 @@ export interface MasterKeyRecord {
 
 export interface PendingMasterKeyWebAuthnChallenge {
   challengeId: string;
-  purpose: 'master_key_register' | 'master_key_stepup' | 'master_key_phone_auth';
+  purpose:
+    | 'master_key_register'
+    | 'master_key_transfer'
+    | 'master_key_login'
+    | 'master_key_stepup'
+    | 'master_key_phone_auth';
   challenge: string;
   rpId: string;
   actionLabel?: string;
@@ -184,8 +206,41 @@ export interface SecurityNotificationLogEntry {
   createdAt: string;
 }
 
+export interface RiskAssessmentRecord {
+  assessmentId: string;
+  timestamp: string;
+  authMethod: 'webauthn' | 'pin' | 'master_key_approval' | 'refresh';
+  score: number;
+  level: 'low' | 'medium' | 'high';
+  factors: string[];
+  trustedDevice: boolean;
+  recommendedAction: 'allow' | 'monitor' | 'step_up_required';
+  restrictions: string[];
+}
+
+export interface PendingSecurityExportRecord {
+  exportId: string;
+  requestedAt: string;
+  unlockAt: number;
+  requestedIp: string;
+  deviceTrustedOnRequest: boolean;
+  status: 'pending_delay' | 'ready' | 'downloaded' | 'cancelled';
+  downloadedAt?: string;
+  requestedByKeyId?: string;
+}
+
+export interface ManualRecoveryRequestRecord {
+  requestId: string;
+  requestedAt: string;
+  requestedIp: string;
+  reason: string;
+  contactNote?: string;
+  status: 'pending_manual_review' | 'approved_by_owner' | 'rejected';
+  resolvedAt?: string;
+}
+
 export interface OwnerProtectionVault {
-  schemaVersion: 1;
+  schemaVersion: 2;
   ownerEmail: string;
   emailVerified: boolean;
   emailVerifiedAt?: string;
@@ -203,6 +258,10 @@ export interface OwnerProtectionVault {
   pendingChallenges: PendingVerificationChallenge[];
   consumedProofNonces: Record<string, number>;
   securityNotifications: SecurityNotificationLogEntry[];
+  riskHistory: RiskAssessmentRecord[];
+  lastRiskAssessment?: RiskAssessmentRecord;
+  pendingSecurityExports: PendingSecurityExportRecord[];
+  manualRecoveryRequests: ManualRecoveryRequestRecord[];
   lastRecoveryAt?: string;
   updatedAt: string;
 }
@@ -217,7 +276,7 @@ function getVaultFilePath(): string {
 
 function createEmptyVault(): OwnerProtectionVault {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     ownerEmail: getDefaultLockedOwnerEmail(),
     emailVerified: false,
     ownerIdentityInitialized: false,
@@ -231,6 +290,9 @@ function createEmptyVault(): OwnerProtectionVault {
     pendingChallenges: [],
     consumedProofNonces: {},
     securityNotifications: [],
+    riskHistory: [],
+    pendingSecurityExports: [],
+    manualRecoveryRequests: [],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -238,8 +300,33 @@ function createEmptyVault(): OwnerProtectionVault {
 function normalizeVault(raw: Partial<OwnerProtectionVault> | null | undefined): OwnerProtectionVault {
   const base = createEmptyVault();
   if (!raw || typeof raw !== 'object') return base;
+  const masterKeysRaw = Array.isArray(raw.masterKeys) ? raw.masterKeys : [];
+  let primarySeen = false;
+  const masterKeys: MasterKeyRecord[] = masterKeysRaw.map((k) => {
+    if (!k.revokedAt) {
+      if (!primarySeen) {
+        primarySeen = true;
+        return {
+          ...k,
+          isPrimaryMasterKey: true,
+          primaryActivatedAt: k.primaryActivatedAt || k.createdAt || base.updatedAt,
+        };
+      }
+      return {
+        ...k,
+        isPrimaryMasterKey: false,
+        revokedAt: k.revokedAt || new Date().toISOString(),
+        revokedReason: k.revokedReason || 'NORMALIZED_SINGLE_PRIMARY_INVARIANT',
+      };
+    }
+    return {
+      ...k,
+      isPrimaryMasterKey: false,
+    };
+  });
+
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     ownerEmail:
       typeof raw.ownerEmail === 'string' && raw.ownerEmail.includes('@')
         ? raw.ownerEmail.trim().toLowerCase()
@@ -256,7 +343,7 @@ function normalizeVault(raw: Partial<OwnerProtectionVault> | null | undefined): 
     recoveryCodes: Array.isArray(raw.recoveryCodes) ? raw.recoveryCodes : [],
     recoveryCodesGeneratedAt:
       typeof raw.recoveryCodesGeneratedAt === 'string' ? raw.recoveryCodesGeneratedAt : undefined,
-    masterKeys: Array.isArray(raw.masterKeys) ? raw.masterKeys : [],
+    masterKeys,
     webAuthnChallenges: Array.isArray(raw.webAuthnChallenges) ? raw.webAuthnChallenges : [],
     pendingLoginApprovals: Array.isArray(raw.pendingLoginApprovals) ? raw.pendingLoginApprovals : [],
     trustedDevices: Array.isArray(raw.trustedDevices) ? raw.trustedDevices : [],
@@ -265,6 +352,13 @@ function normalizeVault(raw: Partial<OwnerProtectionVault> | null | undefined): 
     consumedProofNonces:
       raw.consumedProofNonces && typeof raw.consumedProofNonces === 'object' ? raw.consumedProofNonces : {},
     securityNotifications: Array.isArray(raw.securityNotifications) ? raw.securityNotifications : [],
+    riskHistory: Array.isArray(raw.riskHistory) ? raw.riskHistory : [],
+    lastRiskAssessment:
+      raw.lastRiskAssessment && typeof raw.lastRiskAssessment === 'object'
+        ? raw.lastRiskAssessment
+        : undefined,
+    pendingSecurityExports: Array.isArray(raw.pendingSecurityExports) ? raw.pendingSecurityExports : [],
+    manualRecoveryRequests: Array.isArray(raw.manualRecoveryRequests) ? raw.manualRecoveryRequests : [],
     lastRecoveryAt: typeof raw.lastRecoveryAt === 'string' ? raw.lastRecoveryAt : undefined,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt,
   };
@@ -320,6 +414,9 @@ function pruneTransientVaultEntries(v: OwnerProtectionVault): void {
   });
   v.consumedProofNonces = nextNonces;
   v.securityNotifications = v.securityNotifications.slice(0, 60);
+  v.riskHistory = (v.riskHistory || []).slice(0, 30);
+  v.pendingSecurityExports = (v.pendingSecurityExports || []).slice(0, 30);
+  v.manualRecoveryRequests = (v.manualRecoveryRequests || []).slice(0, 20);
 }
 
 async function persistVault(
@@ -533,6 +630,217 @@ export async function notifyOwnerSecurityEvent(params: {
   return recordAndSendOwnerNotification(params);
 }
 
+export async function emitSecurityLifecycleEvent(params: {
+  event: string;
+  severity: 'critical' | 'warning' | 'info' | 'success';
+  ip: string;
+  actor?: string;
+  auditSummary: string;
+  notifTitle: string;
+  notifBody: string;
+  emailSubject: string;
+  emailText: string;
+  meta?: Record<string, string | number | boolean>;
+  sendEmail?: boolean;
+}): Promise<void> {
+  const v = loadVaultSync();
+  const auditSeverity: 'critical' | 'warning' | 'info' =
+    params.severity === 'success' ? 'info' : params.severity;
+
+  appendSecurityAuditEvent({
+    event: params.event,
+    severity: auditSeverity,
+    actor: params.actor || v.ownerEmail,
+    ip: params.ip,
+    summary: params.auditSummary,
+    meta: params.meta,
+  });
+
+  emitAdminNotification({
+    category: 'security',
+    severity: params.severity,
+    title: params.notifTitle,
+    body: params.notifBody,
+    url: '/owner/dashboard',
+    meta: params.meta,
+  });
+
+  if (params.sendEmail !== false) {
+    await recordAndSendOwnerNotification({
+      eventType: params.event,
+      subject: params.emailSubject,
+      text: params.emailText,
+    }).catch(() => {});
+  }
+}
+
+export function getPrimaryDeviceCooldownState(vInput?: OwnerProtectionVault): {
+  hasActivePrimary: boolean;
+  activePrimaryCount: number;
+  activePrimaryKey?: MasterKeyRecord;
+  primaryActivatedAt?: string;
+  cooldownActive: boolean;
+  unlocksAt?: number;
+  waitRemainingMs: number;
+} {
+  const v = vInput || loadVaultSync();
+  const activeKeys = v.masterKeys.filter((k) => !k.revokedAt);
+  const primary = activeKeys.find((k) => k.isPrimaryMasterKey) || activeKeys[0];
+  if (!primary) {
+    return {
+      hasActivePrimary: false,
+      activePrimaryCount: 0,
+      cooldownActive: false,
+      waitRemainingMs: 0,
+    };
+  }
+  const activatedIso = primary.primaryActivatedAt || primary.createdAt;
+  const activatedMs = Date.parse(activatedIso);
+  if (!Number.isFinite(activatedMs)) {
+    return {
+      hasActivePrimary: true,
+      activePrimaryCount: activeKeys.length,
+      activePrimaryKey: primary,
+      primaryActivatedAt: activatedIso,
+      cooldownActive: true,
+      unlocksAt: Date.now() + PRIMARY_DEVICE_COOLDOWN_MS,
+      waitRemainingMs: PRIMARY_DEVICE_COOLDOWN_MS,
+    };
+  }
+  const unlocksAt = activatedMs + PRIMARY_DEVICE_COOLDOWN_MS;
+  const waitRemainingMs = Math.max(0, unlocksAt - Date.now());
+  return {
+    hasActivePrimary: true,
+    activePrimaryCount: activeKeys.length,
+    activePrimaryKey: primary,
+    primaryActivatedAt: activatedIso,
+    cooldownActive: waitRemainingMs > 0,
+    unlocksAt,
+    waitRemainingMs,
+  };
+}
+
+export async function assessOwnerAuthRisk(params: {
+  authMethod: 'webauthn' | 'pin' | 'master_key_approval' | 'refresh';
+  trustedDevice: boolean;
+  userAgent: string;
+  ip: string;
+  recentFailedAttemptsCount?: number;
+  suspiciousFlags?: string[];
+  webauthnFallbackUsed?: boolean;
+  ipChanged?: boolean; // Explicitly ignored per Stage 2 Layer A (IP change alone MUST NEVER increase risk)
+}): Promise<RiskAssessmentRecord> {
+  const v = loadVaultSync();
+  const uaInfo = parseUserAgentSummary(params.userAgent);
+  const factors: string[] = [];
+  let score = 0;
+
+  // NOTE: params.ipChanged is intentionally NOT penalized. IP changes alone must never increase risk or indicate compromise.
+  if (!params.trustedDevice) {
+    score += 25;
+    factors.push('UNTRUSTED_OR_NEW_DEVICE');
+  }
+
+  const now = Date.now();
+  const activeOtherUaSessions = v.adminSessions.filter(
+    (s) => !s.revokedAt && s.expiresAt > now && s.userAgent && s.userAgent !== uaInfo.summary
+  );
+  const knownUa =
+    v.trustedDevices.some((d) => !d.revokedAt && d.userAgentSummary === uaInfo.summary) ||
+    v.adminSessions.some((s) => s.userAgent === uaInfo.summary);
+
+  if (!knownUa && (v.trustedDevices.length > 0 || v.adminSessions.length > 0)) {
+    score += 20;
+    factors.push('USER_AGENT_ANOMALY');
+  }
+
+  if (activeOtherUaSessions.length > 0) {
+    score += 15;
+    factors.push('CONCURRENT_MULTI_DEVICE_SESSION');
+  }
+
+  const failedCount = Math.max(0, Number(params.recentFailedAttemptsCount || 0));
+  if (failedCount >= 3) {
+    score += 25;
+    factors.push('RECENT_FAILED_ATTEMPTS_HIGH');
+  } else if (failedCount >= 1) {
+    score += 10;
+    factors.push('RECENT_FAILED_ATTEMPTS');
+  }
+
+  const hasActiveMk = v.masterKeys.some((k) => !k.revokedAt);
+  if ((params.authMethod === 'pin' || params.webauthnFallbackUsed) && hasActiveMk) {
+    score += 15;
+    factors.push('PIN_FALLBACK_WITH_ACTIVE_PRIMARY');
+  }
+
+  const flags = Array.isArray(params.suspiciousFlags) ? params.suspiciousFlags.filter(Boolean) : [];
+  if (flags.length > 0) {
+    score += 35;
+    for (const f of flags) factors.push(`FLAG:${f}`);
+  }
+
+  score = Math.min(100, Math.max(0, score));
+  let level: 'low' | 'medium' | 'high' = 'low';
+  let recommendedAction: 'allow' | 'monitor' | 'step_up_required' = 'allow';
+  const restrictions: string[] = [];
+
+  if (score >= 65) {
+    level = 'high';
+    recommendedAction = 'step_up_required';
+    restrictions.push('REQUIRE_BIOMETRIC_FOR_SENSITIVE_ACTIONS', 'UNTRUSTED_EXPORT_DELAY_7D', 'ENHANCED_SESSION_MONITORING');
+  } else if (score >= 30) {
+    level = 'medium';
+    recommendedAction = 'monitor';
+    restrictions.push('REQUIRE_BIOMETRIC_FOR_SENSITIVE_ACTIONS', 'SESSION_ACTIVITY_MONITORED');
+  } else if (!params.trustedDevice) {
+    restrictions.push('UNTRUSTED_EXPORT_DELAY_7D');
+  }
+
+  const record: RiskAssessmentRecord = {
+    assessmentId: `risk_${crypto.randomBytes(8).toString('hex')}`,
+    timestamp: new Date().toISOString(),
+    authMethod: params.authMethod,
+    score,
+    level,
+    factors,
+    trustedDevice: params.trustedDevice,
+    recommendedAction,
+    restrictions,
+  };
+
+  v.lastRiskAssessment = record;
+  v.riskHistory.unshift(record);
+  await persistVault(v, true).catch(() => {});
+
+  appendSecurityAuditEvent({
+    event: level === 'high' ? 'SUSPICIOUS_ACTIVITY_RISK_HIGH' : 'RISK_ASSESSED',
+    severity: level === 'high' ? 'critical' : level === 'medium' ? 'warning' : 'info',
+    actor: v.ownerEmail,
+    ip: params.ip,
+    summary: `تقييم المخاطر (${level.toUpperCase()} - ${score}/100) لطريقة الدخول ${params.authMethod}: ${factors.join(', ') || 'NORMAL'}`,
+    meta: { score, level, authMethod: params.authMethod, trustedDevice: params.trustedDevice },
+  });
+
+  if (level === 'high' || flags.length > 0) {
+    emitAdminNotification({
+      category: 'security',
+      severity: 'critical',
+      title: 'تحذير أمني: نشاط عالي المخاطر على حساب المالك',
+      body: `تم تسجيل تقييم مخاطر مرتفع (${score}/100) عبر ${params.authMethod}. العوامل: ${factors.join(', ')}`,
+      url: '/owner/dashboard',
+      meta: { score, level },
+    });
+    await recordAndSendOwnerNotification({
+      eventType: 'SUSPICIOUS_ACTIVITY',
+      subject: 'CRITICAL NIAPOLOR Security Alert — High-Risk Owner Auth Event',
+      text: `A high-risk authentication signal was recorded.\nScore: ${score}/100 (${level})\nMethod: ${params.authMethod}\nFactors: ${factors.join(', ') || 'None'}\nIP: ${params.ip}\nTime: ${record.timestamp}`,
+    }).catch(() => {});
+  }
+
+  return record;
+}
+
 // ==========================================
 // 2. TRUSTED DEVICE REGISTRY & SIGNED COOKIE
 // ==========================================
@@ -606,10 +914,14 @@ export async function registerTrustedDevice(params: {
   ip: string;
   hmacSecret: string;
   actor?: string;
+  bypassCooldownForMigrationOrBootstrap?: boolean;
 }): Promise<{
   ok: boolean;
   statusCode?: number;
   error?: string;
+  cooldownActive?: boolean;
+  unlocksAt?: number;
+  waitRemainingMs?: number;
   device?: TrustedDeviceRecord;
   signedDeviceToken?: string;
 }> {
@@ -621,6 +933,26 @@ export async function registerTrustedDevice(params: {
     };
   }
   const v = loadVaultSync();
+  const cooldown = getPrimaryDeviceCooldownState(v);
+  if (!params.bypassCooldownForMigrationOrBootstrap && cooldown.cooldownActive) {
+    appendSecurityAuditEvent({
+      event: 'PRIMARY_DEVICE_COOLDOWN_BLOCKED_TRUSTED_DEVICE',
+      severity: 'warning',
+      actor: params.actor || v.ownerEmail,
+      ip: params.ip,
+      summary: 'تم منع اعتماد جهاز موثوق جديد أثناء فترة الانتظار الإلزامية (7 أيام) للجهاز الرئيسي.',
+      meta: { waitRemainingMs: cooldown.waitRemainingMs },
+    });
+    return {
+      ok: false,
+      statusCode: 403,
+      cooldownActive: true,
+      unlocksAt: cooldown.unlocksAt,
+      waitRemainingMs: cooldown.waitRemainingMs,
+      error: 'لا يمكن اعتماد جهاز جديد قبل مرور 7 أيام كاملة على تفعيل أو نقل الجهاز الرئيسي.',
+    };
+  }
+
   const uaInfo = parseUserAgentSummary(params.userAgent);
   const cleanName =
     typeof params.name === 'string' && params.name.trim().length >= 2
@@ -660,19 +992,17 @@ export async function registerTrustedDevice(params: {
   const payload = `dev1.${deviceId}.${deviceSecret}`;
   const sig = hmacHex(params.hmacSecret, payload);
 
-  appendSecurityAuditEvent({
+  await emitSecurityLifecycleEvent({
     event: 'TRUSTED_DEVICE_REGISTERED',
     severity: 'warning',
-    actor: params.actor || v.ownerEmail,
     ip: params.ip,
-    summary: `تسجيل جهاز موثوق جديد: ${cleanName} (${uaInfo.deviceType}).`,
+    actor: params.actor || v.ownerEmail,
+    auditSummary: `تسجيل جهاز موثوق جديد: ${cleanName} (${uaInfo.deviceType}).`,
+    notifTitle: 'تم تسجيل جهاز موثوق جديد',
+    notifBody: `تمت إضافة الجهاز الموثوق "${cleanName}" لحساب المالك.`,
+    emailSubject: 'NIAPOLOR Security Alert — New Trusted Device Registered',
+    emailText: `A new trusted device was registered for NIAPOLOR Owner Control:\nDevice: ${cleanName}\nType: ${uaInfo.deviceType}\nBrowser: ${uaInfo.browser}\nIP: ${params.ip}\nTime: ${nowIso}`,
     meta: { deviceId, deviceType: uaInfo.deviceType, browser: uaInfo.browser },
-  });
-
-  await recordAndSendOwnerNotification({
-    eventType: 'TRUSTED_DEVICE_REGISTERED',
-    subject: 'NIAPOLOR Security Alert — New Trusted Device Registered',
-    text: `A new trusted device was registered for NIAPOLOR Owner Control:\nDevice: ${cleanName}\nType: ${uaInfo.deviceType}\nBrowser: ${uaInfo.browser}\nIP: ${params.ip}\nTime: ${nowIso}`,
   });
 
   return {
@@ -823,6 +1153,8 @@ export async function createPersistentAdminSession(params: {
   userAgent: string;
   expiresAt: number;
   hmacSecret: string;
+  authMethod?: 'webauthn' | 'pin' | 'master_key_approval';
+  riskLevel?: 'low' | 'medium' | 'high';
 }): Promise<{ refreshToken: string }> {
   const v = loadVaultSync();
   const uaInfo = parseUserAgentSummary(params.userAgent);
@@ -844,6 +1176,8 @@ export async function createPersistentAdminSession(params: {
     browser: linkedDevice?.browser || uaInfo.browser,
     ip: params.ip,
     userAgent: uaInfo.summary,
+    authMethod: params.authMethod || 'pin',
+    riskLevel: params.riskLevel || 'low',
     createdAt: nowIso,
     lastSeenAt: nowIso,
     expiresAt: params.expiresAt,
@@ -947,6 +1281,19 @@ export async function revokeSinglePersistentSession(
     summary: `إنهاء جلسة إدارية (${target.deviceName}) السبب: ${reason}.`,
     meta: { sessionPrefix: target.sessionId.slice(0, 10) },
   });
+  emitAdminNotification({
+    category: 'security',
+    severity: 'warning',
+    title: 'تم إنهاء جلسة إدارية للمالك',
+    body: `تم إبطال الجلسة المرتبطة بالجهاز (${target.deviceName}).`,
+    url: '/owner/dashboard',
+    meta: { sessionPrefix: target.sessionId.slice(0, 10) },
+  });
+  await recordAndSendOwnerNotification({
+    eventType: 'ADMIN_SESSION_REVOKED',
+    subject: 'NIAPOLOR Security Alert — Admin Session Revoked',
+    text: `An owner admin session (${target.deviceName}) was revoked.\nReason: ${reason}\nIP: ${ip}\nTime: ${nowIso}`,
+  }).catch(() => {});
   return { ok: true };
 }
 
@@ -1071,19 +1418,17 @@ export async function rotateSessionRefreshToken(params: {
 // 4. RECOVERY CODES & INDEPENDENT VERIFICATION
 // ==========================================
 
-function generateSingleRecoveryCodeString(): string {
-  const bytes = crypto.randomBytes(16);
-  let raw = '';
-  for (let i = 0; i < 16; i++) {
-    raw += RECOVERY_CODE_CHARS[bytes[i] % RECOVERY_CODE_CHARS.length];
-  }
-  return `NIA-${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
+function generateSingle8DigitRecoveryCode(): string {
+  return String(crypto.randomInt(0, 100_000_000)).padStart(RECOVERY_CODE_DIGITS, '0');
 }
 
 function normalizeRecoveryCodeInput(code: string): string {
-  return String(code || '')
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
+  const clean = String(code || '').trim();
+  const digitsOnly = clean.replace(/\D/g, '');
+  if (/^\d{8}$/.test(digitsOnly) && !/[A-Za-z]/.test(clean)) {
+    return digitsOnly;
+  }
+  return clean.toUpperCase().replace(/[^A-Z0-9]/g, '');
 }
 
 export async function generateAndStoreRecoveryCodes(actorIp: string): Promise<{
@@ -1092,28 +1437,31 @@ export async function generateAndStoreRecoveryCodes(actorIp: string): Promise<{
   plaintextCodes?: string[];
 }> {
   const v = loadVaultSync();
+  const isRegen = v.recoveryCodes.length > 0;
   const prev = JSON.parse(JSON.stringify(v)) as OwnerProtectionVault;
   const nowIso = new Date().toISOString();
 
+  const seen = new Set<string>();
   const plaintextCodes: string[] = [];
   const hashedRecords: RecoveryCodeRecord[] = [];
 
-  for (let i = 0; i < 8; i++) {
-    const code = generateSingleRecoveryCodeString();
-    const normalized = normalizeRecoveryCodeInput(code);
-    const keyId = normalized.slice(3, 7);
-    const tail = normalized.slice(-4);
-    const codeHash = await argon2.hash(normalized, { type: argon2.argon2id });
+  while (plaintextCodes.length < RECOVERY_CODES_COUNT) {
+    const code = generateSingle8DigitRecoveryCode();
+    if (seen.has(code)) continue;
+    seen.add(code);
+    const codeHash = await argon2.hash(code, { type: argon2.argon2id });
     plaintextCodes.push(code);
     hashedRecords.push({
       id: `rc_${crypto.randomBytes(6).toString('hex')}`,
-      keyId,
-      hint: `NIA-${keyId}-••••-••••-${tail}`,
+      keyId: crypto.randomBytes(6).toString('hex'),
+      format: 'numeric8',
+      hint: `${code.slice(0, 2)}••••${code.slice(-2)}`,
       codeHash,
       createdAt: nowIso,
     });
   }
 
+  // Atomic swap after all 10 Argon2id hashes succeed (invalidates entire previous set)
   v.recoveryCodes = hashedRecords;
   v.recoveryCodesGeneratedAt = nowIso;
   v.ownerIdentityInitialized = true;
@@ -1125,18 +1473,17 @@ export async function generateAndStoreRecoveryCodes(actorIp: string): Promise<{
     return { ok: false, error: saved.error };
   }
 
-  appendSecurityAuditEvent({
-    event: 'RECOVERY_CODES_GENERATED',
+  const eventName = isRegen ? 'RECOVERY_CODES_REGENERATED' : 'RECOVERY_CODES_GENERATED';
+  await emitSecurityLifecycleEvent({
+    event: eventName,
     severity: 'warning',
-    actor: v.ownerEmail,
     ip: actorIp,
-    summary: `توليد 8 رموز استعادة طوارئ أحادية الاستخدام وتخزينها ببصمة Argon2id.`,
-  });
-
-  await recordAndSendOwnerNotification({
-    eventType: 'RECOVERY_CODES_GENERATED',
-    subject: 'NIAPOLOR Security Alert — Emergency Recovery Codes Generated',
-    text: `New single-use emergency recovery codes were generated for NIAPOLOR Owner Security.\nIP: ${actorIp}\nTime: ${nowIso}`,
+    auditSummary: `توليد ${RECOVERY_CODES_COUNT} رموز استعادة طوارئ رقمية (8 أرقام) ببصمة Argon2id مع إبطال أي رموز سابقة.`,
+    notifTitle: isRegen ? 'تمت إعادة توليد رموز الاستعادة' : 'تم توليد رموز استعادة الطوارئ',
+    notifBody: `تم إنشاء ${RECOVERY_CODES_COUNT} رموز استعادة جديدة أحادية الاستخدام وإبطال الرموز السابقة.`,
+    emailSubject: 'NIAPOLOR Security Alert — Emergency Recovery Codes Generated',
+    emailText: `${RECOVERY_CODES_COUNT} new single-use 8-digit emergency recovery codes were generated for NIAPOLOR Owner Security (previous codes invalidated).\nIP: ${actorIp}\nTime: ${nowIso}`,
+    meta: { count: RECOVERY_CODES_COUNT },
   });
 
   return { ok: true, plaintextCodes };
@@ -1148,26 +1495,33 @@ export async function verifyAndConsumeRecoveryCode(
 ): Promise<{ ok: boolean; error?: string; codeId?: string }> {
   const v = loadVaultSync();
   const normalized = normalizeRecoveryCodeInput(rawCode);
-  if (!normalized.startsWith('NIA') || normalized.length < 15) {
-    return { ok: false, error: 'صيغة رمز الاستعادة غير صالحة.' };
-  }
-  const keyId = normalized.slice(3, 7);
-  const candidates = v.recoveryCodes.filter((c) => !c.usedAt && c.keyId === keyId);
-  const fallbackPool = candidates.length > 0 ? candidates : [];
 
-  for (const rec of fallbackPool) {
+  let pool: RecoveryCodeRecord[] = [];
+  if (/^\d{8}$/.test(normalized)) {
+    pool = v.recoveryCodes.filter((c) => !c.usedAt && c.format !== 'legacy_nia');
+  } else if (normalized.startsWith('NIA') && normalized.length >= 15) {
+    const keyId = normalized.slice(3, 7);
+    pool = v.recoveryCodes.filter((c) => !c.usedAt && c.keyId === keyId);
+  } else {
+    return { ok: false, error: 'صيغة رمز الاستعادة غير صالحة (يجب أن يتكون من 8 أرقام).' };
+  }
+
+  for (const rec of pool) {
     try {
       const match = await argon2.verify(rec.codeHash, normalized);
       if (match) {
         rec.usedAt = new Date().toISOString();
         rec.usedIp = ip;
         await persistVault(v, true);
-        appendSecurityAuditEvent({
-          event: 'RECOVERY_CODE_CONSUMED',
+        await emitSecurityLifecycleEvent({
+          event: 'RECOVERY_CODE_USED',
           severity: 'warning',
-          actor: v.ownerEmail,
           ip,
-          summary: `استخدام رمز استعادة طوارئ أحادي الاستخدام (${rec.hint}).`,
+          auditSummary: `استخدام رمز استعادة طوارئ أحادي الاستخدام (${rec.hint}).`,
+          notifTitle: 'تم استخدام رمز استعادة طوارئ',
+          notifBody: `تم استهلاك أحد رموز الاستعادة الأحادية (${rec.hint}).`,
+          emailSubject: 'NIAPOLOR Security Alert — Emergency Recovery Code Used',
+          emailText: `A single-use emergency recovery code (${rec.hint}) was consumed.\nIP: ${ip}\nTime: ${rec.usedAt}`,
           meta: { codeId: rec.id },
         });
         return { ok: true, codeId: rec.id };
@@ -1181,10 +1535,14 @@ export async function verifyAndConsumeRecoveryCode(
 export async function setIndependentOwnerPassphrase(
   passphrase: string,
   ip: string
-): Promise<{ ok: boolean; error?: string }> {
+): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
   const clean = String(passphrase || '').trim();
-  if (clean.length < 8) {
-    return { ok: false, statusCode: 400, error: 'عبارة مرور المالك المستقلة يجب أن تكون 8 محارف على الأقل.' } as any;
+  if (clean.length < MIN_OWNER_PASSPHRASE_LENGTH) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: `عبارة استعادة المالك المستقلة يجب أن تتكون من ${MIN_OWNER_PASSPHRASE_LENGTH} محرفاً على الأقل.`,
+    };
   }
   const v = loadVaultSync();
   const prev = JSON.parse(JSON.stringify(v)) as OwnerProtectionVault;
@@ -1196,15 +1554,18 @@ export async function setIndependentOwnerPassphrase(
   const saved = await persistVault(v);
   if (!saved.ok) {
     vaultCache = prev;
-    return { ok: false, error: saved.error };
+    return { ok: false, statusCode: 503, error: saved.error };
   }
 
-  appendSecurityAuditEvent({
+  await emitSecurityLifecycleEvent({
     event: 'OWNER_PASSPHRASE_UPDATED',
     severity: 'warning',
-    actor: v.ownerEmail,
     ip,
-    summary: 'تحديث عبارة التحقق المستقلة للمالك (Argon2id).',
+    auditSummary: 'تحديث عبارة الاستعادة المستقلة للمالك (Argon2id - 14+ محرفاً).',
+    notifTitle: 'تحديث عبارة الاستعادة المستقلة',
+    notifBody: 'تم تعيين أو تحديث عبارة استعادة المالك المشفرة بنجاح.',
+    emailSubject: 'NIAPOLOR Security Alert — Independent Recovery Passphrase Updated',
+    emailText: `Your NIAPOLOR independent owner recovery passphrase was updated.\nIP: ${ip}\nTime: ${v.passphraseUpdatedAt}`,
   });
   return { ok: true };
 }
@@ -1426,22 +1787,9 @@ export async function verifyIndependentOwnerProof(params: {
 }): Promise<{
   ok: boolean;
   statusCode?: number;
-  method?: 'email_otp' | 'recovery_code' | 'owner_passphrase';
+  method?: 'recovery_code' | 'owner_passphrase';
   error?: string;
 }> {
-  if (params.challengeId && params.emailOtp) {
-    const emailRes = await verifyAndConsumeEmailChallenge({
-      challengeId: params.challengeId,
-      otpCode: params.emailOtp,
-      hmacSecret: params.hmacSecret,
-      ip: params.ip,
-    });
-    if (emailRes.ok) {
-      return { ok: true, method: 'email_otp' };
-    }
-    return { ok: false, statusCode: emailRes.statusCode || 403, error: emailRes.error };
-  }
-
   if (params.recoveryCode) {
     const codeRes = await verifyAndConsumeRecoveryCode(params.recoveryCode, params.ip);
     if (codeRes.ok) {
@@ -1458,11 +1806,99 @@ export async function verifyIndependentOwnerProof(params: {
     return { ok: false, statusCode: 403, error: 'عبارة تحقق المالك المستقلة غير صحيحة.' };
   }
 
+  if (params.challengeId || params.emailOtp) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: 'البريد الإلكتروني للتنبيهات فقط ولا يُقبل كدليل وحيد للاستعادة؛ يلزم رمز استعادة الطوارئ أو عبارة المالك المستقلة.',
+    };
+  }
+
   return {
     ok: false,
     statusCode: 403,
-    error: 'يلزم تحقق مستقل لهوية المالك (رمز البريد أو رمز استعادة الطوارئ أو عبارة المالك المستقلة).',
+    error: 'يلزم تحقق مستقل لهوية المالك (رمز استعادة الطوارئ أو عبارة المالك المستقلة).',
   };
+}
+
+export async function createManualRecoveryRequest(params: {
+  reason: string;
+  contactNote?: string;
+  ip: string;
+}): Promise<{ ok: boolean; statusCode?: number; error?: string; request?: ManualRecoveryRequestRecord }> {
+  const cleanReason = String(params.reason || '').trim().slice(0, 300);
+  if (cleanReason.length < 8) {
+    return { ok: false, statusCode: 400, error: 'يرجى توضيح سبب طلب المراجعة اليدوية للاستعادة (8 محارف على الأقل).' };
+  }
+  const v = loadVaultSync();
+  const prev = JSON.parse(JSON.stringify(v)) as OwnerProtectionVault;
+  const nowIso = new Date().toISOString();
+  const rec: ManualRecoveryRequestRecord = {
+    requestId: `mrec_${crypto.randomBytes(8).toString('hex')}`,
+    requestedAt: nowIso,
+    requestedIp: params.ip,
+    reason: cleanReason,
+    ...(params.contactNote ? { contactNote: String(params.contactNote).trim().slice(0, 160) } : {}),
+    status: 'pending_manual_review',
+  };
+  v.manualRecoveryRequests.unshift(rec);
+  const saved = await persistVault(v);
+  if (!saved.ok) {
+    vaultCache = prev;
+    return { ok: false, statusCode: 503, error: saved.error };
+  }
+
+  await emitSecurityLifecycleEvent({
+    event: 'ULTIMATE_RECOVERY_MANUAL_REVIEW_REQUESTED',
+    severity: 'critical',
+    ip: params.ip,
+    auditSummary: `فتح طلب مراجعة يدوية لاستعادة الحساب (${rec.requestId}) — في الانتظار دون أي تجاوز تلقائي.`,
+    notifTitle: 'طلب مراجعة يدوية لاستعادة الملكية',
+    notifBody: `تم تسجيل طلب مراجعة يدوية للاستعادة النهائية (${rec.requestId}) من العنوان ${params.ip}.`,
+    emailSubject: 'CRITICAL NIAPOLOR Alert — Pending Manual Recovery Review Requested',
+    emailText: `A Pending Manual Review request was submitted for Ultimate Owner Recovery.\nRequest ID: ${rec.requestId}\nReason: ${cleanReason}\nIP: ${params.ip}\nTime: ${nowIso}\nStatus: pending_manual_review (No automatic bypass permitted).`,
+    meta: { requestId: rec.requestId },
+  });
+
+  return { ok: true, request: rec };
+}
+
+export async function resolveManualRecoveryRequest(params: {
+  requestId: string;
+  decision: 'approved_by_owner' | 'rejected';
+  ip: string;
+}): Promise<{ ok: boolean; statusCode?: number; error?: string; request?: ManualRecoveryRequestRecord }> {
+  const v = loadVaultSync();
+  const target = v.manualRecoveryRequests.find((r) => r.requestId === String(params.requestId || '').trim());
+  if (!target) {
+    return { ok: false, statusCode: 404, error: 'طلب المراجعة اليدوية غير موجود.' };
+  }
+  if (target.status !== 'pending_manual_review') {
+    return { ok: false, statusCode: 409, error: 'تم البت في طلب المراجعة اليدوية مسبقاً.' };
+  }
+  const prev = JSON.parse(JSON.stringify(v)) as OwnerProtectionVault;
+  target.status = params.decision;
+  target.resolvedAt = new Date().toISOString();
+
+  const saved = await persistVault(v);
+  if (!saved.ok) {
+    vaultCache = prev;
+    return { ok: false, statusCode: 503, error: saved.error };
+  }
+
+  await emitSecurityLifecycleEvent({
+    event: 'ULTIMATE_RECOVERY_MANUAL_REVIEW_RESOLVED',
+    severity: 'warning',
+    ip: params.ip,
+    auditSummary: `البت في طلب المراجعة اليدوية (${target.requestId}): ${params.decision}.`,
+    notifTitle: 'تحديث حالة طلب المراجعة اليدوية',
+    notifBody: `تم تحديث طلب المراجعة (${target.requestId}) إلى ${params.decision}.`,
+    emailSubject: 'NIAPOLOR Security Alert — Manual Recovery Request Resolved',
+    emailText: `Manual recovery review request ${target.requestId} was marked as ${params.decision}.\nIP: ${params.ip}\nTime: ${target.resolvedAt}`,
+    meta: { requestId: target.requestId, decision: params.decision },
+  });
+
+  return { ok: true, request: target };
 }
 
 export async function updateVerifiedOwnerEmail(params: {
@@ -1501,18 +1937,23 @@ export async function updateVerifiedOwnerEmail(params: {
     return { ok: false, statusCode: 503, error: saved.error };
   }
 
-  appendSecurityAuditEvent({
+  await emitSecurityLifecycleEvent({
     event: 'OWNER_RECOVERY_EMAIL_CHANGED',
     severity: 'critical',
-    actor: cleanNew,
     ip: params.ip,
-    summary: `تغيير بريد استعادة المالك بعد تحقق مزدوج (${maskEmailAddress(prevEmail)} -> ${maskEmailAddress(cleanNew)}).`,
+    actor: cleanNew,
+    auditSummary: `تغيير بريد تنبيهات المالك بعد تحقق مزدوج (${maskEmailAddress(prevEmail)} -> ${maskEmailAddress(cleanNew)}).`,
+    notifTitle: 'تم تحديث بريد تنبيهات المالك',
+    notifBody: `تم تغيير بريد الإشعارات الأمنية إلى ${maskEmailAddress(cleanNew)}.`,
+    emailSubject: 'CRITICAL NIAPOLOR Alert — Security Alert Email Updated',
+    emailText: `Your NIAPOLOR owner security alert email was changed to ${cleanNew} after independent verification.\nIP: ${params.ip}\nTime: ${new Date().toISOString()}`,
+    sendEmail: false,
   });
   await recordAndSendOwnerNotification({
     eventType: 'OWNER_RECOVERY_EMAIL_CHANGED',
     recipient: prevEmail,
-    subject: 'CRITICAL NIAPOLOR Alert — Recovery Email Updated',
-    text: `Your NIAPOLOR owner recovery email was changed to ${cleanNew} after independent verification.\nIP: ${params.ip}\nTime: ${new Date().toISOString()}`,
+    subject: 'CRITICAL NIAPOLOR Alert — Security Alert Email Updated',
+    text: `Your NIAPOLOR owner security alert email was changed to ${cleanNew} after independent verification.\nIP: ${params.ip}\nTime: ${new Date().toISOString()}`,
   });
   return { ok: true, ownerEmail: cleanNew };
 }
@@ -1531,12 +1972,16 @@ export async function updateOwnerProtectionSettings(params: {
     vaultCache = prev;
     return { ok: false, statusCode: 503, error: saved.error };
   }
-  appendSecurityAuditEvent({
-    event: 'OWNER_PROTECTION_SETTINGS_UPDATED',
+  await emitSecurityLifecycleEvent({
+    event: 'SECURITY_SETTINGS_CHANGED',
     severity: 'warning',
-    actor: v.ownerEmail,
     ip: params.ip,
-    summary: `تحديث إعدادات حماية المالك (تشديد الأجهزة: ${v.enforceTrustedDeviceVerification}).`,
+    auditSummary: `تحديث إعدادات حماية المالك (تشديد الأجهزة: ${v.enforceTrustedDeviceVerification}).`,
+    notifTitle: 'تحديث إعدادات الأمان',
+    notifBody: `تم تعديل إعدادات الحماية (تشديد الأجهزة: ${v.enforceTrustedDeviceVerification ? 'مفعل' : 'مرن'}).`,
+    emailSubject: 'NIAPOLOR Security Alert — Owner Security Settings Changed',
+    emailText: `Owner security protection settings were updated (enforceTrustedDeviceVerification=${v.enforceTrustedDeviceVerification}).\nIP: ${params.ip}\nTime: ${new Date().toISOString()}`,
+    meta: { enforceTrustedDeviceVerification: v.enforceTrustedDeviceVerification },
   });
   return { ok: true };
 }
@@ -1648,9 +2093,11 @@ export async function createMasterKeyRegistrationOptions(params: {
   ip: string;
 }): Promise<{
   ok: boolean;
-  challengeId: string;
-  expiresAt: number;
-  options: {
+  statusCode?: number;
+  error?: string;
+  challengeId?: string;
+  expiresAt?: number;
+  options?: {
     challenge: string;
     rp: { name: string; id: string };
     user: { id: string; name: string; displayName: string };
@@ -1666,6 +2113,15 @@ export async function createMasterKeyRegistrationOptions(params: {
   };
 }> {
   const v = loadVaultSync();
+  const activeCount = v.masterKeys.filter((k) => !k.revokedAt).length;
+  if (activeCount > 0 && !params.isReplacement) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'يوجد جهاز رئيسي (Primary Device) نشط بالفعل؛ استخدم النقل الذري للجهاز الرئيسي أو الاستعادة الطارئة.',
+    };
+  }
+
   const challenge = bufferToBase64Url(crypto.randomBytes(32));
   const challengeId = `mkreg_${crypto.randomBytes(12).toString('hex')}`;
   const now = Date.now();
@@ -1744,6 +2200,15 @@ export async function completeMasterKeyRegistration(params: {
     return { ok: false, statusCode: 403, error: 'انتهت صلاحية تحدي التسجيل (5 دقائق).' };
   }
 
+  const existingActive = v.masterKeys.filter((k) => !k.revokedAt);
+  if (existingActive.length > 0 && !ch.isReplacement) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'يسمح بجهاز رئيسي واحد نشط فقط؛ استخدم مسار النقل الذري للجهاز الرئيسي.',
+    };
+  }
+
   let verified;
   try {
     verified = verifyWebAuthnRegistration({
@@ -1763,13 +2228,13 @@ export async function completeMasterKeyRegistration(params: {
 
   const nowIso = new Date().toISOString();
   let revokedOldCount = 0;
-  if (ch.isReplacement) {
-    for (const k of v.masterKeys) {
-      if (!k.revokedAt) {
-        k.revokedAt = nowIso;
-        k.revokedReason = 'REPLACED_BY_NEW_MASTER_KEY';
-        revokedOldCount++;
-      }
+  // Enforce strict 1 Primary Device invariant whenever replacing or normalizing
+  for (const k of v.masterKeys) {
+    if (!k.revokedAt) {
+      k.revokedAt = nowIso;
+      k.revokedReason = ch.isReplacement ? 'REPLACED_BY_NEW_MASTER_KEY' : 'SUPERSEDED_SINGLE_PRIMARY';
+      k.isPrimaryMasterKey = false;
+      revokedOldCount++;
     }
   }
 
@@ -1801,7 +2266,13 @@ export async function completeMasterKeyRegistration(params: {
     authenticatorAttachment: params.authenticatorAttachment === 'cross-platform' ? 'cross-platform' : 'platform',
     rpId: ch.rpId,
     registeredOrigin: params.allowedOrigins[0] || `https://${ch.rpId}`,
-    isPrimaryMasterKey: v.masterKeys.filter((k) => !k.revokedAt).length === 0 || Boolean(ch.isReplacement),
+    isPrimaryMasterKey: true,
+    primaryActivatedAt: nowIso,
+    userPresent: verified.userPresent,
+    userVerified: verified.userVerified,
+    backupEligible: verified.backupEligible,
+    backupState: verified.backupState,
+    isDeviceBound: verified.isDeviceBound,
     userVerificationEnforced: true,
     createdAt: nowIso,
     lastUsedAt: nowIso,
@@ -1819,24 +2290,400 @@ export async function completeMasterKeyRegistration(params: {
     return { ok: false, statusCode: 503, error: saved.error };
   }
 
-  appendSecurityAuditEvent({
-    event: ch.isReplacement ? 'MASTER_KEY_REPLACED' : 'MASTER_KEY_REGISTERED',
+  await emitSecurityLifecycleEvent({
+    event: ch.isReplacement ? 'PRIMARY_DEVICE_TRANSFERRED' : 'MASTER_KEY_REGISTERED',
     severity: 'critical',
-    actor: v.ownerEmail,
     ip: params.ip,
-    summary: `تسجيل المفتاح الرئيسي التشفيري (Master Key): ${labelClean} [FP:${fingerprint.slice(0, 10)}].`,
+    auditSummary: `تسجيل المفتاح الرئيسي التشفيري (Primary Device): ${labelClean} [FP:${fingerprint.slice(0, 10)}] (بدء فترة انتظار 7 أيام).`,
+    notifTitle: ch.isReplacement ? 'تم نقل الجهاز الرئيسي بنجاح' : 'تم تفعيل الجهاز الرئيسي للمالك',
+    notifBody: `الجهاز النشط الآن: ${labelClean}. تبدأ فترة الانتظار الإلزامية (7 أيام) قبل اعتماد أجهزة إضافية.`,
+    emailSubject: ch.isReplacement
+      ? 'CRITICAL NIAPOLOR Alert — Primary Device Transferred'
+      : 'NIAPOLOR Security Alert — Primary MASTER KEY Registered',
+    emailText: `A hardware/platform Primary Device (${labelClean}) was activated for NIAPOLOR.\nPublic Key Fingerprint: ${fingerprint}\nOld Master Keys Revoked: ${revokedOldCount}\n7-Day Device Approval Waiting Period Starts Now.\nIP: ${params.ip}\nTime: ${nowIso}`,
     meta: { keyId: record.keyId, revokedOldCount, coseAlg: record.coseAlg },
   });
 
-  await recordAndSendOwnerNotification({
-    eventType: ch.isReplacement ? 'MASTER_KEY_REPLACED' : 'MASTER_KEY_REGISTERED',
-    subject: ch.isReplacement
-      ? 'CRITICAL NIAPOLOR Alert — Primary MASTER KEY Replaced'
-      : 'NIAPOLOR Security Alert — Primary MASTER KEY Registered',
-    text: `A hardware/platform Master Key (${labelClean}) was registered for NIAPOLOR.\nPublic Key Fingerprint: ${fingerprint}\nOld Master Keys Revoked: ${revokedOldCount}\nIP: ${params.ip}\nTime: ${nowIso}`,
+  return { ok: true, masterKey: record, revokedOldCount };
+}
+
+export async function createPrimaryTransferRegistrationOptions(params: {
+  rpId: string;
+  rpName?: string;
+  label?: string;
+  deviceModelLabel?: string;
+  osLabel?: string;
+}): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  challengeId?: string;
+  expiresAt?: number;
+  options?: {
+    challenge: string;
+    rp: { name: string; id: string };
+    user: { id: string; name: string; displayName: string };
+    pubKeyCredParams: Array<{ type: 'public-key'; alg: number }>;
+    timeout: number;
+    attestation: 'none';
+    authenticatorSelection: {
+      authenticatorAttachment: 'platform';
+      residentKey: 'preferred';
+      userVerification: 'required';
+    };
+    excludeCredentials: Array<{ type: 'public-key'; id: string }>;
+  };
+}> {
+  const v = loadVaultSync();
+  const activeCount = v.masterKeys.filter((k) => !k.revokedAt).length;
+  if (activeCount === 0) {
+    return {
+      ok: false,
+      statusCode: 400,
+      error: 'لا يوجد جهاز رئيسي نشط للنقل؛ استخدم مسار تسجيل الجهاز الرئيسي الأول.',
+    };
+  }
+
+  const challenge = bufferToBase64Url(crypto.randomBytes(32));
+  const challengeId = `mkxfer_${crypto.randomBytes(12).toString('hex')}`;
+  const now = Date.now();
+  const expiresAt = now + 5 * 60 * 1000;
+
+  v.webAuthnChallenges.unshift({
+    challengeId,
+    purpose: 'master_key_transfer',
+    challenge,
+    rpId: params.rpId.toLowerCase(),
+    actionLabel: params.label || params.deviceModelLabel || 'Transferred Primary Device',
+    isReplacement: true,
+    createdAt: now,
+    expiresAt,
+  });
+  await persistVault(v, true);
+
+  const userId = bufferToBase64Url(
+    crypto.createHash('sha256').update(`niapolor-owner:${v.ownerEmail}`).digest().subarray(0, 16)
+  );
+
+  return {
+    ok: true,
+    challengeId,
+    expiresAt,
+    options: {
+      challenge,
+      rp: { name: params.rpName || 'NIAPOLOR Owner Security', id: params.rpId.toLowerCase() },
+      user: {
+        id: userId,
+        name: v.ownerEmail,
+        displayName: 'NIAPOLOR Master Owner',
+      },
+      pubKeyCredParams: [
+        { type: 'public-key', alg: -7 },
+        { type: 'public-key', alg: -257 },
+      ],
+      timeout: 120000,
+      attestation: 'none',
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        residentKey: 'preferred',
+        userVerification: 'required',
+      },
+      excludeCredentials: v.masterKeys
+        .filter((k) => !k.revokedAt)
+        .map((k) => ({ type: 'public-key' as const, id: k.credentialId })),
+    },
+  };
+}
+
+export async function completeAtomicPrimaryDeviceTransfer(params: {
+  challengeId: string;
+  attestationObject: string;
+  clientDataJSON: string;
+  rawId?: string;
+  label?: string;
+  deviceModelLabel?: string;
+  osLabel?: string;
+  authenticatorAttachment?: 'platform' | 'cross-platform';
+  allowedOrigins: string[];
+  userAgent: string;
+  ip: string;
+}): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  masterKey?: MasterKeyRecord;
+  revokedOldCount?: number;
+}> {
+  const v = loadVaultSync();
+  const ch = v.webAuthnChallenges.find(
+    (c) => c.challengeId === String(params.challengeId || '').trim() && c.purpose === 'master_key_transfer'
+  );
+  if (!ch) {
+    return { ok: false, statusCode: 400, error: 'تحدي نقل الجهاز الرئيسي غير موجود أو غير صالح.' };
+  }
+  if (ch.consumedAt) {
+    return { ok: false, statusCode: 403, error: 'تم استهلاك تحدي النقل مسبقاً.' };
+  }
+  if (ch.expiresAt < Date.now()) {
+    return { ok: false, statusCode: 403, error: 'انتهت صلاحية تحدي نقل الجهاز الرئيسي.' };
+  }
+
+  let verified;
+  try {
+    verified = verifyWebAuthnRegistration({
+      attestationObject: params.attestationObject,
+      clientDataJSON: params.clientDataJSON,
+      expectedChallenge: ch.challenge,
+      expectedRpId: ch.rpId,
+      allowedOrigins: params.allowedOrigins,
+      rawId: params.rawId,
+    });
+  } catch (err: any) {
+    return { ok: false, statusCode: 403, error: err?.message || 'فشل التحقق التشفيري من الجهاز الرئيسي الجديد أثناء النقل.' };
+  }
+
+  // Snapshot before atomic mutation — rolled back completely if persistence fails
+  const prev = JSON.parse(JSON.stringify(v)) as OwnerProtectionVault;
+  ch.consumedAt = Date.now();
+  const nowIso = new Date().toISOString();
+
+  let revokedOldCount = 0;
+  for (const k of v.masterKeys) {
+    if (!k.revokedAt) {
+      k.revokedAt = nowIso;
+      k.revokedReason = 'ATOMIC_PRIMARY_DEVICE_TRANSFER';
+      k.isPrimaryMasterKey = false;
+      revokedOldCount++;
+    }
+  }
+
+  const uaInfo = parseUserAgentSummary(params.userAgent);
+  const modelClean = String(params.deviceModelLabel || uaInfo.defaultName || 'New Primary Device').trim().slice(0, 64);
+  const osClean = String(params.osLabel || 'Platform').trim().slice(0, 48);
+  const labelClean = String(params.label || `${modelClean} (${osClean})`).trim().slice(0, 72);
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update(Buffer.from(verified.publicKeySpkiBase64, 'base64'))
+    .digest('hex')
+    .slice(0, 24)
+    .toUpperCase();
+
+  const newPrimary: MasterKeyRecord = {
+    keyId: `mk_${crypto.randomBytes(10).toString('hex')}`,
+    label: labelClean,
+    deviceModelLabel: modelClean,
+    osLabel: osClean,
+    deviceType: uaInfo.deviceType === 'unknown' ? 'desktop' : uaInfo.deviceType,
+    browser: uaInfo.browser,
+    credentialId: verified.credentialId,
+    publicKeySpkiBase64: verified.publicKeySpkiBase64,
+    publicKeyFingerprint: fingerprint,
+    coseAlg: verified.coseAlg,
+    aaguid: verified.aaguid,
+    signCount: verified.signCount,
+    authenticatorAttachment: params.authenticatorAttachment === 'cross-platform' ? 'cross-platform' : 'platform',
+    rpId: ch.rpId,
+    registeredOrigin: params.allowedOrigins[0] || `https://${ch.rpId}`,
+    isPrimaryMasterKey: true,
+    primaryActivatedAt: nowIso,
+    userPresent: verified.userPresent,
+    userVerified: verified.userVerified,
+    backupEligible: verified.backupEligible,
+    backupState: verified.backupState,
+    isDeviceBound: verified.isDeviceBound,
+    userVerificationEnforced: true,
+    createdAt: nowIso,
+    lastUsedAt: nowIso,
+    lastIp: params.ip,
+  };
+
+  v.masterKeys.unshift(newPrimary);
+  v.masterKeys = v.masterKeys.slice(0, 12);
+  v.ownerIdentityInitialized = true;
+  v.enforceTrustedDeviceVerification = true;
+
+  const saved = await persistVault(v);
+  if (!saved.ok) {
+    vaultCache = prev;
+    return { ok: false, statusCode: 503, error: saved.error };
+  }
+
+  await emitSecurityLifecycleEvent({
+    event: 'PRIMARY_DEVICE_TRANSFERRED',
+    severity: 'critical',
+    ip: params.ip,
+    auditSummary: `نقل ذري للجهاز الرئيسي إلى "${labelClean}" وإبطال ${revokedOldCount} مفتاح قديم وإعادة ضبط فترة الانتظار (7 أيام).`,
+    notifTitle: 'نقل ذري للجهاز الرئيسي',
+    notifBody: `تم نقل الصلاحية الرئيسية إلى "${labelClean}" وإبطال الجهاز السابق. فترة انتظار 7 أيام نشطة الآن.`,
+    emailSubject: 'CRITICAL NIAPOLOR Alert — Atomic Primary Device Transfer Completed',
+    emailText: `Primary Device authority was atomically transferred to "${labelClean}" (${fingerprint}).\nPrevious Primary Keys Revoked: ${revokedOldCount}\n7-Day Waiting Period Reset.\nIP: ${params.ip}\nTime: ${nowIso}`,
+    meta: { newKeyId: newPrimary.keyId, revokedOldCount },
   });
 
-  return { ok: true, masterKey: record, revokedOldCount };
+  return { ok: true, masterKey: newPrimary, revokedOldCount };
+}
+
+export async function createWebAuthnLoginOptions(params: {
+  rpId: string;
+}): Promise<{
+  ok: boolean;
+  available: boolean;
+  reason?: string;
+  challengeId?: string;
+  expiresAt?: number;
+  options?: {
+    challenge: string;
+    rpId: string;
+    timeout: number;
+    userVerification: 'required';
+    allowCredentials: Array<{ type: 'public-key'; id: string }>;
+  };
+}> {
+  const v = loadVaultSync();
+  const activeKeys = v.masterKeys.filter((k) => !k.revokedAt);
+  if (activeKeys.length === 0) {
+    return { ok: false, available: false, reason: 'NO_ACTIVE_PRIMARY_DEVICE' };
+  }
+
+  const challenge = bufferToBase64Url(crypto.randomBytes(32));
+  const challengeId = `mklogin_${crypto.randomBytes(12).toString('hex')}`;
+  const now = Date.now();
+  const expiresAt = now + 3 * 60 * 1000;
+
+  v.webAuthnChallenges.unshift({
+    challengeId,
+    purpose: 'master_key_login',
+    challenge,
+    rpId: params.rpId.toLowerCase(),
+    actionLabel: 'owner_panel_login',
+    createdAt: now,
+    expiresAt,
+  });
+  await persistVault(v, true);
+
+  return {
+    ok: true,
+    available: true,
+    challengeId,
+    expiresAt,
+    options: {
+      challenge,
+      rpId: activeKeys[0].rpId || params.rpId.toLowerCase(),
+      timeout: 90000,
+      userVerification: 'required',
+      allowCredentials: activeKeys.map((k) => ({ type: 'public-key' as const, id: k.credentialId })),
+    },
+  };
+}
+
+export async function verifyWebAuthnLoginAssertion(params: {
+  challengeId: string;
+  credentialId: string;
+  authenticatorData: string;
+  clientDataJSON: string;
+  signature: string;
+  allowedOrigins: string[];
+  ip: string;
+}): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  suspiciousFlag?: string;
+  keyRec?: MasterKeyRecord;
+}> {
+  const v = loadVaultSync();
+  const ch = v.webAuthnChallenges.find(
+    (c) => c.challengeId === String(params.challengeId || '').trim() && c.purpose === 'master_key_login'
+  );
+  if (!ch) {
+    return { ok: false, statusCode: 400, error: 'معرف تحدي تسجيل الدخول الحيوي غير صالح أو منتهي.' };
+  }
+  if (ch.consumedAt) {
+    return {
+      ok: false,
+      statusCode: 403,
+      suspiciousFlag: 'WEBAUTHN_CHALLENGE_REPLAY',
+      error: 'تم استهلاك تحدي الدخول الحيوي مسبقاً.',
+    };
+  }
+  if (ch.expiresAt < Date.now()) {
+    return { ok: false, statusCode: 403, error: 'انتهت صلاحية تحدي الدخول الحيوي.' };
+  }
+
+  const keyRec = v.masterKeys.find((k) => k.credentialId === String(params.credentialId || '').trim());
+  if (!keyRec) {
+    return {
+      ok: false,
+      statusCode: 403,
+      suspiciousFlag: 'UNKNOWN_WEBAUTHN_CREDENTIAL',
+      error: 'مفتاح المرور المقدم غير مسجل كجهاز رئيسي للمالك.',
+    };
+  }
+  if (keyRec.revokedAt) {
+    await emitSecurityLifecycleEvent({
+      event: 'REVOKED_MASTER_KEY_REJECTED',
+      severity: 'critical',
+      ip: params.ip,
+      auditSummary: `رفض محاولة دخول عبر WebAuthn بمفتاح مبطل (${keyRec.label}).`,
+      notifTitle: 'رفض محاولة دخول بمفتاح مبطل',
+      notifBody: `حاول طرف ما استخدام المفتاح المبطل "${keyRec.label}" لتسجيل الدخول.`,
+      emailSubject: 'CRITICAL NIAPOLOR Alert — Revoked Master Key Login Attempt Blocked',
+      emailText: `A login attempt using revoked Master Key "${keyRec.label}" was blocked.\nIP: ${params.ip}\nTime: ${new Date().toISOString()}`,
+      meta: { keyId: keyRec.keyId },
+    });
+    return {
+      ok: false,
+      statusCode: 403,
+      suspiciousFlag: 'REVOKED_MASTER_KEY_ATTEMPT',
+      error: 'تم إبطال هذا المفتاح الرئيسي ولا يمكن استخدامه للدخول.',
+    };
+  }
+
+  let verified;
+  try {
+    verified = verifyWebAuthnAssertion({
+      credentialId: keyRec.credentialId,
+      publicKeySpkiBase64: keyRec.publicKeySpkiBase64,
+      coseAlg: keyRec.coseAlg,
+      storedSignCount: keyRec.signCount,
+      expectedRpId: keyRec.rpId || ch.rpId,
+      expectedChallenge: ch.challenge,
+      allowedOrigins: params.allowedOrigins,
+      authenticatorData: params.authenticatorData,
+      clientDataJSON: params.clientDataJSON,
+      signature: params.signature,
+      rawId: params.credentialId,
+    });
+  } catch (err: any) {
+    ch.consumedAt = Date.now();
+    await persistVault(v, true).catch(() => {});
+    appendSecurityAuditEvent({
+      event: 'WEBAUTHN_AUTH_FAILED',
+      severity: 'warning',
+      actor: v.ownerEmail,
+      ip: params.ip,
+      summary: `فشل التحقق التلقائي عبر WebAuthn (${err?.message || 'assertion invalid'}).`,
+      meta: { keyId: keyRec.keyId },
+    });
+    return {
+      ok: false,
+      statusCode: 403,
+      suspiciousFlag: 'WEBAUTHN_SIGNATURE_INVALID',
+      error: err?.message || 'فشل التحقق التشفيري من البصمة/المفتاح.',
+    };
+  }
+
+  ch.consumedAt = Date.now();
+  keyRec.signCount = verified.signCount;
+  keyRec.userPresent = verified.userPresent;
+  keyRec.userVerified = verified.userVerified;
+  keyRec.backupEligible = verified.backupEligible;
+  keyRec.backupState = verified.backupState;
+  keyRec.lastUsedAt = new Date().toISOString();
+  keyRec.lastIp = params.ip;
+  await persistVault(v, true);
+
+  return { ok: true, keyRec };
 }
 
 export async function createMasterKeyStepUpOptions(params: {
@@ -1975,6 +2822,10 @@ export async function verifyMasterKeyStepUp(params: {
 
   ch.consumedAt = Date.now();
   keyRec.signCount = verified.signCount;
+  keyRec.userPresent = verified.userPresent;
+  keyRec.userVerified = verified.userVerified;
+  keyRec.backupEligible = verified.backupEligible;
+  keyRec.backupState = verified.backupState;
   keyRec.lastUsedAt = new Date().toISOString();
   keyRec.lastIp = params.ip;
   await persistVault(v, true);
@@ -2012,11 +2863,20 @@ export async function revokeMasterKey(params: {
   if (target.revokedAt) {
     return { ok: false, statusCode: 400, error: 'هذا المفتاح الرئيسي مبطل بالفعل.' };
   }
+  const activeCount = v.masterKeys.filter((k) => !k.revokedAt).length;
+  if (activeCount <= 1) {
+    return {
+      ok: false,
+      statusCode: 409,
+      error: 'لا يمكن إبطال الجهاز الرئيسي الوحيد مباشرة؛ استخدم النقل الذري للجهاز الرئيسي أو الاستعادة الطارئة لضمان وجود جهاز رئيسي واحد نشط دائماً.',
+    };
+  }
 
   const prev = JSON.parse(JSON.stringify(v)) as OwnerProtectionVault;
   const nowIso = new Date().toISOString();
   target.revokedAt = nowIso;
   target.revokedReason = String(params.reason || 'REVOKED_BY_OWNER').slice(0, 120);
+  target.isPrimaryMasterKey = false;
 
   const saved = await persistVault(v);
   if (!saved.ok) {
@@ -2024,19 +2884,16 @@ export async function revokeMasterKey(params: {
     return { ok: false, statusCode: 503, error: saved.error };
   }
 
-  appendSecurityAuditEvent({
+  await emitSecurityLifecycleEvent({
     event: 'MASTER_KEY_REVOKED',
     severity: 'critical',
-    actor: v.ownerEmail,
     ip: params.ip,
-    summary: `إبطال المفتاح الرئيسي "${target.label}" نهائياً (${target.revokedReason}).`,
+    auditSummary: `إبطال المفتاح الرئيسي "${target.label}" نهائياً (${target.revokedReason}).`,
+    notifTitle: 'تم إبطال مفتاح رئيسي',
+    notifBody: `تم إبطال المفتاح "${target.label}".`,
+    emailSubject: 'CRITICAL NIAPOLOR Security Alert — Primary MASTER KEY Revoked',
+    emailText: `Primary Master Key "${target.label}" (${target.publicKeyFingerprint}) was revoked.\nReason: ${target.revokedReason}\nIP: ${params.ip}\nTime: ${nowIso}`,
     meta: { keyId: target.keyId },
-  });
-
-  await recordAndSendOwnerNotification({
-    eventType: 'MASTER_KEY_REVOKED',
-    subject: 'CRITICAL NIAPOLOR Security Alert — Primary MASTER KEY Revoked',
-    text: `Primary Master Key "${target.label}" (${target.publicKeyFingerprint}) was revoked.\nReason: ${target.revokedReason}\nIP: ${params.ip}\nTime: ${nowIso}`,
   });
 
   return { ok: true, revokedKey: target };
@@ -2167,6 +3024,9 @@ export async function decideMasterKeyApproval(params: {
 }): Promise<{
   ok: boolean;
   statusCode?: number;
+  cooldownActive?: boolean;
+  unlocksAt?: number;
+  waitRemainingMs?: number;
   error?: string;
   approval?: PendingMasterKeyApproval;
 }> {
@@ -2224,22 +3084,45 @@ export async function decideMasterKeyApproval(params: {
     approval.decisionMethod = params.allowAdminRejectionWithoutWebAuthn ? 'admin_reject' : 'master_key_webauthn';
     await persistVault(v, true);
 
-    appendSecurityAuditEvent({
+    await emitSecurityLifecycleEvent({
       event: 'MASTER_KEY_APPROVAL_REJECTED',
       severity: 'critical',
-      actor: v.ownerEmail,
       ip: params.ip,
-      summary: `رفض طلب دخول/عملية حساسة للجهاز (${approval.requestDevice.defaultName}) من ${approval.requestDevice.ip}.`,
+      auditSummary: `رفض طلب دخول/عملية حساسة للجهاز (${approval.requestDevice.defaultName}) من ${approval.requestDevice.ip}.`,
+      notifTitle: 'تم رفض طلب دخول جهاز جديد',
+      notifBody: `رفض المالك طلب الوصول من الجهاز "${approval.requestDevice.defaultName}".`,
+      emailSubject: 'NIAPOLOR Security Alert — Suspicious Access Request REJECTED',
+      emailText: `An access/action request was REJECTED by the Owner.\nRequested Device: ${approval.requestDevice.defaultName} (${approval.requestDevice.ip})\nRejected By IP: ${params.ip}\nTime: ${nowIso}`,
       meta: { approvalId: approval.approvalId },
     });
 
-    await recordAndSendOwnerNotification({
-      eventType: 'MASTER_KEY_APPROVAL_REJECTED',
-      subject: 'NIAPOLOR Security Alert — Suspicious Access Request REJECTED',
-      text: `An access/action request was REJECTED by the Owner.\nRequested Device: ${approval.requestDevice.defaultName} (${approval.requestDevice.ip})\nRejected By IP: ${params.ip}\nTime: ${nowIso}`,
-    });
-
     return { ok: true, approval };
+  }
+
+  // Enforce 7-day Primary Device waiting period before approving any new device login
+  if (approval.kind === 'device_login') {
+    const cooldown = getPrimaryDeviceCooldownState(v);
+    if (cooldown.cooldownActive) {
+      await emitSecurityLifecycleEvent({
+        event: 'PRIMARY_DEVICE_COOLDOWN_BLOCKED_APPROVAL',
+        severity: 'warning',
+        ip: params.ip,
+        auditSummary: `تم منع الموافقة على جهاز جديد (${approval.requestDevice.defaultName}) أثناء فترة الانتظار الإلزامية (7 أيام) للجهاز الرئيسي.`,
+        notifTitle: 'حظر اعتماد جهاز خلال فترة الـ 7 أيام',
+        notifBody: `يجب مرور 7 أيام كاملة من تفعيل الجهاز الرئيسي قبل الموافقة على أجهزة جديدة.`,
+        emailSubject: 'NIAPOLOR Security Notice — Device Approval Blocked by 7-Day Primary Cooldown',
+        emailText: `A new-device approval attempt (${approval.requestDevice.defaultName}) was blocked because the 7-day Primary Device waiting period is still active.\nRemaining ms: ${cooldown.waitRemainingMs}\nIP: ${params.ip}\nTime: ${nowIso}`,
+        meta: { approvalId: approval.approvalId, waitRemainingMs: cooldown.waitRemainingMs },
+      });
+      return {
+        ok: false,
+        statusCode: 403,
+        cooldownActive: true,
+        unlocksAt: cooldown.unlocksAt,
+        waitRemainingMs: cooldown.waitRemainingMs,
+        error: 'فترة الانتظار الأمنية (7 أيام) بعد تفعيل الجهاز الرئيسي ما زالت سارية — لا يمكن الموافقة على أجهزة جديدة حالياً.',
+      };
+    }
   }
 
   // Approve MUST cryptographically verify WebAuthn Master Key signature when any active Master Key is enrolled
@@ -2248,14 +3131,14 @@ export async function decideMasterKeyApproval(params: {
     return {
       ok: false,
       statusCode: 403,
-      error: 'لا يوجد مفتاح رئيسي نشط للموافقة التشفيرية؛ استخدم التحقق عبر البريد أو رمز الاستعادة.',
+      error: 'لا يوجد مفتاح رئيسي نشط للموافقة التشفيرية.',
     };
   }
   if (!params.credentialId || !params.authenticatorData || !params.clientDataJSON || !params.signature) {
     return {
       ok: false,
       statusCode: 403,
-      error: 'يلزم التوقيع الحيوي من المفتاح الرئيسي (Samsung Galaxy A05) للموافقة.',
+      error: 'يلزم التوقيع الحيوي من الجهاز الرئيسي (Primary Device) للموافقة.',
     };
   }
 
@@ -2312,19 +3195,16 @@ export async function decideMasterKeyApproval(params: {
   approval.trustApprovedDevice = Boolean(params.trustDevice);
   await persistVault(v, true);
 
-  appendSecurityAuditEvent({
-    event: 'MASTER_KEY_APPROVAL_GRANTED',
+  await emitSecurityLifecycleEvent({
+    event: 'NEW_DEVICE_APPROVED',
     severity: 'warning',
-    actor: v.ownerEmail,
     ip: params.ip,
-    summary: `موافقة تشفيرية من المفتاح الرئيسي "${keyRec.label}" للطلب (${approval.requestDevice.defaultName}).`,
+    auditSummary: `موافقة تشفيرية من الجهاز الرئيسي "${keyRec.label}" للطلب (${approval.requestDevice.defaultName}).`,
+    notifTitle: 'تمت الموافقة على جهاز/طلب جديد',
+    notifBody: `منح الجهاز الرئيسي "${keyRec.label}" الموافقة لطلب (${approval.requestDevice.defaultName}).`,
+    emailSubject: `NIAPOLOR Security Alert — Primary Device Approved (${approval.kind})`,
+    emailText: `Your Primary Device (${keyRec.label}) cryptographically approved:\nRequest: ${approval.actionLabel || 'New Device Admin Access'}\nDevice: ${approval.requestDevice.defaultName}\nIP: ${approval.requestDevice.ip}\nTime: ${nowIso}`,
     meta: { approvalId: approval.approvalId, keyId: keyRec.keyId, trustDevice: Boolean(params.trustDevice) },
-  });
-
-  await recordAndSendOwnerNotification({
-    eventType: 'MASTER_KEY_APPROVAL_GRANTED',
-    subject: `NIAPOLOR Security Alert — Master Key Approved (${approval.kind})`,
-    text: `Your Master Key (${keyRec.label}) cryptographically approved:\nRequest: ${approval.actionLabel || 'New Device Admin Access'}\nDevice: ${approval.requestDevice.defaultName}\nIP: ${approval.requestDevice.ip}\nTime: ${nowIso}`,
   });
 
   return { ok: true, approval };
@@ -2338,42 +3218,19 @@ export async function approvePendingLoginViaEmailOtpFallback(params: {
   hmacSecret: string;
   ip: string;
 }): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
-  const v = loadVaultSync();
-  if (hasActiveMasterKey()) {
-    return {
-      ok: false,
-      statusCode: 403,
-      error: 'المفتاح الرئيسي النشط مسجل ومفعّل؛ يلزم موافقة المفتاح الرئيسي أو تنفيذ استعادة الملكية.',
-    };
-  }
-  const approval = v.pendingLoginApprovals.find((a) => a.approvalId === String(params.approvalId || '').trim());
-  if (!approval) {
-    return { ok: false, statusCode: 404, error: 'طلب الدخول غير موجود.' };
-  }
-  const expectedHash = hmacHex(params.hmacSecret, `${approval.approvalId}:${String(params.pollSecret || '').trim()}`);
-  if (!timingSafeHexEqual(expectedHash, approval.pollSecretHash)) {
-    return { ok: false, statusCode: 403, error: 'سر متابعة الطلب غير صالح.' };
-  }
-  if (approval.expiresAt < Date.now() || approval.status !== 'pending') {
-    return { ok: false, statusCode: 403, error: 'انتهت صلاحية طلب الدخول أو تم البت فيه مسبقاً.' };
-  }
-  const otpRes = await verifyAndConsumeEmailChallenge({
-    challengeId: params.challengeId,
-    otpCode: params.emailOtp,
-    expectedPurpose: 'new_device_verify',
-    hmacSecret: params.hmacSecret,
+  appendSecurityAuditEvent({
+    event: 'EMAIL_DEVICE_AUTHORIZATION_BLOCKED',
+    severity: 'warning',
+    actor: getLockedOwnerEmail(),
     ip: params.ip,
+    summary: 'منع محاولة تفويض جهاز جديد عبر البريد الإلكتروني (Gmail للتنبيهات الأمنية فقط).',
+    meta: { approvalId: String(params.approvalId || '').slice(0, 24) },
   });
-  if (!otpRes.ok) {
-    return { ok: false, statusCode: otpRes.statusCode || 403, error: otpRes.error };
-  }
-  approval.status = 'approved';
-  approval.decidedAt = new Date().toISOString();
-  approval.decidedIp = params.ip;
-  approval.decisionMethod = 'email_otp_fallback';
-  approval.trustApprovedDevice = true;
-  await persistVault(v, true);
-  return { ok: true };
+  return {
+    ok: false,
+    statusCode: 403,
+    error: 'البريد الإلكتروني (Gmail) للتنبيهات الأمنية فقط ولا يُسمح إطلاقاً باستخدامه لتفويض أو تفعيل جهاز جديد.',
+  };
 }
 
 export async function checkMasterKeyApprovalStatus(params: {
@@ -2462,6 +3319,7 @@ export async function consumeApprovedMasterKeyRequest(params: {
       ip: params.ip,
       hmacSecret: params.hmacSecret,
       actor: v.ownerEmail,
+      bypassCooldownForMigrationOrBootstrap: true,
     });
     if (reg.ok) {
       trustedDevice = reg.device;
@@ -2487,6 +3345,117 @@ export async function consumeApprovedMasterKeyRequest(params: {
 }
 
 // ==========================================
+// 6B. LAYER D — SECURITY DATA EXPORT (7-DAY UNTRUSTED HOLD)
+// ==========================================
+
+export async function requestSecurityDataExport(params: {
+  deviceTrusted: boolean;
+  ip: string;
+  keyId?: string;
+}): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  immediate?: boolean;
+  exportRecord?: PendingSecurityExportRecord;
+}> {
+  const v = loadVaultSync();
+  const prev = JSON.parse(JSON.stringify(v)) as OwnerProtectionVault;
+  const now = Date.now();
+  const nowIso = new Date(now).toISOString();
+  const exportId = `exp_${crypto.randomBytes(10).toString('hex')}`;
+  const immediate = Boolean(params.deviceTrusted);
+
+  const rec: PendingSecurityExportRecord = {
+    exportId,
+    requestedAt: nowIso,
+    unlockAt: immediate ? now : now + UNTRUSTED_EXPORT_DELAY_MS,
+    requestedIp: params.ip,
+    deviceTrustedOnRequest: immediate,
+    status: immediate ? 'ready' : 'pending_delay',
+    ...(params.keyId ? { requestedByKeyId: params.keyId } : {}),
+  };
+
+  v.pendingSecurityExports.unshift(rec);
+  const saved = await persistVault(v);
+  if (!saved.ok) {
+    vaultCache = prev;
+    return { ok: false, statusCode: 503, error: saved.error };
+  }
+
+  await emitSecurityLifecycleEvent({
+    event: immediate ? 'SECURITY_EXPORT_READY' : 'SECURITY_EXPORT_DELAYED_7D',
+    severity: immediate ? 'info' : 'warning',
+    ip: params.ip,
+    auditSummary: immediate
+      ? `السماح بتصدير بيانات الأمان فوراً من جهاز موثوق (${exportId}).`
+      : `تطبيق مهلة تأخير إلزامية (7 أيام) على تصدير بيانات الأمان لعدم وثوقية الجهاز (${exportId}).`,
+    notifTitle: immediate ? 'تصدير بيانات الأمان جاهز' : 'تصدير بيانات الأمان مؤجل 7 أيام',
+    notifBody: immediate
+      ? `تم إنشاء حزمة تصدير بيانات الأمان (${exportId}) من جهاز موثوق.`
+      : `تم تقييد طلب تصدير بيانات الأمان (${exportId}) بمهلة 7 أيام لأن الجهاز غير موثوق.`,
+    emailSubject: immediate
+      ? 'NIAPOLOR Security Notice — Security Data Export Ready'
+      : 'NIAPOLOR Security Alert — Security Data Export Delayed (7 Days)',
+    emailText: immediate
+      ? `Security Data Export ${exportId} was prepared from a trusted device.\nIP: ${params.ip}\nTime: ${nowIso}`
+      : `A Security Data Export (${exportId}) was requested from an untrusted device and locked under the mandatory 7-day security delay.\nUnlocks at: ${new Date(rec.unlockAt).toISOString()}\nIP: ${params.ip}`,
+    meta: { exportId, immediate },
+  });
+
+  return { ok: true, immediate, exportRecord: rec };
+}
+
+export async function checkAndConsumeSecurityExport(params: {
+  exportId: string;
+  ip: string;
+}): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  unlocksAt?: number;
+  waitRemainingMs?: number;
+  exportRecord?: PendingSecurityExportRecord;
+}> {
+  const v = loadVaultSync();
+  const rec = v.pendingSecurityExports.find((e) => e.exportId === String(params.exportId || '').trim());
+  if (!rec) {
+    return { ok: false, statusCode: 404, error: 'طلب تصدير بيانات الأمان غير موجود.' };
+  }
+  if (rec.status === 'cancelled') {
+    return { ok: false, statusCode: 403, error: 'تم إلغاء طلب تصدير البيانات.' };
+  }
+  if (rec.status === 'downloaded') {
+    return { ok: false, statusCode: 409, error: 'تم تنزيل حزمة تصدير البيانات هذه مسبقاً.' };
+  }
+  const now = Date.now();
+  if (rec.unlockAt > now) {
+    return {
+      ok: false,
+      statusCode: 403,
+      unlocksAt: rec.unlockAt,
+      waitRemainingMs: rec.unlockAt - now,
+      error: 'حزمة التصدير قيد فترة التأخير الأمني الإلزامية (7 أيام للجهاز غير الموثوق).',
+    };
+  }
+
+  rec.status = 'downloaded';
+  rec.downloadedAt = new Date(now).toISOString();
+  await persistVault(v, true);
+
+  appendSecurityAuditEvent({
+    event: 'SECURITY_EXPORT_DOWNLOADED',
+    severity: 'warning',
+    actor: v.ownerEmail,
+    ip: params.ip,
+    summary: `تنزيل حزمة تصدير بيانات الأمان (${rec.exportId}).`,
+    meta: { exportId: rec.exportId },
+  });
+
+  return { ok: true, exportRecord: rec };
+}
+
+// ==========================================
 // 7. SANITIZED OVERVIEW FOR UI
 // ==========================================
 
@@ -2499,6 +3468,14 @@ export interface SanitizedOwnerSecurityOverview {
   ownerIdentityInitialized: boolean;
   enforceTrustedDeviceVerification: boolean;
   hasActiveMasterKey: boolean;
+  primaryDeviceCooldown: {
+    hasActivePrimary: boolean;
+    activePrimaryCount: number;
+    primaryActivatedAt?: string;
+    cooldownActive: boolean;
+    unlocksAt?: number;
+    waitRemainingMs: number;
+  };
   masterKeys: Array<{
     keyId: string;
     label: string;
@@ -2510,6 +3487,12 @@ export interface SanitizedOwnerSecurityOverview {
     coseAlg: number;
     authenticatorAttachment: 'platform' | 'cross-platform';
     isPrimaryMasterKey: boolean;
+    primaryActivatedAt?: string;
+    userPresent?: boolean;
+    userVerified?: boolean;
+    backupEligible?: boolean;
+    backupState?: boolean;
+    isDeviceBound?: boolean;
     signCount: number;
     createdAt: string;
     lastUsedAt: string;
@@ -2542,6 +3525,10 @@ export interface SanitizedOwnerSecurityOverview {
   }>;
   activeSessions: ReturnType<typeof listPersistentAdminSessions>;
   recentNotifications: SecurityNotificationLogEntry[];
+  lastRiskAssessment?: RiskAssessmentRecord;
+  riskHistory: RiskAssessmentRecord[];
+  pendingSecurityExports: PendingSecurityExportRecord[];
+  manualRecoveryRequests: ManualRecoveryRequestRecord[];
   lastRecoveryAt?: string;
 }
 
@@ -2554,6 +3541,7 @@ export function getOwnerSecurityCenterOverview(
   const currentDevice = currentDeviceId
     ? v.trustedDevices.find((d) => d.deviceId === currentDeviceId && d.trusted && !d.revokedAt)
     : undefined;
+  const cooldown = getPrimaryDeviceCooldownState(v);
 
   return {
     ownerEmail: v.ownerEmail,
@@ -2563,7 +3551,15 @@ export function getOwnerSecurityCenterOverview(
     emailDelivery: getEmailDeliveryStatus(),
     ownerIdentityInitialized: v.ownerIdentityInitialized,
     enforceTrustedDeviceVerification: isMultiDeviceProtectionEnforced(),
-    hasActiveMasterKey: v.masterKeys.some((k) => !k.revokedAt),
+    hasActiveMasterKey: cooldown.hasActivePrimary,
+    primaryDeviceCooldown: {
+      hasActivePrimary: cooldown.hasActivePrimary,
+      activePrimaryCount: cooldown.activePrimaryCount,
+      primaryActivatedAt: cooldown.primaryActivatedAt,
+      cooldownActive: cooldown.cooldownActive,
+      unlocksAt: cooldown.unlocksAt,
+      waitRemainingMs: cooldown.waitRemainingMs,
+    },
     masterKeys: v.masterKeys.map((k) => ({
       keyId: k.keyId,
       label: k.label,
@@ -2575,6 +3571,12 @@ export function getOwnerSecurityCenterOverview(
       coseAlg: k.coseAlg,
       authenticatorAttachment: k.authenticatorAttachment,
       isPrimaryMasterKey: k.isPrimaryMasterKey,
+      primaryActivatedAt: k.primaryActivatedAt,
+      userPresent: k.userPresent,
+      userVerified: k.userVerified,
+      backupEligible: k.backupEligible,
+      backupState: k.backupState,
+      isDeviceBound: k.isDeviceBound,
       signCount: k.signCount,
       createdAt: k.createdAt,
       lastUsedAt: k.lastUsedAt,
@@ -2612,6 +3614,10 @@ export function getOwnerSecurityCenterOverview(
     })),
     activeSessions,
     recentNotifications: v.securityNotifications.slice(0, 20),
+    lastRiskAssessment: v.lastRiskAssessment,
+    riskHistory: (v.riskHistory || []).slice(0, 10),
+    pendingSecurityExports: (v.pendingSecurityExports || []).slice(0, 10),
+    manualRecoveryRequests: (v.manualRecoveryRequests || []).slice(0, 10),
     lastRecoveryAt: v.lastRecoveryAt,
   };
 }

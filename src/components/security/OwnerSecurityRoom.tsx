@@ -22,6 +22,7 @@ import {
   checkServerSession,
   getAuthorizedOwnerEmail,
   getAdminAuthHeaders,
+  verifyWebAuthnAutoLoginServer,
   verifyPinServer,
   updatePinServer,
   clearPendingVaultGateToken,
@@ -32,11 +33,10 @@ import {
   completeMasterKeyApprovalLogin,
   authenticateMasterKeyPhoneQueue,
   decideMasterKeyApprovalServer,
-  sendFallbackOtpServer,
-  verifyFallbackOtpServer,
   fetchPublicRecoveryStatus,
   initiateEmergencyRecoveryServer,
   executeEmergencyRecoveryServer,
+  requestManualRecoveryReviewServer,
   registerMasterKeyFlow,
   type PendingMasterKeyApprovalSummary,
 } from '../../lib/security';
@@ -84,9 +84,9 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     canUseEmailFallback?: boolean;
   } | null>(null);
   const [trustDeviceLabel, setTrustDeviceLabel] = useState('');
-  const [fallbackChallengeId, setFallbackChallengeId] = useState('');
-  const [fallbackOtp, setFallbackOtp] = useState('');
   const approvalPollRef = useRef<number | null>(null);
+  const autoWebAuthnInFlightRef = useRef(false);
+  const [webauthnFallbackReason, setWebauthnFallbackReason] = useState('');
 
   // PIN Change Master Key Step-Up state
   const [pinChangeRemoteChallenge, setPinChangeRemoteChallenge] = useState<{
@@ -114,6 +114,9 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
   const [recoveryNewPin, setRecoveryNewPin] = useState('');
   const [recoveryNewAccessCode, setRecoveryNewAccessCode] = useState('');
   const [recoveryOnboardingToken, setRecoveryOnboardingToken] = useState('');
+  const [manualReviewReason, setManualReviewReason] = useState('');
+  const [manualReviewContactNote, setManualReviewContactNote] = useState('');
+  const [manualReviewSubmittedId, setManualReviewSubmittedId] = useState('');
 
   const stopPolling = () => {
     if (approvalPollRef.current) {
@@ -145,6 +148,26 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
         document.getElementById(firstInputId)?.focus();
       }, 150);
     }
+  };
+
+  const openVaultWithAutoWebAuthn = async (fallbackInitialError = '') => {
+    if (autoWebAuthnInFlightRef.current) return;
+    autoWebAuthnInFlightRef.current = true;
+    try {
+      const autoRes = await verifyWebAuthnAutoLoginServer();
+      if (autoRes.success) {
+        setWebauthnFallbackReason('');
+        sendEmailAlert('دخول فوري عبر WebAuthn', 'تم فتح مركز التحكم تلقائياً بالبصمة دون طلب PIN.');
+        unlockVault();
+        return;
+      }
+      setWebauthnFallbackReason(autoRes.fallbackReason || 'WEBAUTHN_FALLBACK');
+    } catch {
+      setWebauthnFallbackReason('WEBAUTHN_EXCEPTION');
+    } finally {
+      autoWebAuthnInFlightRef.current = false;
+    }
+    openModal('pin', fallbackInitialError);
   };
 
   useEffect(() => {
@@ -194,7 +217,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       }
 
       if (active && hasPendingVaultGateToken()) {
-        openModal('pin');
+        void openVaultWithAutoWebAuthn();
       }
     };
 
@@ -210,7 +233,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       if (isUnlocked) {
         if (onUnlockSuccess) onUnlockSuccess();
       } else if (hasPendingVaultGateToken()) {
-        openModal('pin');
+        void openVaultWithAutoWebAuthn();
       }
     }
   }, [vaultOpenNonce, isUnlocked]);
@@ -220,7 +243,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       if (isUnlocked) {
         if (onUnlockSuccess) onUnlockSuccess();
       } else if (hasPendingVaultGateToken()) {
-        openModal('pin');
+        void openVaultWithAutoWebAuthn();
       }
     };
     const handleOpenRecoveryEvent = () => {
@@ -460,7 +483,10 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
 
     setLoading(true);
     setError('');
-    const serverResult = await verifyPinServer(enteredPin);
+    const serverResult = await verifyPinServer(enteredPin, {
+      webauthnFallbackUsed: Boolean(webauthnFallbackReason),
+      webauthnFallbackReason: webauthnFallbackReason || undefined,
+    });
 
     if (serverResult.requiresMasterKeyApproval && serverResult.approvalId && serverResult.pollSecret && serverResult.challenge) {
       setAttempts(0);
@@ -548,35 +574,26 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     unlockVault();
   };
 
-  const handleSendFallbackOtp = async () => {
-    setLoading(true);
-    setError('');
-    const res = await sendFallbackOtpServer();
-    setLoading(false);
-    if (!res.success) {
-      setError(res.error || 'تعذر إرسال رمز البريد.');
+  const handleSubmitManualRecoveryReview = async () => {
+    if (manualReviewReason.trim().length < 5) {
+      setError('يرجى توضيح سبب طلب المراجعة اليدوية (5 محارف على الأقل).');
       return;
     }
-    setFallbackChallengeId(res.challengeId || '');
-    setSuccessMsg(`تم إرسال رمز التحقق إلى ${res.emailMasked || 'بريد المالك'}.`);
-  };
-
-  const handleVerifyFallbackOtp = async () => {
-    if (!pendingApproval || !fallbackChallengeId || !fallbackOtp.trim()) return;
     setLoading(true);
     setError('');
-    const res = await verifyFallbackOtpServer({
-      approvalId: pendingApproval.approvalId,
-      pollSecret: pendingApproval.pollSecret,
-      challengeId: fallbackChallengeId,
-      emailOtp: fallbackOtp.trim(),
-    });
+    const res = await requestManualRecoveryReviewServer(
+      manualReviewReason.trim(),
+      manualReviewContactNote.trim() || undefined
+    );
     setLoading(false);
-    if (!res.success) {
-      setError(res.error || 'رمز التحقق عبر البريد غير صحيح.');
+    if (!res.success || !res.request) {
+      setError(res.error || 'تعذر تسجيل طلب المراجعة اليدوية.');
       return;
     }
-    setSuccessMsg('تم تأكيد البريد بنجاح! جاري فتح الجلسة...');
+    setManualReviewSubmittedId(res.request.requestId);
+    setSuccessMsg(
+      res.message || 'تم تسجيل طلب المراجعة اليدوية (Pending Manual Review) ولن يتم فتح الحساب تلقائياً.'
+    );
   };
 
   const handleOpenPhoneQueue = async () => {
@@ -927,8 +944,8 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
               </p>
               <p className="text-[11px] text-gray-400 leading-relaxed">
                 {pendingApproval.hasActiveMasterKey
-                  ? 'افتح NIAPOLOR على هاتفك الرئيسي Samsung Galaxy A05 واضغط «وضع الهاتف الرئيسي: الموافقة على جهاز معلق» ثم وقّع بالبصمة.'
-                  : 'يلزم تأكيد الدخول عبر بريد المالك أو من الهاتف الرئيسي.'}
+                  ? 'افتح NIAPOLOR على جهازك الرئيسي واضغط «وضع الهاتف الرئيسي: الموافقة على جهاز معلق» ثم وقّع بالبصمة.'
+                  : 'يلزم موافقة الجهاز الرئيسي الموثوق. تم إرسال تنبيه أمني إلى بريد المالك للإبلاغ فقط.'}
               </p>
             </div>
 
@@ -951,42 +968,13 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
                 className="w-full py-2.5 px-4 rounded-xl bg-[#F59E0B] text-black text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <Fingerprint className="w-4 h-4" />
-                <span>التوقيع مباشرة بهذا الهاتف (Samsung Galaxy A05)</span>
+                <span>التوقيع مباشرة بهذا الجهاز الرئيسي</span>
               </button>
             )}
 
-            {pendingApproval.canUseEmailFallback && (
-              <div className="p-3 rounded-xl bg-white/5 border border-white/10 space-y-2">
-                <button
-                  type="button"
-                  disabled={loading}
-                  onClick={() => void handleSendFallbackOtp()}
-                  className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Mail className="w-3.5 h-3.5 text-[#F59E0B]" />
-                  <span>إرسال رمز تحقق لبريد المالك ({pendingApproval.emailMasked})</span>
-                </button>
-                {fallbackChallengeId && (
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={fallbackOtp}
-                      onChange={(e) => setFallbackOtp(e.target.value)}
-                      placeholder="OTP 6 أرقام..."
-                      dir="ltr"
-                      className="flex-1 text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10 font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleVerifyFallbackOtp()}
-                      className="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
-                    >
-                      تأكيد
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+            <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-gray-300 leading-relaxed">
+              تنبيه: البريد الإلكتروني (Gmail) مخصص للإشعارات فقط ولا يملك صلاحية توثيق أو فتح أي جهاز جديد.
+            </div>
           </div>
         )}
 
@@ -1104,7 +1092,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
                   type="text"
                   value={recoveryCodeInput}
                   onChange={(e) => setRecoveryCodeInput(e.target.value)}
-                  placeholder="أو رمز الاستعادة الطارئ (AAAA-BBBB-CCCC)"
+                  placeholder="أو رمز الاستعادة الطارئ (8 أرقام)"
                   dir="ltr"
                   className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10 font-mono"
                 />
@@ -1113,7 +1101,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
                   type="password"
                   value={recoveryPassphraseInput}
                   onChange={(e) => setRecoveryPassphraseInput(e.target.value)}
-                  placeholder="أو عبارة التحقق المستقلة للمالك"
+                  placeholder="أو عبارة التحقق المستقلة للمالك (14+ محرفاً)"
                   className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10"
                 />
 
@@ -1143,6 +1131,42 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
                 >
                   {loading ? 'جاري التنفيذ...' : 'استعادة الملكية وإلغاء الجلسات المخترقة'}
                 </button>
+
+                <div className="pt-3 border-t border-white/10 space-y-2">
+                  <div className="text-[11px] text-gray-400">
+                    في حال فقدان جميع عوامل الاستعادة الثانوية، البريد وحده لا يكفي — أرسل طلب مراجعة يدوية:
+                  </div>
+                  {manualReviewSubmittedId ? (
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-300 font-mono">
+                      Pending Manual Review ({manualReviewSubmittedId})
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <input
+                        type="text"
+                        value={manualReviewReason}
+                        onChange={(e) => setManualReviewReason(e.target.value)}
+                        placeholder="سبب طلب المراجعة اليدوية..."
+                        className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10"
+                      />
+                      <input
+                        type="text"
+                        value={manualReviewContactNote}
+                        onChange={(e) => setManualReviewContactNote(e.target.value)}
+                        placeholder="ملاحظة تواصل موثقة (اختياري)"
+                        className="w-full text-xs py-2 px-3 rounded-xl bg-[#111118] border border-white/10"
+                      />
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => void handleSubmitManualRecoveryReview()}
+                        className="w-full py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-bold cursor-pointer"
+                      >
+                        تقديم طلب مراجعة يدوية (Pending Manual Review)
+                      </button>
+                    </div>
+                  )}
+                </div>
               </form>
             )}
           </div>

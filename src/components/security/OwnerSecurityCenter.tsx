@@ -31,6 +31,7 @@ import { useStore } from '../../context/StoreContext';
 import {
   fetchOwnerSecurityOverview,
   registerMasterKeyFlow,
+  transferPrimaryMasterKeyFlow,
   obtainMasterKeyStepUpProof,
   createCrossDeviceMasterKeyChallenge,
   pollMasterKeyApprovalStatus,
@@ -52,6 +53,9 @@ import {
   regenerateRecoveryCodesServer,
   setIndependentPassphraseServer,
   updateOwnerProtectionSettingsServer,
+  requestSecurityExportServer,
+  downloadSecurityExportServer,
+  resolveManualRecoveryReviewServer,
   type OwnerSecurityOverview,
   type SecurityAuditLogEntry,
   type PendingMasterKeyApprovalSummary,
@@ -251,6 +255,33 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
   };
 
   const handleRegisterMasterKey = async (isReplacement: boolean) => {
+    if (isReplacement && overview?.hasActiveMasterKey) {
+      await runWithMasterKeyAuth(
+        'transfer_primary_device',
+        copy.replaceMasterKeyBtn,
+        async (proofs) => {
+          setBusyAction('register_mk');
+          const res = await transferPrimaryMasterKeyFlow({
+            label: mkLabel.trim() || 'NIAPOLOR Primary Master Key',
+            deviceModelLabel: mkDeviceModel.trim() || 'Samsung Galaxy A05',
+            osLabel: mkOsLabel.trim() || 'Android 15',
+            ...proofs,
+          });
+          setBusyAction('');
+          if (!res.success) {
+            flashError(res.error || 'تعذر النقل الذري للجهاز الرئيسي.');
+            return;
+          }
+          flashSuccess(
+            res.message ||
+              `تم النقل الذري للجهاز الرئيسي وإبطال ${res.revokedOldCount || 0} جهاز سابق مع بدء فترة الانتظار (7 أيام) ✓`
+          );
+          await loadOverview(true);
+        }
+      );
+      return;
+    }
+
     const executeReg = async (proofs: SensitiveOwnerProofPayload) => {
       setBusyAction('register_mk');
       const res = await registerMasterKeyFlow({
@@ -265,18 +296,14 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
         flashError(res.error || 'تعذر تسجيل المفتاح الرئيسي.');
         return;
       }
-      flashSuccess(
-        isReplacement
-          ? `تم تسجيل المفتاح الرئيسي البديل وإبطال ${res.revokedOldCount || 0} مفاتيح سابقة بنجاح ✓`
-          : 'تم تسجيل المفتاح الرئيسي بنجاح وربطه بنظام مفاتيح الجهاز ✓'
-      );
+      flashSuccess('تم تسجيل الجهاز الرئيسي (Primary Device) بنجاح وربطه بنظام مفاتيح الجهاز ✓');
       await loadOverview(true);
     };
 
     if (overview?.hasActiveMasterKey) {
       await runWithMasterKeyAuth(
-        isReplacement ? 'replace_master_key' : 'register_additional_master_key',
-        isReplacement ? copy.replaceMasterKeyBtn : copy.registerMasterKeyBtn,
+        'register_additional_master_key',
+        copy.registerMasterKeyBtn,
         executeReg
       );
     } else {
@@ -555,15 +582,17 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
       }
       setGeneratedCodes(res.recoveryCodes);
       setCodesCopied(false);
-      flashSuccess(res.message || 'تم توليد 8 رموز طوارئ جديدة — احتفظ بها فوراً لأنها لن تُعرض مجدداً ✓');
+      flashSuccess(
+        res.message || 'تم توليد 10 رموز طوارئ رقمية (8 أرقام) وإبطال القديمة — احتفظ بها فوراً لأنها لن تُعرض مجدداً ✓'
+      );
       await loadOverview(true);
     });
   };
 
   const handleSavePassphrase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (passphraseInput.trim().length < 10) {
-      flashError('عبارة التحقق المستقلة يجب أن تتكون من 10 محارف على الأقل.');
+    if (passphraseInput.trim().length < 14) {
+      flashError('عبارة التحقق المستقلة يجب أن تتكون من 14 محرفاً على الأقل.');
       return;
     }
     if (passphraseInput.trim() !== passphraseConfirm.trim()) {
@@ -583,6 +612,78 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
       flashSuccess(res.message || 'تم حفظ عبارة المالك المستقلة بنجاح ✓');
       await loadOverview(true);
     });
+  };
+
+  const triggerJsonDownload = (payload: unknown, filename: string) => {
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleRequestSecurityExport = async () => {
+    setBusyAction('request_export');
+    const reqRes = await requestSecurityExportServer();
+    if (!reqRes.success || !reqRes.exportId) {
+      setBusyAction('');
+      flashError(reqRes.error || 'تعذر طلب تصدير بيانات الأمان.');
+      return;
+    }
+    if (reqRes.delayed) {
+      setBusyAction('');
+      flashSuccess(
+        reqRes.message ||
+          'هذا الجهاز غير موثوق — تم حجز طلب التصدير لمدة 7 أيام قبل السماح بالتنزيل.'
+      );
+      await loadOverview(true);
+      return;
+    }
+    const dlRes = await downloadSecurityExportServer(reqRes.exportId);
+    setBusyAction('');
+    if (!dlRes.success) {
+      flashError(dlRes.error || 'تعذر تنزيل حزمة بيانات الأمان.');
+      return;
+    }
+    triggerJsonDownload(dlRes, `niapolor-security-export-${new Date().toISOString().slice(0, 10)}.json`);
+    flashSuccess('تم تنزيل حزمة بيانات الأمان من الجهاز الموثوق بنجاح ✓');
+    await loadOverview(true);
+  };
+
+  const handleDownloadPendingExport = async (exportId: string) => {
+    setBusyAction(`dl_export_${exportId}`);
+    const dlRes = await downloadSecurityExportServer(exportId);
+    setBusyAction('');
+    if (!dlRes.success) {
+      flashError(dlRes.error || 'لم تكتمل مدة الانتظار الإلزامية (7 أيام) بعد.');
+      return;
+    }
+    triggerJsonDownload(dlRes, `niapolor-security-export-${exportId.slice(0, 10)}.json`);
+    flashSuccess('تم تنزيل حزمة بيانات الأمان بنجاح ✓');
+    await loadOverview(true);
+  };
+
+  const handleResolveManualRecovery = async (
+    requestId: string,
+    decision: 'approved_by_owner' | 'rejected'
+  ) => {
+    await runWithMasterKeyAuth(
+      `resolve_manual_recovery_${decision}`,
+      decision === 'approved_by_owner' ? 'اعتماد طلب مراجعة يدوية' : 'رفض طلب مراجعة يدوية',
+      async (proofs) => {
+        setBusyAction(`manual_rev_${requestId}`);
+        const res = await resolveManualRecoveryReviewServer(requestId, decision, proofs);
+        setBusyAction('');
+        if (!res.success) {
+          flashError(res.error || 'تعذر تحديث حالة طلب المراجعة اليدوية.');
+          return;
+        }
+        flashSuccess('تم تحديث حالة طلب المراجعة اليدوية بنجاح ✓');
+        await loadOverview(true);
+      }
+    );
   };
 
   const handleCopyRecoveryCodes = async () => {
@@ -694,11 +795,11 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
             <div className="p-3 rounded-2xl bg-white/5 border border-white/10 space-y-1">
               <div className="text-[11px] text-gray-400">عوامل الطوارئ المستقلة</div>
               <div className="text-xs font-black">
-                {overview.recoveryCodesRemaining} / {overview.recoveryCodesTotal || 8} رموز +{' '}
-                {overview.hasIndependentPassphrase ? 'عبارة سرية ✓' : 'بدون عبارة'}
+                {overview.recoveryCodesRemaining} / {overview.recoveryCodesTotal || 10} رموز (8 أرقام) +{' '}
+                {overview.hasIndependentPassphrase ? 'عبارة 14+ ✓' : 'بدون عبارة'}
               </div>
               <div className="text-[10px] text-gray-400">
-                مزود الإيميل:{' '}
+                مزود الإيميل (إشعارات فقط):{' '}
                 <strong className="font-mono text-white">
                   {overview.emailDelivery.configured ? overview.emailDelivery.provider : 'غير مضبوط (unconfigured)'}
                 </strong>
@@ -773,6 +874,17 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
             </div>
           </div>
 
+          {overview.primaryDeviceCooldown?.cooldownActive && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2 font-bold">
+              <Clock className="w-4 h-4 shrink-0 text-[#FF6B00]" />
+              <span>
+                فترة الانتظار الإلزامية للجهاز الرئيسي (7 أيام): متبقي{' '}
+                {Math.max(1, Math.ceil((overview.primaryDeviceCooldown.waitRemainingMs || 0) / (1000 * 60 * 60)))}{' '}
+                ساعة قبل السماح بتوثيق أجهزة جديدة.
+              </span>
+            </div>
+          )}
+
           {/* Registered Master Keys List */}
           {overview.masterKeys.length > 0 && (
             <div className="space-y-2.5">
@@ -796,27 +908,36 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                         </span>
                       ) : (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600">
-                          نشط ✓
+                          Primary نشط ✓
+                        </span>
+                      )}
+                      {mk.isDeviceBound && !mk.revokedAt && (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-[#FF6B00]/10 text-[#FF6B00]">
+                          Device-Bound
                         </span>
                       )}
                     </div>
                     <div className="text-[11px] text-[#7A756D] dark:text-[#8E8980] font-mono flex flex-wrap gap-x-3 gap-y-1">
                       <span>SPKI: {mk.publicKeyFingerprint.slice(0, 20)}...</span>
                       <span>SignCount: {mk.signCount}</span>
+                      <span>UV: {mk.userVerified ? 'true' : 'false'}</span>
+                      <span>BE/BS: {mk.backupEligible ? '1' : '0'}/{mk.backupState ? '1' : '0'}</span>
                       <span>Alg: {mk.coseAlg === -7 ? 'ES256 (P-256)' : mk.coseAlg === -257 ? 'RS256' : `COSE ${mk.coseAlg}`}</span>
                     </div>
                   </div>
 
                   {!mk.revokedAt && (
                     <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => void handleRevokeMasterKey(mk.keyId, false)}
-                        disabled={busyAction === `revoke_mk_${mk.keyId}`}
-                        className="px-3 py-1.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-600 border border-red-500/30 text-[11px] font-bold cursor-pointer"
-                      >
-                        {copy.revokeMasterKeyBtn}
-                      </button>
+                      {overview.masterKeys.filter((x) => !x.revokedAt).length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => void handleRevokeMasterKey(mk.keyId, false)}
+                          disabled={busyAction === `revoke_mk_${mk.keyId}`}
+                          className="px-3 py-1.5 rounded-xl bg-red-500/10 hover:bg-red-500/20 text-red-600 border border-red-500/30 text-[11px] font-bold cursor-pointer"
+                        >
+                          {copy.revokeMasterKeyBtn}
+                        </button>
+                      )}
                       {overview.hasSecondaryRecovery && (
                         <button
                           type="button"
@@ -847,7 +968,7 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                   type="text"
                   value={revokeRecoveryCode}
                   onChange={(e) => setRevokeRecoveryCode(e.target.value)}
-                  placeholder="رمز استعادة طوارئ (مثال: AAAA-BBBB-CCCC)"
+                  placeholder="رمز استعادة طوارئ (8 أرقام)"
                   dir="ltr"
                   className="text-xs py-2 px-3 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-mono"
                 />
@@ -855,7 +976,7 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                   type="password"
                   value={revokePassphrase}
                   onChange={(e) => setRevokePassphrase(e.target.value)}
-                  placeholder="أو عبارة التحقق المستقلة للمالك"
+                  placeholder="أو عبارة التحقق المستقلة للمالك (14+ محرفاً)"
                   className="text-xs py-2 px-3 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418]"
                 />
               </div>
@@ -869,7 +990,7 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
             </div>
           )}
 
-          {/* Register / Replace Master Key Controls */}
+          {/* Register / Atomic Primary Transfer Controls */}
           <div className="p-4 rounded-2xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#32323C] space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
@@ -901,16 +1022,17 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
               </div>
             </div>
             <div className="flex flex-wrap gap-2">
-              <button
-                type="button"
-                disabled={busyAction === 'register_mk'}
-                onClick={() => void handleRegisterMasterKey(false)}
-                className="px-4 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-60"
-              >
-                <Fingerprint className="w-4 h-4" />
-                <span>{busyAction === 'register_mk' ? 'جاري التوليد...' : copy.registerMasterKeyBtn}</span>
-              </button>
-              {overview.hasActiveMasterKey && (
+              {!overview.hasActiveMasterKey ? (
+                <button
+                  type="button"
+                  disabled={busyAction === 'register_mk'}
+                  onClick={() => void handleRegisterMasterKey(false)}
+                  className="px-4 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <Fingerprint className="w-4 h-4" />
+                  <span>{busyAction === 'register_mk' ? 'جاري التوليد...' : copy.registerMasterKeyBtn}</span>
+                </button>
+              ) : (
                 <button
                   type="button"
                   disabled={busyAction === 'register_mk'}
@@ -918,7 +1040,7 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                   className="px-4 py-2.5 rounded-xl bg-[#111113] dark:bg-[#23232A] hover:bg-[#FF6B00] text-white text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-60"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  <span>{copy.replaceMasterKeyBtn}</span>
+                  <span>{busyAction === 'register_mk' ? 'جاري النقل الذري...' : `نقل الجهاز الرئيسي ذرياً (Atomic Transfer)`}</span>
                 </button>
               )}
             </div>
@@ -1289,7 +1411,7 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                 <h3 className="text-sm font-black">{copy.recoveryCodesTitle}</h3>
               </div>
               <span className="text-xs font-mono font-bold">
-                {overview.recoveryCodesRemaining}/{overview.recoveryCodesTotal || 8}
+                {overview.recoveryCodesRemaining}/{overview.recoveryCodesTotal || 10}
               </span>
             </div>
 
@@ -1353,7 +1475,7 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                 type="password"
                 value={passphraseInput}
                 onChange={(e) => setPassphraseInput(e.target.value)}
-                placeholder="عبارة استعادة سرية للمالك فقط (10+ محارف)..."
+                placeholder="عبارة استعادة سرية للمالك فقط (14+ محرفاً)..."
                 className="w-full text-xs py-2.5 px-3 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418]"
               />
               <input
@@ -1382,6 +1504,126 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                 )}
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* 9B. Post-Login Risk Assessment (Layer A) & 7-Day Security Export (Layer D) */}
+      {overview && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <div className="bg-[#F3F1EC] dark:bg-[#18181D] rounded-3xl p-5 border border-[#E6E2D8] dark:border-[#23232A] space-y-3">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E6E2D8] dark:border-[#23232A]">
+              <div className="flex items-center gap-2">
+                <Shield className="w-5 h-5 text-[#FF6B00]" />
+                <h3 className="text-sm font-black">تقييم المخاطر بعد الدخول (Layer A)</h3>
+              </div>
+              {overview.lastRiskAssessment && (
+                <span
+                  className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                    overview.lastRiskAssessment.level === 'high'
+                      ? 'bg-red-500/15 text-red-600'
+                      : overview.lastRiskAssessment.level === 'medium'
+                      ? 'bg-amber-500/15 text-amber-600'
+                      : 'bg-emerald-500/15 text-emerald-600'
+                  }`}
+                >
+                  {overview.lastRiskAssessment.level.toUpperCase()} · {overview.lastRiskAssessment.score}/100
+                </span>
+              )}
+            </div>
+            {overview.lastRiskAssessment ? (
+              <div className="p-3.5 rounded-2xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#32323C] space-y-1.5 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold">القرار: {overview.lastRiskAssessment.decision}</span>
+                  <span className="font-mono text-[10px] text-[#7A756D]">
+                    {overview.lastRiskAssessment.authMethod}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[#7A756D] dark:text-[#8E8980] font-mono">
+                  {overview.lastRiskAssessment.factors.length > 0
+                    ? overview.lastRiskAssessment.factors.join(' · ')
+                    : 'NO_ELEVATED_RISK_FACTORS (IP changes ignored)'}
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-[#7A756D]">سيظهر آخر تقييم مخاطر عند تسجيل الدخول التالي.</p>
+            )}
+          </div>
+
+          <div className="bg-[#F3F1EC] dark:bg-[#18181D] rounded-3xl p-5 border border-[#E6E2D8] dark:border-[#23232A] space-y-3">
+            <div className="flex items-center justify-between pb-3 border-b border-[#E6E2D8] dark:border-[#23232A]">
+              <div className="flex items-center gap-2">
+                <Download className="w-5 h-5 text-[#FF6B00]" />
+                <h3 className="text-sm font-black">تصدير بيانات الأمان (حظر 7 أيام غير الموثوق)</h3>
+              </div>
+              <button
+                type="button"
+                disabled={busyAction === 'request_export'}
+                onClick={() => void handleRequestSecurityExport()}
+                className="px-3.5 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>{busyAction === 'request_export' ? 'جاري التجهيز...' : 'طلب تصدير الأمان'}</span>
+              </button>
+            </div>
+            {(overview.pendingSecurityExports || []).length > 0 && (
+              <div className="space-y-2 max-h-40 overflow-y-auto">
+                {(overview.pendingSecurityExports || []).map((ex) => (
+                  <div
+                    key={ex.exportId}
+                    className="p-3 rounded-2xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#32323C] flex items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="font-mono text-[11px]">
+                      {ex.exportId} · {ex.status} · يفتح: {new Date(ex.unlockAt).toLocaleDateString()}
+                    </div>
+                    {ex.status !== 'downloaded' && (
+                      <button
+                        type="button"
+                        disabled={busyAction === `dl_export_${ex.exportId}`}
+                        onClick={() => void handleDownloadPendingExport(ex.exportId)}
+                        className="px-2.5 py-1 rounded-lg bg-[#111113] dark:bg-[#23232A] text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        تنزيل
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {(overview.manualRecoveryRequests || []).filter((r) => r.status === 'pending_manual_review').length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-[#E6E2D8] dark:border-[#23232A]">
+                <div className="text-xs font-black text-amber-600">طلبات المراجعة اليدوية المعلقة</div>
+                {(overview.manualRecoveryRequests || [])
+                  .filter((r) => r.status === 'pending_manual_review')
+                  .map((reqItem) => (
+                    <div
+                      key={reqItem.requestId}
+                      className="p-3 rounded-2xl bg-white dark:bg-[#141418] border border-amber-500/30 flex items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold truncate">{reqItem.reason}</div>
+                        <div className="text-[10px] font-mono text-[#7A756D]">{reqItem.requestId} · {reqItem.ip}</div>
+                      </div>
+                      <div className="flex gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleResolveManualRecovery(reqItem.requestId, 'approved_by_owner')}
+                          className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          اعتماد
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleResolveManualRecovery(reqItem.requestId, 'rejected')}
+                          className="px-2 py-1 rounded-lg bg-red-600 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          رفض
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+            )}
           </div>
         </div>
       )}

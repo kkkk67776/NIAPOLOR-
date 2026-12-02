@@ -429,6 +429,19 @@ export async function refreshCsrfTokenFromServer(): Promise<string | null> {
   return getCsrfToken();
 }
 
+let inFlightSessionRefresh: Promise<boolean> | null = null;
+
+async function refreshAccessSessionSingleFlight(): Promise<boolean> {
+  if (inFlightSessionRefresh) return inFlightSessionRefresh;
+  inFlightSessionRefresh = (async () => {
+    const res = await refreshSessionTokenServer();
+    return Boolean(res.success);
+  })().finally(() => {
+    inFlightSessionRefresh = null;
+  });
+  return inFlightSessionRefresh;
+}
+
 export async function checkServerSession() {
   try {
     const send = () =>
@@ -442,6 +455,12 @@ export async function checkServerSession() {
     if (res.status === 502 || res.status === 503 || res.status === 504) {
       await new Promise((resolve) => setTimeout(resolve, 2500));
       res = await send();
+    }
+    if (res.status === 401 || res.status === 403) {
+      const refreshed = await refreshAccessSessionSingleFlight();
+      if (refreshed) {
+        res = await send();
+      }
     }
     if (!res.ok) return false;
     const data = await res.json();
@@ -550,11 +569,101 @@ export async function verifyAccessCodeServer(code: string): Promise<{
   }
 }
 
+export async function verifyWebAuthnAutoLoginServer(): Promise<{
+  success: boolean;
+  available?: boolean;
+  fallbackReason?: string;
+  riskAssessment?: RiskAssessmentSummary;
+  error?: string;
+}> {
+  try {
+    const gateToken = getPendingVaultGateToken();
+    const reauthToken = !gateToken ? lastReauthSessionToken : null;
+    if (!gateToken && !reauthToken) {
+      return { success: false, available: false, fallbackReason: 'NO_GATE_TOKEN' };
+    }
+
+    const support = await checkMasterKeyPlatformSupport();
+    if (!support.webauthnSupported) {
+      return { success: false, available: false, fallbackReason: 'WEBAUTHN_UNSUPPORTED' };
+    }
+
+    const { res: optRes, data: optData } = await fetchSecurityPostWithWakeRetry(
+      '/api/security/webauthn-login/options',
+      {
+        ...(gateToken ? { gateToken } : {}),
+        ...(reauthToken ? { reauthToken } : {}),
+      }
+    );
+
+    if (!optRes.ok || !optData.success || !optData.available || !optData.challengeId) {
+      return {
+        success: false,
+        available: false,
+        fallbackReason: String(optData?.reason || optData?.error || 'WEBAUTHN_UNAVAILABLE'),
+      };
+    }
+
+    let assertion: WebAuthnAssertionResult;
+    try {
+      assertion = await signMasterKeyChallenge(optData as ServerRequestOptionsPayload);
+    } catch (err: any) {
+      return {
+        success: false,
+        available: true,
+        fallbackReason: err?.message || 'WEBAUTHN_CANCELLED_OR_FAILED',
+      };
+    }
+
+    const { res: verRes, data: verData } = await fetchSecurityPostWithWakeRetry(
+      '/api/security/webauthn-login/verify',
+      {
+        ...(gateToken ? { gateToken } : {}),
+        ...(reauthToken ? { reauthToken } : {}),
+        challengeId: optData.challengeId,
+        assertion,
+      }
+    );
+
+    if (verRes.ok && verData.success) {
+      activeVaultGateToken = null;
+      lastReauthSessionToken = null;
+      setOwnerUnlocked(true);
+      if (typeof verData.sessionToken === 'string' && verData.sessionToken) {
+        setMemorySessionToken(verData.sessionToken);
+      }
+      if (typeof verData.csrfToken === 'string' && verData.csrfToken) {
+        setMemoryCsrfToken(verData.csrfToken);
+      }
+      return {
+        success: true,
+        available: true,
+        riskAssessment: verData.riskAssessment,
+      };
+    }
+
+    return {
+      success: false,
+      available: true,
+      fallbackReason: String(verData?.error || `HTTP_${verRes.status}`),
+      error: typeof verData?.error === 'string' ? verData.error : undefined,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      available: false,
+      fallbackReason: err?.message || 'WEBAUTHN_EXCEPTION',
+    };
+  }
+}
+
 export async function verifyPinServer(
   pin: string,
   extra?: {
     masterKeyChallengeId?: string;
     masterKeyAssertion?: WebAuthnAssertionResult;
+    webauthnFallbackUsed?: boolean;
+    webauthnFallbackReason?: string;
   }
 ): Promise<{
   success: boolean;
@@ -569,6 +678,7 @@ export async function verifyPinServer(
   message?: string;
   sessionId?: string;
   trustedDeviceId?: string;
+  riskAssessment?: RiskAssessmentSummary;
   lockedOut?: boolean;
   remainingSeconds?: number;
   attemptsLeft?: number;
@@ -581,6 +691,10 @@ export async function verifyPinServer(
     const payload: Record<string, unknown> = { pin: pin.trim() };
     if (gateToken) payload.gateToken = gateToken;
     if (reauthToken) payload.reauthToken = reauthToken;
+    if (extra?.webauthnFallbackUsed) {
+      payload.webauthnFallbackUsed = true;
+      if (extra.webauthnFallbackReason) payload.webauthnFallbackReason = extra.webauthnFallbackReason;
+    }
     if (extra?.masterKeyChallengeId && extra?.masterKeyAssertion) {
       payload.masterKeyChallengeId = extra.masterKeyChallengeId;
       payload.masterKeyAssertion = extra.masterKeyAssertion;
@@ -1207,12 +1321,58 @@ export interface MasterKeySummary {
   coseAlg: number;
   authenticatorAttachment: string;
   isPrimaryMasterKey?: boolean;
+  primaryActivatedAt?: string;
+  userPresent?: boolean;
+  userVerified?: boolean;
+  backupEligible?: boolean;
+  backupState?: boolean;
+  isDeviceBound?: boolean;
   createdAt: string;
   lastUsedAt: string;
   lastIp?: string;
   revokedAt?: string | null;
   revokedReason?: string | null;
   signCount: number;
+}
+
+export interface PrimaryDeviceCooldownSummary {
+  hasActivePrimary: boolean;
+  activePrimaryCount: number;
+  primaryActivatedAt?: string;
+  cooldownActive: boolean;
+  unlocksAt?: number;
+  waitRemainingMs: number;
+}
+
+export interface RiskAssessmentSummary {
+  id: string;
+  assessedAt: string;
+  authMethod: 'webauthn' | 'pin' | 'master_key_approval' | 'recovery';
+  score: number;
+  level: 'low' | 'medium' | 'high';
+  decision: 'allow' | 'monitor' | 'step_up_required';
+  factors: string[];
+  trustedDevice: boolean;
+  ip?: string;
+  userAgentSummary?: string;
+}
+
+export interface PendingSecurityExportSummary {
+  exportId: string;
+  requestedAt: string;
+  unlockAt: number;
+  deviceTrusted: boolean;
+  status: 'pending' | 'ready' | 'downloaded' | 'cancelled';
+  downloadedAt?: string;
+}
+
+export interface ManualRecoveryRequestSummary {
+  requestId: string;
+  createdAt: string;
+  ip: string;
+  reason: string;
+  status: 'pending_manual_review' | 'approved_by_owner' | 'rejected';
+  resolvedAt?: string;
 }
 
 export interface PendingMasterKeyApprovalSummary {
@@ -1292,6 +1452,7 @@ export interface OwnerSecurityOverview {
   ownerIdentityInitialized?: boolean;
   enforceTrustedDeviceVerification: boolean;
   hasActiveMasterKey: boolean;
+  primaryDeviceCooldown?: PrimaryDeviceCooldownSummary;
   masterKeys: MasterKeySummary[];
   pendingApprovals: PendingMasterKeyApprovalSummary[];
   hasIndependentPassphrase: boolean;
@@ -1299,9 +1460,15 @@ export interface OwnerSecurityOverview {
   recoveryCodesRemaining: number;
   recoveryCodesTotal: number;
   recoveryCodesGeneratedAt?: string | null;
+  currentDeviceId?: string;
+  currentDeviceTrusted?: boolean;
   trustedDevices: TrustedDeviceSummary[];
   activeSessions: PersistentAdminSessionSummary[];
   recentNotifications: OwnerNotificationLogEntry[];
+  lastRiskAssessment?: RiskAssessmentSummary;
+  riskHistory?: RiskAssessmentSummary[];
+  pendingSecurityExports?: PendingSecurityExportSummary[];
+  manualRecoveryRequests?: ManualRecoveryRequestSummary[];
   emailDelivery: EmailDeliveryStatusInfo;
   lastRecoveryAt?: string;
 }
@@ -1341,6 +1508,13 @@ export async function fetchOwnerSecurityOverview(): Promise<{
           pendingApprovals: Array.isArray(rawOverview.pendingApprovals) ? rawOverview.pendingApprovals : [],
           trustedDevices: Array.isArray(rawOverview.trustedDevices) ? rawOverview.trustedDevices : [],
           activeSessions: Array.isArray(rawOverview.activeSessions) ? rawOverview.activeSessions : [],
+          riskHistory: Array.isArray(rawOverview.riskHistory) ? rawOverview.riskHistory : [],
+          pendingSecurityExports: Array.isArray(rawOverview.pendingSecurityExports)
+            ? rawOverview.pendingSecurityExports
+            : [],
+          manualRecoveryRequests: Array.isArray(rawOverview.manualRecoveryRequests)
+            ? rawOverview.manualRecoveryRequests
+            : [],
           recentNotifications: Array.isArray(rawOverview.recentNotifications)
             ? rawOverview.recentNotifications.map((n: any) => ({
                 id: String(n?.id || ''),
@@ -2312,4 +2486,201 @@ export async function executeEmergencyRecoveryServer(params: {
     return { success: false, error: 'تعذر الاتصال بخادم استعادة الطوارئ.' };
   }
 }
+
+export async function transferPrimaryMasterKeyFlow(params: {
+  label?: string;
+  deviceModelLabel?: string;
+  osLabel?: string;
+  masterKeyProof?: string;
+  ownerProofToken?: string;
+}): Promise<{
+  success: boolean;
+  masterKey?: MasterKeySummary;
+  revokedOldCount?: number;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const support = await checkMasterKeyPlatformSupport();
+    if (!support.webauthnSupported) {
+      return { success: false, error: support.reasonIfUnsupported };
+    }
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+
+    const optRes = await fetch('/api/owner-security/master-key/transfer/options', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({
+        label: params.label,
+        deviceModelLabel: params.deviceModelLabel || 'Primary Device',
+        osLabel: params.osLabel || 'Android / OS',
+        masterKeyProof: params.masterKeyProof,
+        ownerProofToken: params.ownerProofToken,
+      }),
+    });
+    const optData = await safeReadJson(optRes);
+    if (!optRes.ok || !optData.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(optData.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(optData.requiresOwnerProof),
+        error: optData.error || 'تعذر تهيئة نقل الجهاز الرئيسي.',
+      };
+    }
+
+    const credential = await createMasterKeyPasskey(optData as ServerCreationOptionsPayload);
+
+    const verRes = await fetch('/api/owner-security/master-key/transfer/verify', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({
+        challengeId: optData.challengeId,
+        credential,
+        label: params.label,
+        deviceModelLabel: params.deviceModelLabel,
+        osLabel: params.osLabel,
+        authenticatorAttachment: credential.authenticatorAttachment || 'platform',
+      }),
+    });
+    const verData = await safeReadJson(verRes);
+    if (!verRes.ok || !verData.success) {
+      return { success: false, error: verData.error || 'فشل النقل الذري للجهاز الرئيسي.' };
+    }
+    return {
+      success: true,
+      masterKey: verData.masterKey,
+      revokedOldCount: verData.revokedOldCount || 0,
+      message: verData.message,
+    };
+  } catch (err: any) {
+    return { success: false, error: err?.message || 'تم إلغاء عملية نقل الجهاز الرئيسي.' };
+  }
+}
+
+export async function requestSecurityExportServer(): Promise<{
+  success: boolean;
+  delayed?: boolean;
+  exportId?: string;
+  unlocksAt?: number;
+  waitRemainingMs?: number;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/export/request', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر بدء طلب تصدير بيانات الأمان.' };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم لتصدير بيانات الأمان.' };
+  }
+}
+
+export async function downloadSecurityExportServer(exportId: string): Promise<{
+  success: boolean;
+  exportedAt?: string;
+  exportId?: string;
+  overview?: OwnerSecurityOverview;
+  auditLogs?: SecurityAuditLogEntry[];
+  unlocksAt?: number;
+  waitRemainingMs?: number;
+  error?: string;
+}> {
+  try {
+    const res = await fetch(`/api/owner-security/export/download/${encodeURIComponent(exportId)}`, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers: getAdminAuthHeaders(),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        unlocksAt: data.unlocksAt,
+        waitRemainingMs: data.waitRemainingMs,
+        error: data.error || 'تعذر تنزيل بيانات الأمان.',
+      };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم لتنزيل التصدير.' };
+  }
+}
+
+export async function requestManualRecoveryReviewServer(
+  reason: string,
+  contactNote?: string
+): Promise<{
+  success: boolean;
+  status?: string;
+  request?: ManualRecoveryRequestSummary;
+  message?: string;
+  error?: string;
+}> {
+  try {
+    const res = await fetch('/api/owner-security/recovery/manual-review/request', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason, contactNote }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return { success: false, error: data.error || 'تعذر إرسال طلب المراجعة اليدوية.' };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم.' };
+  }
+}
+
+export async function resolveManualRecoveryReviewServer(
+  requestId: string,
+  decision: 'approved_by_owner' | 'rejected',
+  proofs?: SensitiveOwnerProofPayload
+): Promise<{
+  success: boolean;
+  requiresMasterKeyAuth?: boolean;
+  requiresOwnerProof?: boolean;
+  request?: ManualRecoveryRequestSummary;
+  error?: string;
+}> {
+  try {
+    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
+    if (proofs?.masterKeyProof) headers['X-Master-Key-Proof'] = proofs.masterKeyProof;
+    if (proofs?.ownerProofToken) headers['X-Owner-Proof'] = proofs.ownerProofToken;
+    const res = await fetch('/api/owner-security/recovery/manual-review/resolve', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers,
+      body: JSON.stringify({ requestId, decision, ...(proofs || {}) }),
+    });
+    const data = await safeReadJson(res);
+    if (!res.ok || !data.success) {
+      return {
+        success: false,
+        requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
+        requiresOwnerProof: Boolean(data.requiresOwnerProof),
+        error: data.error || 'تعذر البت في طلب المراجعة اليدوية.',
+      };
+    }
+    return data;
+  } catch {
+    return { success: false, error: 'تعذر الاتصال بالخادم.' };
+  }
+}
+
 

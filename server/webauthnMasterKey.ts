@@ -17,6 +17,7 @@ export interface VerifiedWebAuthnRegistration {
   userVerified: boolean;
   backupEligible: boolean;
   backupState: boolean;
+  isDeviceBound: boolean;
   rpIdHashHex: string;
 }
 
@@ -25,6 +26,8 @@ export interface VerifiedWebAuthnAssertion {
   signCount: number;
   userPresent: boolean;
   userVerified: boolean;
+  backupEligible: boolean;
+  backupState: boolean;
   rpIdHashHex: string;
 }
 
@@ -321,6 +324,9 @@ export function verifyWebAuthnRegistration(params: {
   if (!userVerified) {
     throw new Error('User biometric / screen-lock verification (UV) is required for Master Key registration');
   }
+  if (!backupEligible && backupState) {
+    throw new Error('Invalid WebAuthn authenticator flags: backupState cannot be true when backupEligible is false');
+  }
   if (!attestedDataPresent || authData.length < 55) {
     throw new Error('Attested credential data missing in WebAuthn registration');
   }
@@ -351,6 +357,7 @@ export function verifyWebAuthnRegistration(params: {
     userVerified,
     backupEligible,
     backupState,
+    isDeviceBound: !backupEligible && !backupState,
     rpIdHashHex,
   };
 }
@@ -385,15 +392,20 @@ export function verifyWebAuthnAssertion(params: {
   const flags = authData[32];
   const userPresent = (flags & 0x01) !== 0;
   const userVerified = (flags & 0x04) !== 0;
+  const backupEligible = (flags & 0x08) !== 0;
+  const backupState = (flags & 0x10) !== 0;
   if (!userPresent) {
     throw new Error('User presence (UP) flag missing in Master Key signature');
   }
   if (!userVerified) {
     throw new Error('Biometric or device screen-lock verification (UV) is required before Master Key signing');
   }
+  if (!backupEligible && backupState) {
+    throw new Error('Invalid WebAuthn assertion flags: backupState without backupEligible');
+  }
 
   const signCount = authData.readUInt32BE(33);
-  if (params.storedSignCount > 0 && signCount > 0 && signCount <= params.storedSignCount) {
+  if (params.storedSignCount > 0 && signCount <= params.storedSignCount) {
     throw new Error('WebAuthn signature counter rollback detected (possible cloned key)');
   }
 
@@ -420,6 +432,8 @@ export function verifyWebAuthnAssertion(params: {
     signCount,
     userPresent,
     userVerified,
+    backupEligible,
+    backupState,
     rpIdHashHex,
   };
 }

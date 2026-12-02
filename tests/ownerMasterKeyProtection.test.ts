@@ -381,8 +381,12 @@ async function run(): Promise<void> {
     const recGen = await ownerPhoneClient.req(baseUrl, 'POST', '/api/owner-security/recovery-codes/regenerate', {
       masterKeyProof: stepVerBoot.data.masterKeyProof,
     });
-    assertEq(recGen.status, 200, '8 single-use emergency recovery codes generated');
-    assertEq(recGen.data.recoveryCodes.length, 8, 'Generated 8 recovery codes');
+    assertEq(recGen.status, 200, '10 single-use emergency recovery codes generated');
+    assertEq(recGen.data.recoveryCodes.length, 10, 'Generated 10 recovery codes');
+    assertTrue(
+      recGen.data.recoveryCodes.every((c: string) => /^\d{8}$/.test(c)),
+      'Every recovery code is an 8-digit numeric code'
+    );
     const emergencyCodes: string[] = recGen.data.recoveryCodes;
 
     // Set independent passphrase (needs fresh single-use Master Key proof)
@@ -444,6 +448,25 @@ async function run(): Promise<void> {
     });
     assertEq(phoneAuthVer.status, 200, 'Phone queue verified with biometric assertion');
     assertTrue(phoneAuthVer.data.pendingApprovals.length >= 1, 'Pending laptop approval visible in phone queue');
+
+    // Stage 2: 7-day waiting period blocks trusting a new device immediately after Primary activation
+    const cooldownBlocked = await ownerPhoneClient.req(baseUrl, 'POST', '/api/owner-security/master-key/approval/decide', {
+      approvalId: laptopLogin.data.approvalId,
+      decision: 'approve',
+      trustDevice: true,
+      phoneAuthToken: phoneAuthVer.data.phoneAuthToken,
+      assertion: buildSignedAssertion(galaxyKey1, laptopLogin.data.challenge),
+    });
+    assertEq(cooldownBlocked.status, 403, '7-day Primary Device waiting period blocks approving new trusted device early');
+
+    // Advance primaryActivatedAt past 7 days to test trusted-device approval flow
+    const vaultFilePathCooldown1 = path.join(tmpDir, 'owner_protection_vault.json');
+    const vaultJsonCooldown1 = JSON.parse(fs.readFileSync(vaultFilePathCooldown1, 'utf-8'));
+    for (const mk of vaultJsonCooldown1.masterKeys || []) {
+      if (!mk.revokedAt) mk.primaryActivatedAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    }
+    fs.writeFileSync(vaultFilePathCooldown1, JSON.stringify(vaultJsonCooldown1), 'utf-8');
+    resetOwnerProtectionMemoryCacheForTest();
 
     // Sign approval on real Samsung Galaxy A05 Master Key
     const approveRes = await ownerPhoneClient.req(baseUrl, 'POST', '/api/owner-security/master-key/approval/decide', {
@@ -648,6 +671,22 @@ async function run(): Promise<void> {
     });
     assertEq(oldKeyApproveTry.status, 403, 'Revoked Master Key galaxyKey1 strictly rejected with 403');
 
+    // Stage 2: Replacement Primary Key resets the 7-day wait before trusting new devices
+    const cooldownBlocked2 = await recoveryClient.req(baseUrl, 'POST', '/api/owner-security/master-key/approval/decide', {
+      approvalId: newPhoneLogin.data.approvalId,
+      decision: 'approve',
+      trustDevice: true,
+      assertion: buildSignedAssertion(galaxyKey2, newPhoneLogin.data.challenge),
+    });
+    assertEq(cooldownBlocked2.status, 403, '7-day Primary Device waiting period blocks trusting new device right after replacement');
+
+    const rawVaultCooldown2 = JSON.parse(fs.readFileSync(vaultPath, 'utf-8'));
+    for (const mk of rawVaultCooldown2.masterKeys || []) {
+      if (!mk.revokedAt) mk.primaryActivatedAt = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+    }
+    fs.writeFileSync(vaultPath, JSON.stringify(rawVaultCooldown2), 'utf-8');
+    resetOwnerProtectionMemoryCacheForTest();
+
     // New replacement Master Key galaxyKey2 succeeds!
     const newKeyApprove = await recoveryClient.req(baseUrl, 'POST', '/api/owner-security/master-key/approval/decide', {
       approvalId: newPhoneLogin.data.approvalId,
@@ -695,7 +734,7 @@ async function run(): Promise<void> {
     });
     assertEq(chgConf.status, 200, 'Double-verified email change succeeded');
     assertTrue(
-      sentEmails.some((m) => m.to === 'abdelkaderbahri570@gmail.com' && /Recovery Email (Updated|Changed)/i.test(m.subject)),
+      sentEmails.some((m) => m.to === 'abdelkaderbahri570@gmail.com' && /(Security Alert|Recovery) Email (Updated|Changed)/i.test(m.subject)),
       'Security alert sent to previous owner email'
     );
 
