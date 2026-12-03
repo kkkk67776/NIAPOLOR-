@@ -6,7 +6,7 @@ interface PagesFunctionContext {
   env: EdgeEnv;
 }
 
-const DEFAULT_RENDER_BACKEND = 'https://echox-store.onrender.com';
+const DEFAULT_RENDER_BACKEND = 'https://echox-store-final.onrender.com';
 
 const STATIC_PATHS = [
   { loc: '/', changefreq: 'daily', priority: '1.0', multilingual: true },

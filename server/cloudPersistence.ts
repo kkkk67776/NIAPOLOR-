@@ -28,6 +28,7 @@ export interface PersistResult {
   provider: PersistenceProvider;
   error?: string;
   conflict?: boolean;
+  updateTime?: string;
 }
 
 interface ServiceAccountCreds {
@@ -612,15 +613,25 @@ function buildFirestoreDocUrl(creds: ServiceAccountCreds, key: string): string {
 export interface LoadCloudMetaResult<T> {
   data: T | null;
   updateTime?: string;
+  exists?: boolean;
+  ok?: boolean;
+  error?: string;
 }
 
 export interface SaveCloudOptions {
   expectedUpdateTime?: string;
+  expectedExists?: boolean;
 }
 
 async function loadFromFirestoreWithMeta<T>(key: string): Promise<LoadCloudMetaResult<T>> {
   const creds = parseServiceAccountFromEnv();
-  if (!creds) return { data: null };
+  if (!creds) {
+    return {
+      data: null,
+      ok: false,
+      error: lastCloudError || 'Firestore service account credentials not configured.',
+    };
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 7000);
   try {
@@ -637,10 +648,10 @@ async function loadFromFirestoreWithMeta<T>(key: string): Promise<LoadCloudMetaR
       if (/database .* does not exist/i.test(bodyText)) {
         lastCloudError = 'قاعدة بيانات Firestore المحددة غير موجودة أو المعرّف (firestoreDatabaseId) غير مطابق.';
         console.error(`[CloudPersistence][Firestore] Database mismatch for ${key}`);
-      } else {
-        lastCloudError = null;
+        return { data: null, ok: false, error: lastCloudError };
       }
-      return { data: null };
+      lastCloudError = null;
+      return { data: null, exists: false, ok: true };
     }
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -652,12 +663,14 @@ async function loadFromFirestoreWithMeta<T>(key: string): Promise<LoadCloudMetaR
       fields?: { payloadJson?: { stringValue?: string } };
     };
     const raw = doc?.fields?.payloadJson?.stringValue;
-    if (!raw || typeof raw !== 'string') return { data: null, updateTime: doc?.updateTime };
-    return { data: JSON.parse(raw) as T, updateTime: doc?.updateTime };
+    if (!raw || typeof raw !== 'string') {
+      return { data: null, updateTime: doc?.updateTime, exists: true, ok: true };
+    }
+    return { data: JSON.parse(raw) as T, updateTime: doc?.updateTime, exists: true, ok: true };
   } catch (err) {
     lastCloudError = sanitizeSafeErrorMessage(err, 'فشل الاتصال أو صلاحيات القراءة في Firestore');
     console.warn(`[CloudPersistence][Firestore] Notice loading ${key}:`, lastCloudError);
-    return { data: null };
+    return { data: null, ok: false, error: lastCloudError };
   } finally {
     clearTimeout(timer);
   }
@@ -733,6 +746,8 @@ async function saveToFirestore(
     let url = buildFirestoreDocUrl(creds, key);
     if (options?.expectedUpdateTime) {
       url += `?currentDocument.updateTime=${encodeURIComponent(options.expectedUpdateTime)}`;
+    } else if (typeof options?.expectedExists === 'boolean') {
+      url += `?currentDocument.exists=${options.expectedExists ? 'true' : 'false'}`;
     }
     const nowIso = new Date().toISOString();
     const res = await fetch(url, {
@@ -755,7 +770,7 @@ async function saveToFirestore(
       const isConflict =
         res.status === 409 ||
         res.status === 412 ||
-        (res.status === 400 && /FAILED_PRECONDITION|ABORTED|updateTime/i.test(errText));
+        (res.status === 400 && /FAILED_PRECONDITION|ABORTED|updateTime|ALREADY_EXISTS/i.test(errText));
       if (isConflict) {
         return { ok: false, conflict: true, error: 'Firestore concurrent write conflict detected.' };
       }
@@ -916,7 +931,7 @@ export async function savePersistentJson(
   cloudKey: string,
   localFilePath: string,
   data: unknown,
-  options: { allowEphemeral?: boolean; expectedUpdateTime?: string } = {}
+  options: { allowEphemeral?: boolean; expectedUpdateTime?: string; expectedExists?: boolean } = {}
 ): Promise<PersistResult> {
   const status = getPersistenceStatus();
 
@@ -930,9 +945,11 @@ export async function savePersistentJson(
     };
   }
 
+  let savedUpdateTime: string | undefined;
   if (status.cloudEnabled) {
     const cloudTask = saveCloudJson(cloudKey, data, {
       expectedUpdateTime: options.expectedUpdateTime,
+      expectedExists: options.expectedExists,
     });
     inflightSyncs.add(cloudTask);
     try {
@@ -946,6 +963,7 @@ export async function savePersistentJson(
           error: cloudRes.error || 'فشل تأكيد الحفظ في قاعدة البيانات السحابية.',
         };
       }
+      savedUpdateTime = cloudRes.updateTime;
     } finally {
       inflightSyncs.delete(cloudTask);
     }
@@ -970,6 +988,7 @@ export async function savePersistentJson(
     ok: true,
     durable: status.durable,
     provider: status.provider,
+    ...(savedUpdateTime ? { updateTime: savedUpdateTime } : {}),
   };
 }
 

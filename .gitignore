@@ -19,6 +19,7 @@ security_quarantine.json
 security_revoked_sessions.json
 security_recovery_snapshots.json
 used_gate_nonces.json
+owner_protection_vault.json
 media_uploads/
 .hmac_secret
 .backups/

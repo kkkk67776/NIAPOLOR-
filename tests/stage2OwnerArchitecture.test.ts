@@ -19,7 +19,13 @@ import http from 'http';
 import crypto from 'crypto';
 import argon2 from 'argon2';
 import { registerTestEmailSink } from '../server/securityMailer';
-import { resetOwnerProtectionMemoryCacheForTest } from '../server/ownerProtectionEngine';
+import {
+  completeAtomicPrimaryDeviceTransfer,
+  createPrimaryTransferRegistrationOptions,
+  getOwnerSecurityCenterOverview,
+  resetOwnerProtectionMemoryCacheForTest,
+} from '../server/ownerProtectionEngine';
+import { onRequest as edgeApiOnRequest } from '../functions/api/[[path]]';
 
 const INITIAL_ACCESS_CODE = '#NiapolorStage2Secret!';
 const INITIAL_PIN = '741852';
@@ -717,7 +723,466 @@ async function run(): Promise<void> {
     });
     assertEq(finalRec.status, 200, 'Current 8-digit Argon2id recovery code completes recovery cleanly');
 
-    console.log('✅ ALL STAGE 2 ARCHITECTURE CHECKS PASSED (15/15)!');
+    // =========================================================
+    // 16. Concurrent Primary Device Transfer (Promise.all + Supersede + Firestore OCC + Rollback)
+    // =========================================================
+    console.log('[Stage2] 16. Concurrent Primary Device transfer (Promise.all), Firestore OCC & rollback...');
+    assertTrue(Boolean(finalRec.data.recoveryOnboardingToken), 'Recovery issued recoveryOnboardingToken');
+
+    // Onboard replacement Primary Device key3 via recoveryOnboardingToken, then log in cleanly via WebAuthn
+    const reg3Opt = await ownerPhone.req(baseUrl, 'POST', '/api/owner-security/master-key/register/options', {
+      recoveryOnboardingToken: finalRec.data.recoveryOnboardingToken,
+      label: 'Primary Baseline Key 3',
+      deviceModelLabel: 'Pixel 9 Pro',
+      osLabel: 'Android 15',
+    });
+    assertEq(reg3Opt.status, 200, 'Key 3 register options issued via recovery token');
+    const primaryKey3 = createSimDevice(rpId, origin);
+    const reg3Ver = await ownerPhone.req(baseUrl, 'POST', '/api/owner-security/master-key/register/verify', {
+      recoveryOnboardingToken: finalRec.data.recoveryOnboardingToken,
+      challengeId: reg3Opt.data.challengeId,
+      credential: buildRegCredential(primaryKey3, reg3Opt.data.publicKey.challenge, {
+        userVerified: true,
+        backupEligible: false,
+        backupState: false,
+      }),
+      label: 'Primary Baseline Key 3',
+      deviceModelLabel: 'Pixel 9 Pro',
+      osLabel: 'Android 15',
+    });
+    assertEq(reg3Ver.status, 200, 'Key 3 registered as sole Primary Device');
+
+    const postRecAc = await ownerPhone.req(baseUrl, 'POST', '/api/security/verifyAccessCode', {
+      code: '#FinalStage2Code2026!',
+    });
+    assertEq(postRecAc.status, 200, 'Post-recovery Access Code accepted');
+    const postRecWaOpt = await ownerPhone.req(baseUrl, 'POST', '/api/security/webauthn-login/options', {
+      gateToken: postRecAc.data.gateToken,
+    });
+    assertEq(postRecWaOpt.status, 200, 'Post-recovery auto WebAuthn options issued');
+    const postRecWaVer = await ownerPhone.req(baseUrl, 'POST', '/api/security/webauthn-login/verify', {
+      gateToken: postRecAc.data.gateToken,
+      challengeId: postRecWaOpt.data.challengeId,
+      assertion: buildAssertion(primaryKey3, postRecWaOpt.data.publicKey.challenge),
+    });
+    assertEq(postRecWaVer.status, 200, 'Post-recovery WebAuthn login grants immediate admin session');
+
+    // 16a. Multiple transfer/options: newer supersedes older (older rejected with 409)
+    const xferProofA = await getStepUpProof(baseUrl, ownerPhone, primaryKey3, 'transfer_A');
+    const xferOptA = await ownerPhone.req(baseUrl, 'POST', '/api/owner-security/master-key/transfer/options', {
+      label: 'Superseded Target A',
+      deviceModelLabel: 'Device A',
+      osLabel: 'Android 15',
+      masterKeyProof: xferProofA,
+    });
+    assertEq(xferOptA.status, 200, 'First transfer challenge issued');
+
+    const xferProofB = await getStepUpProof(baseUrl, ownerPhone, primaryKey3, 'transfer_B');
+    const xferOptB = await ownerPhone.req(baseUrl, 'POST', '/api/owner-security/master-key/transfer/options', {
+      label: 'Active Target B',
+      deviceModelLabel: 'Device B',
+      osLabel: 'Android 16',
+      masterKeyProof: xferProofB,
+    });
+    assertEq(xferOptB.status, 200, 'Second transfer challenge issued (supersedes first)');
+
+    const candSuperseded = createSimDevice(rpId, origin);
+    const supersededAttempt = await ownerPhone.req(baseUrl, 'POST', '/api/owner-security/master-key/transfer/verify', {
+      challengeId: xferOptA.data.challengeId,
+      credential: buildRegCredential(candSuperseded, xferOptA.data.publicKey.challenge, {
+        userVerified: true,
+        backupEligible: false,
+        backupState: false,
+      }),
+      label: 'Superseded Target A',
+    });
+    assertEq(supersededAttempt.status, 409, 'Superseded transfer challenge rejected with 409');
+
+    // 16b. Concurrent Promise.all HTTP transfer/verify against the active challenge (only 1 wins, strictly 1 active Primary)
+    const candRace1 = createSimDevice(rpId, origin);
+    const candRace2 = createSimDevice(rpId, origin);
+    const [raceRes1, raceRes2] = await Promise.all([
+      ownerPhone.req(baseUrl, 'POST', '/api/owner-security/master-key/transfer/verify', {
+        challengeId: xferOptB.data.challengeId,
+        credential: buildRegCredential(candRace1, xferOptB.data.publicKey.challenge, {
+          userVerified: true,
+          backupEligible: false,
+          backupState: false,
+        }),
+        label: 'Concurrent Winner/Loser 1',
+      }),
+      ownerPhone.req(baseUrl, 'POST', '/api/owner-security/master-key/transfer/verify', {
+        challengeId: xferOptB.data.challengeId,
+        credential: buildRegCredential(candRace2, xferOptB.data.publicKey.challenge, {
+          userVerified: true,
+          backupEligible: false,
+          backupState: false,
+        }),
+        label: 'Concurrent Winner/Loser 2',
+      }),
+    ]);
+
+    const raceSuccessCount = [raceRes1, raceRes2].filter((r) => r.status === 200).length;
+    const raceFailCount = [raceRes1, raceRes2].filter((r) => r.status === 403 || r.status === 409).length;
+    assertEq(raceSuccessCount, 1, 'Promise.all concurrent transfer yields strictly 1 winner');
+    assertEq(raceFailCount, 1, 'Promise.all concurrent transfer rejects second caller cleanly (403/409)');
+
+    const winnerKey = raceRes1.status === 200 ? candRace1 : candRace2;
+    const postRaceOverview = await ownerPhone.req(baseUrl, 'GET', '/api/owner-security/overview');
+    assertEq(postRaceOverview.data.overview.primaryDeviceCooldown.activePrimaryCount, 1, 'Strictly 1 active Primary Device after Promise.all HTTP race');
+
+    // 16c. Firestore OCC mock + concurrent engine Promise.all + failure rollback verification
+    const mockFirestoreDocs = new Map<string, { data: any; updateTime: string }>();
+    let firestorePatchPreconditionsSeen = 0;
+    let forceFirestoreWriteConflict = false;
+    const { privateKey: mockSaPrivKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+    const mockSaPem = mockSaPrivKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+
+    const mockFsServer = await new Promise<http.Server>((resolve) => {
+      const s = http.createServer((req, res) => {
+        const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+        if (reqUrl.pathname === '/oauth/token') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ access_token: 'mock_fs_token', expires_in: 3600 }));
+          return;
+        }
+        const docMatch = reqUrl.pathname.match(/\/documents\/echox_system_state\/([^/]+)$/);
+        if (docMatch) {
+          const docId = decodeURIComponent(docMatch[1]);
+          if (req.method === 'GET') {
+            const stored = mockFirestoreDocs.get(docId);
+            if (!stored) {
+              res.writeHead(404, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: { status: 'NOT_FOUND', message: 'Document not found' } }));
+              return;
+            }
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(stored.data));
+            return;
+          }
+          if (req.method === 'PATCH') {
+            const chunks: Buffer[] = [];
+            req.on('data', (c) => chunks.push(c));
+            req.on('end', () => {
+              const expUpdate = reqUrl.searchParams.get('currentDocument.updateTime');
+              const expExists = reqUrl.searchParams.get('currentDocument.exists');
+              if (expUpdate || expExists !== null) {
+                firestorePatchPreconditionsSeen++;
+              }
+              if (forceFirestoreWriteConflict) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: { status: 'ABORTED', message: 'FAILED_PRECONDITION: updateTime mismatch' } }));
+                return;
+              }
+              const current = mockFirestoreDocs.get(docId);
+              if (expUpdate && current && current.updateTime !== expUpdate) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: { status: 'FAILED_PRECONDITION', message: 'updateTime mismatch' } }));
+                return;
+              }
+              if (expExists === 'false' && current) {
+                res.writeHead(409, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ error: { status: 'ALREADY_EXISTS', message: 'ALREADY_EXISTS' } }));
+                return;
+              }
+              const bodyObj = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+              const nextUpdateTime = new Date(Date.now() + mockFirestoreDocs.size + 1000).toISOString();
+              const docPayload = {
+                name: reqUrl.pathname,
+                fields: bodyObj.fields || {},
+                updateTime: nextUpdateTime,
+              };
+              mockFirestoreDocs.set(docId, { data: docPayload, updateTime: nextUpdateTime });
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify(docPayload));
+            });
+            return;
+          }
+        }
+        res.writeHead(404);
+        res.end();
+      });
+      s.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    try {
+      const mockFsAddr = mockFsServer.address();
+      if (!mockFsAddr || typeof mockFsAddr === 'string') throw new Error('Failed to bind mock Firestore port');
+      const mockFsOrigin = `http://127.0.0.1:${mockFsAddr.port}`;
+
+      // Seed mock Firestore with current vault & security doc, then enable Firestore REST mock temporarily
+      const vaultFilePath = path.join(tmpDir, 'owner_protection_vault.json');
+      const currentVaultSnapshot = JSON.parse(fs.readFileSync(vaultFilePath, 'utf8'));
+      const seedSecSnapshot = JSON.parse(fs.readFileSync(path.join(tmpDir, 'central_security_config.json'), 'utf8'));
+      const seedTs = new Date().toISOString();
+      mockFirestoreDocs.set('echox_owner_protection_vault', {
+        updateTime: seedTs,
+        data: {
+          fields: {
+            key: { stringValue: 'echox:owner_protection_vault' },
+            payloadJson: { stringValue: JSON.stringify(currentVaultSnapshot) },
+          },
+          updateTime: seedTs,
+        },
+      });
+      mockFirestoreDocs.set('echox_central_security_config', {
+        updateTime: seedTs,
+        data: {
+          fields: {
+            key: { stringValue: 'echox:central_security_config' },
+            payloadJson: { stringValue: JSON.stringify(seedSecSnapshot) },
+          },
+          updateTime: seedTs,
+        },
+      });
+
+      const mockSaJson = JSON.stringify({
+        type: 'service_account',
+        project_id: 'gen-lang-client-0499444627',
+        private_key_id: 'mock-test-key',
+        private_key: mockSaPem,
+        client_email: 'mock-sa@gen-lang-client-0499444627.iam.gserviceaccount.com',
+        token_uri: `${mockFsOrigin}/oauth/token`,
+      });
+
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = mockSaJson;
+      process.env.FIRESTORE_REST_ORIGIN = mockFsOrigin;
+      process.env.GOOGLE_OAUTH_TOKEN_URL = `${mockFsOrigin}/oauth/token`;
+      resetOwnerProtectionMemoryCacheForTest();
+
+      const preActiveKeyId = getOwnerSecurityCenterOverview(null, null).masterKeys.find((k: any) => !k.revokedAt)?.keyId;
+      assertTrue(Boolean(preActiveKeyId), 'Active Primary Device keyId present before OCC test');
+
+      // Test rollback when Firestore returns persistent 409 CONFLICT
+      const xferOccFailOpt = await createPrimaryTransferRegistrationOptions({
+        rpId,
+        label: 'Should Rollback Target',
+      });
+      assertTrue(Boolean(xferOccFailOpt.ok && xferOccFailOpt.challengeId), 'Transfer options created with Firestore OCC active');
+      assertTrue(firestorePatchPreconditionsSeen > 0, 'Firestore PATCH used currentDocument.updateTime OCC precondition');
+
+      forceFirestoreWriteConflict = true;
+      const candRollback = createSimDevice(rpId, origin);
+      const regRollbackCred = buildRegCredential(candRollback, xferOccFailOpt.options!.challenge, {
+        userVerified: true,
+        backupEligible: false,
+        backupState: false,
+      });
+      const failedXfer = await completeAtomicPrimaryDeviceTransfer({
+        challengeId: xferOccFailOpt.challengeId!,
+        attestationObject: regRollbackCred.attestationObject,
+        clientDataJSON: regRollbackCred.clientDataJSON,
+        rawId: regRollbackCred.rawId,
+        label: 'Should Rollback Target',
+        allowedOrigins: [origin],
+        userAgent: ownerPhone.userAgent,
+        ip: '10.30.1.15',
+      });
+      assertEq(failedXfer.ok, false, 'Persistent Firestore conflict aborts transfer');
+      assertEq(failedXfer.statusCode, 409, 'Persistent Firestore conflict surfaces 409');
+      const postRollbackOverview = getOwnerSecurityCenterOverview(null, null);
+      assertEq(postRollbackOverview.primaryDeviceCooldown.activePrimaryCount, 1, 'Rollback preserves strictly 1 active Primary Device');
+      assertEq(
+        postRollbackOverview.masterKeys.find((k: any) => !k.revokedAt)?.keyId,
+        preActiveKeyId,
+        'Rollback leaves previous Primary Device intact in vaultCache'
+      );
+
+      // Re-enable Firestore writes and verify concurrent Promise.all engine calls with 2 separate challenges also yield strictly 1 active key
+      forceFirestoreWriteConflict = false;
+      const xferOccWinOpt = await createPrimaryTransferRegistrationOptions({
+        rpId,
+        label: 'OCC Winner Device',
+      });
+      assertTrue(Boolean(xferOccWinOpt.ok && xferOccWinOpt.challengeId), 'OCC winner challenge issued');
+
+      const occCandA = createSimDevice(rpId, origin);
+      const occCandB = createSimDevice(rpId, origin);
+      const credOccA = buildRegCredential(occCandA, xferOccWinOpt.options!.challenge, {
+        userVerified: true,
+        backupEligible: false,
+        backupState: false,
+      });
+      const credOccB = buildRegCredential(occCandB, xferOccWinOpt.options!.challenge, {
+        userVerified: true,
+        backupEligible: false,
+        backupState: false,
+      });
+      const [occResA, occResB] = await Promise.all([
+        completeAtomicPrimaryDeviceTransfer({
+          challengeId: xferOccWinOpt.challengeId!,
+          attestationObject: credOccA.attestationObject,
+          clientDataJSON: credOccA.clientDataJSON,
+          rawId: credOccA.rawId,
+          label: 'OCC Racer A',
+          allowedOrigins: [origin],
+          userAgent: ownerPhone.userAgent,
+          ip: '10.30.1.15',
+        }),
+        completeAtomicPrimaryDeviceTransfer({
+          challengeId: xferOccWinOpt.challengeId!,
+          attestationObject: credOccB.attestationObject,
+          clientDataJSON: credOccB.clientDataJSON,
+          rawId: credOccB.rawId,
+          label: 'OCC Racer B',
+          allowedOrigins: [origin],
+          userAgent: ownerPhone.userAgent,
+          ip: '10.30.1.15',
+        }),
+      ]);
+      assertEq([occResA, occResB].filter((r) => r.ok).length, 1, 'Concurrent Firestore OCC Promise.all transfer has strictly 1 winner');
+      assertEq([occResA, occResB].filter((r) => !r.ok).length, 1, 'Concurrent Firestore OCC Promise.all transfer blocks second caller cleanly');
+      const postOccOverview = getOwnerSecurityCenterOverview(null, null);
+      assertEq(postOccOverview.primaryDeviceCooldown.activePrimaryCount, 1, 'Strictly 1 active Primary Device invariant preserved under Firestore OCC');
+
+      // Reset server back to isolated tmpDir mode cleanly for Step 17 Edge proxy test
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '';
+      process.env.FIRESTORE_REST_ORIGIN = '';
+      process.env.GOOGLE_OAUTH_TOKEN_URL = '';
+      resetOwnerProtectionMemoryCacheForTest();
+
+      // =========================================================
+      // 17. Cloudflare Edge Security Non-Bypass & Backend Routing Consistency
+      // =========================================================
+      console.log('[Stage2] 17. Cloudflare Edge security non-bypass & backend URL consistency...');
+      const edgeEnv = {
+        BACKEND_ORIGIN: baseUrl,
+        SITE_URL: 'https://niapolor.pages.dev',
+        VITE_SITE_URL: 'https://niapolor.pages.dev',
+        ENVIRONMENT: 'production',
+        FIREBASE_SERVICE_ACCOUNT_JSON: mockSaJson,
+        FIREBASE_PROJECT_ID: 'gen-lang-client-0499444627',
+        FIREBASE_FIRESTORE_DATABASE_ID: 'ai-studio-echoxstore-9e1d54e8-7960-44b2-951a-524166c61a13',
+        ECHOX_SECURITY_HMAC_SECRET: process.env.ECHOX_SECURITY_HMAC_SECRET,
+        FIRESTORE_REST_ORIGIN: mockFsOrigin,
+        GOOGLE_OAUTH_TOKEN_URL: `${mockFsOrigin}/oauth/token`,
+      };
+
+      const callEdge = async (method: string, pathname: string, headers: Record<string, string> = {}, body?: any) => {
+        const req = new Request(`https://niapolor.pages.dev${pathname}`, {
+          method,
+          headers: {
+            Origin: 'https://niapolor.pages.dev',
+            ...headers,
+            ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          },
+          body: body !== undefined ? JSON.stringify(body) : undefined,
+        });
+        const res = await edgeApiOnRequest({ request: req, env: edgeEnv });
+        const json = await res.json().catch(() => ({}));
+        return { status: res.status, data: json, headers: res.headers };
+      };
+
+      // Edge /api/health MUST proxy straight to authoritative Render backend (never spoofed by Edge)
+      const edgeHealth = await callEdge('GET', '/api/health');
+      assertEq(edgeHealth.status, 200, 'Edge /api/health returns 200 from upstream backend');
+      assertEq(edgeHealth.data.edgeMode, undefined, 'Edge /api/health reaches Render backend (no Edge interception)');
+      assertEq(edgeHealth.data.securityReady, true, 'Edge /api/health reports securityReady=true from backend');
+
+      const edgeProxyOnlyHealthRes = await edgeApiOnRequest({
+        request: new Request('https://niapolor.pages.dev/api/health', { method: 'GET' }),
+        env: {
+          BACKEND_ORIGIN: baseUrl,
+          VITE_SITE_URL: 'https://niapolor.pages.dev',
+          ENVIRONMENT: 'production',
+        },
+      });
+      const edgeProxyOnlyHealth = (await edgeProxyOnlyHealthRes.json()) as any;
+      assertEq(edgeProxyOnlyHealthRes.status, 200, 'Edge /api/health succeeds without Cloudflare HMAC/Firestore secrets');
+      assertEq(edgeProxyOnlyHealth.securityReady, true, 'Edge /api/health reports upstream backend securityReady=true');
+
+      // Authoritative Stage 2 security routes via Edge MUST proxy straight to Express backend (never return 404 or stale Edge response)
+      const edgeUnauthOverview = await callEdge('GET', '/api/owner-security/overview');
+      assertEq(edgeUnauthOverview.status, 401, 'Edge proxies GET /api/owner-security/overview to Render auth guard (401)');
+
+      const edgeUnauthIntegrity = await callEdge('GET', '/api/admin/security/integrity');
+      assertEq(edgeUnauthIntegrity.status, 401, 'Edge proxies GET /api/admin/security/integrity to Render auth guard (401)');
+
+      const edgeSysStatus = await callEdge('GET', '/api/security/systemStatus');
+      assertEq(edgeSysStatus.status, 200, 'Edge proxies GET /api/security/systemStatus cleanly');
+      assertEq(edgeSysStatus.data.hmacConfigured, true, 'Authoritative Render systemStatus reports hmacConfigured=true');
+
+      // Full authenticated Edge Stage 2 WebAuthn login -> Edge protected routes -> Edge logoutAllDevices -> 401 immediate revocation
+      const edgeAc = await callEdge('POST', '/api/security/verifyAccessCode', { 'X-Forwarded-For': '10.30.1.99' }, { code: '#FinalStage2Code2026!' });
+      assertEq(edgeAc.status, 200, 'Edge proxies verifyAccessCode to Render backend');
+
+      const edgeWebAuthnOpts = await callEdge('POST', '/api/security/webauthn-login/options', { 'X-Forwarded-For': '10.30.1.99' }, { gateToken: edgeAc.data.gateToken });
+      assertEq(edgeWebAuthnOpts.status, 200, 'Edge proxies webauthn-login/options to Render backend');
+      assertEq(edgeWebAuthnOpts.data.available, true, 'Edge webauthn-login/options reports available=true');
+
+      const activeEdgeKey = occResA.ok ? occCandA : occCandB;
+      activeEdgeKey.origin = 'https://niapolor.pages.dev';
+      const edgeWaVer = await callEdge('POST', '/api/security/webauthn-login/verify', { 'X-Forwarded-For': '10.30.1.99' }, {
+        gateToken: edgeAc.data.gateToken,
+        challengeId: edgeWebAuthnOpts.data.challengeId,
+        assertion: buildAssertion(activeEdgeKey, edgeWebAuthnOpts.data.publicKey.challenge),
+      });
+      assertEq(edgeWaVer.status, 200, 'Edge proxies Stage 2 WebAuthn login cleanly to Render backend');
+      const edgeBearer = edgeWaVer.data.sessionToken as string;
+      const edgeCsrf = edgeWaVer.data.csrfToken as string;
+
+      const edgeMeOk = await callEdge('GET', '/api/owner/me', { Authorization: `Bearer ${edgeBearer}` });
+      assertEq(edgeMeOk.status, 200, 'Edge /api/owner/me accepts active Stage 2 session');
+      assertEq(edgeMeOk.data.authenticated, true, 'Edge /api/owner/me authenticates via Render backend');
+
+      const edgeOverviewOk = await callEdge('GET', '/api/owner-security/overview', { Authorization: `Bearer ${edgeBearer}` });
+      assertEq(edgeOverviewOk.status, 200, 'Edge GET /api/owner-security/overview returns Stage 2 vault overview (200)');
+
+      const edgeIntegrityOk = await callEdge('GET', '/api/admin/security/integrity', { Authorization: `Bearer ${edgeBearer}` });
+      assertEq(edgeIntegrityOk.status, 200, 'Edge GET /api/admin/security/integrity returns integrity report (200)');
+
+      const edgeAdminStoreRes = await callEdge('GET', '/api/admin/store/state', { Authorization: `Bearer ${edgeBearer}` });
+      assertEq(edgeAdminStoreRes.status, 200, 'Edge GET /api/admin/store/state remains operational (200)');
+      assertEq(
+        edgeAdminStoreRes.data.persistenceStatus?.storageMode,
+        'cloudflare-edge+firestore',
+        'Edge /api/admin/store/state stays served by Edge Firestore runtime'
+      );
+
+      const edgeLogoutAll = await callEdge(
+        'POST',
+        '/api/security/logoutAllDevices',
+        { Authorization: `Bearer ${edgeBearer}`, 'X-CSRF-Token': edgeCsrf },
+        {}
+      );
+      assertEq(edgeLogoutAll.status, 200, 'Edge proxies logoutAllDevices to Render backend');
+
+      const edgeMeAfterRevoke = await callEdge('GET', '/api/owner/me', { Authorization: `Bearer ${edgeBearer}` });
+      assertEq(edgeMeAfterRevoke.status, 401, 'Edge /api/owner/me immediately rejects revoked session (401)');
+
+      const edgeOverviewAfterRevoke = await callEdge('GET', '/api/owner-security/overview', { Authorization: `Bearer ${edgeBearer}` });
+      assertEq(edgeOverviewAfterRevoke.status, 401, 'Edge /api/owner-security/overview rejects revoked session (401)');
+
+      // Non-security Edge storefront route remains functional directly on Edge
+      const edgeStoreRes = await callEdge('GET', '/api/store/state');
+      assertEq(edgeStoreRes.status, 200, 'Edge storefront /api/store/state remains operational (200)');
+      assertTrue(Array.isArray(edgeStoreRes.data.products) && edgeStoreRes.data.products.length > 0, 'Edge /api/store/state returns products');
+      assertEq(edgeStoreRes.data.updatedAt, new Date(0).toISOString(), 'Edge /api/store/state served directly by Edge Firestore');
+
+      // Verify static repo backend consistency across Cloudflare/Render config files
+      const repoRoot = process.cwd();
+      for (const rel of [
+        'wrangler.toml',
+        'render.yaml',
+        'functions/api/[[path]].ts',
+        'functions/_lib/firestoreEdge.ts',
+        'functions/sitemap.xml.ts',
+        'functions/_middleware.ts',
+        'public/_headers',
+        '.env.example',
+      ]) {
+        const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        assertTrue(!text.includes('echox-store.onrender.com'), `${rel} has zero stale echox-store.onrender.com references`);
+        assertTrue(text.includes('https://echox-store-final.onrender.com'), `${rel} references authoritative https://echox-store-final.onrender.com`);
+      }
+
+      // Silence unused warning reference check
+      assertTrue(Boolean(winnerKey.credentialId), 'Winner device credential verified');
+    } finally {
+      await new Promise<void>((resolve) => mockFsServer.close(() => resolve()));
+    }
+
+    console.log('✅ ALL STAGE 2 ARCHITECTURE CHECKS + CONCURRENCY + EDGE NON-BYPASS PASSED (17/17)!');
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));

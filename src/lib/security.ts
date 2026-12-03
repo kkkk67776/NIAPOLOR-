@@ -539,6 +539,7 @@ async function fetchSecurityPostWithWakeRetry(
 export async function verifyAccessCodeServer(code: string): Promise<{
   success: boolean;
   gateToken?: string;
+  webauthnLoginAvailable?: boolean;
   lockedOut?: boolean;
   remainingSeconds?: number;
   attemptsLeft?: number;
@@ -552,6 +553,9 @@ export async function verifyAccessCodeServer(code: string): Promise<{
     if (res.status >= 500 || res.status === 429 || res.status === 401 || res.status === 400) {
       return {
         success: false,
+        lockedOut: Boolean(data?.lockedOut),
+        remainingSeconds: typeof data?.remainingSeconds === 'number' ? data.remainingSeconds : undefined,
+        attemptsLeft: typeof data?.attemptsLeft === 'number' ? data.attemptsLeft : undefined,
         httpStatus: res.status,
         error: typeof data?.error === 'string' ? data.error : undefined,
       };
@@ -562,6 +566,7 @@ export async function verifyAccessCodeServer(code: string): Promise<{
     return {
       success: Boolean(data.success),
       gateToken: typeof data.gateToken === 'string' ? data.gateToken : undefined,
+      webauthnLoginAvailable: typeof data.webauthnLoginAvailable === 'boolean' ? data.webauthnLoginAvailable : undefined,
       httpStatus: res.status
     };
   } catch {
@@ -572,6 +577,8 @@ export async function verifyAccessCodeServer(code: string): Promise<{
 export async function verifyWebAuthnAutoLoginServer(): Promise<{
   success: boolean;
   available?: boolean;
+  canRetry?: boolean;
+  gateExpired?: boolean;
   fallbackReason?: string;
   riskAssessment?: RiskAssessmentSummary;
   error?: string;
@@ -580,12 +587,13 @@ export async function verifyWebAuthnAutoLoginServer(): Promise<{
     const gateToken = getPendingVaultGateToken();
     const reauthToken = !gateToken ? lastReauthSessionToken : null;
     if (!gateToken && !reauthToken) {
-      return { success: false, available: false, fallbackReason: 'NO_GATE_TOKEN' };
-    }
-
-    const support = await checkMasterKeyPlatformSupport();
-    if (!support.webauthnSupported) {
-      return { success: false, available: false, fallbackReason: 'WEBAUTHN_UNSUPPORTED' };
+      return {
+        success: false,
+        available: false,
+        canRetry: false,
+        gateExpired: true,
+        fallbackReason: 'NO_GATE_TOKEN',
+      };
     }
 
     const { res: optRes, data: optData } = await fetchSecurityPostWithWakeRetry(
@@ -596,11 +604,53 @@ export async function verifyWebAuthnAutoLoginServer(): Promise<{
       }
     );
 
-    if (!optRes.ok || !optData.success || !optData.available || !optData.challengeId) {
+    if (optRes.status === 403) {
       return {
         success: false,
         available: false,
-        fallbackReason: String(optData?.reason || optData?.error || 'WEBAUTHN_UNAVAILABLE'),
+        canRetry: false,
+        gateExpired: true,
+        fallbackReason: 'GATE_TOKEN_EXPIRED',
+        error: typeof optData?.error === 'string' ? optData.error : undefined,
+      };
+    }
+
+    if (!optRes.ok || !optData.success) {
+      return {
+        success: false,
+        available: false,
+        canRetry: optRes.status !== 429,
+        fallbackReason: String(optData?.reason || optData?.error || `WEBAUTHN_OPTIONS_HTTP_${optRes.status}`),
+        error: typeof optData?.error === 'string' ? optData.error : undefined,
+      };
+    }
+
+    if (!optData.available || !optData.challengeId) {
+      return {
+        success: false,
+        available: false,
+        canRetry: false,
+        fallbackReason: String(optData?.reason || 'NO_ACTIVE_PRIMARY_DEVICE'),
+      };
+    }
+
+    const support = await checkMasterKeyPlatformSupport();
+    if (!support.webauthnSupported) {
+      return {
+        success: false,
+        available: false,
+        canRetry: false,
+        fallbackReason: 'WEBAUTHN_UNSUPPORTED',
+        error: support.reasonIfUnsupported,
+      };
+    }
+    if (!support.platformAuthenticatorAvailable) {
+      return {
+        success: false,
+        available: false,
+        canRetry: false,
+        fallbackReason: 'PLATFORM_AUTHENTICATOR_UNAVAILABLE',
+        error: support.reasonIfUnsupported,
       };
     }
 
@@ -608,10 +658,19 @@ export async function verifyWebAuthnAutoLoginServer(): Promise<{
     try {
       assertion = await signMasterKeyChallenge(optData as ServerRequestOptionsPayload);
     } catch (err: any) {
+      const errName = typeof err?.name === 'string' ? err.name : '';
+      const fallbackReason =
+        errName === 'NotAllowedError'
+          ? 'WEBAUTHN_CANCELLED_OR_TIMEOUT'
+          : errName === 'NotSupportedError'
+          ? 'WEBAUTHN_NOT_SUPPORTED'
+          : 'WEBAUTHN_CLIENT_FAILED';
       return {
         success: false,
         available: true,
-        fallbackReason: err?.message || 'WEBAUTHN_CANCELLED_OR_FAILED',
+        canRetry: errName !== 'NotSupportedError',
+        fallbackReason,
+        error: typeof err?.message === 'string' ? err.message : undefined,
       };
     }
 
@@ -638,20 +697,37 @@ export async function verifyWebAuthnAutoLoginServer(): Promise<{
       return {
         success: true,
         available: true,
+        canRetry: false,
         riskAssessment: verData.riskAssessment,
+      };
+    }
+
+    if (verRes.status === 403 && !verData?.fallbackToPin) {
+      return {
+        success: false,
+        available: false,
+        canRetry: false,
+        gateExpired: true,
+        fallbackReason: 'GATE_TOKEN_EXPIRED',
+        error: typeof verData?.error === 'string' ? verData.error : undefined,
       };
     }
 
     return {
       success: false,
       available: true,
-      fallbackReason: String(verData?.error || `HTTP_${verRes.status}`),
+      canRetry: verRes.status !== 429,
+      fallbackReason:
+        verRes.status === 429
+          ? 'WEBAUTHN_RATE_LIMITED'
+          : String(verData?.error || `WEBAUTHN_VERIFY_HTTP_${verRes.status}`),
       error: typeof verData?.error === 'string' ? verData.error : undefined,
     };
   } catch (err: any) {
     return {
       success: false,
       available: false,
+      canRetry: false,
       fallbackReason: err?.message || 'WEBAUTHN_EXCEPTION',
     };
   }

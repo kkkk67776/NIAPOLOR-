@@ -95,7 +95,7 @@ async function run(): Promise<void> {
     );
 
     const prodHdrRes = await fetch(`${baseUrl}/api/store/state`, {
-      headers: { 'x-forwarded-host': 'echox-store.onrender.com' },
+      headers: { 'x-forwarded-host': 'echox-store-final.onrender.com' },
     });
     assertEq(prodHdrRes.headers.get('x-frame-options'), 'SAMEORIGIN', 'Production host enforces X-Frame-Options: SAMEORIGIN');
     assertTrue(
@@ -127,7 +127,7 @@ async function run(): Promise<void> {
 
     // 1b. Production Host with forged X-Forwarded-Host + forged Referer + forged Origin MUST keep SAMEORIGIN
     const prodSpoofRes = await rawHttpGet({
-      Host: 'echox-store.onrender.com',
+      Host: 'echox-store-final.onrender.com',
       'X-Forwarded-Host': 'ais-dev-fake.europe-west2.run.app',
       Referer: 'https://evil.com/?aistudio.google.com',
       Origin: 'https://evil.com/?aistudio.google.com',
@@ -156,7 +156,7 @@ async function run(): Promise<void> {
           headers: {
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(body),
-            Host: 'echox-store.onrender.com',
+            Host: 'echox-store-final.onrender.com',
             'X-Forwarded-Proto': 'https',
             'X-Forwarded-Host': 'ais-dev-fake.europe-west2.run.app',
             'X-Forwarded-For': '198.51.100.11',

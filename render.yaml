@@ -1,6 +1,7 @@
+# Authoritative Render Backend Service: https://echox-store-final.onrender.com
 services:
   - type: web
-    name: echoxstore
+    name: echox-store-final
     runtime: node
     plan: free
     buildCommand: npm install && npm run build
@@ -10,7 +11,13 @@ services:
       - key: NODE_ENV
         value: production
       - key: SITE_URL
-        value: https://echox-store.onrender.com
+        value: https://niapolor.pages.dev
+      - key: VITE_SITE_URL
+        value: https://niapolor.pages.dev
+      - key: FIREBASE_PROJECT_ID
+        value: gen-lang-client-0499444627
+      - key: FIREBASE_FIRESTORE_DATABASE_ID
+        value: ai-studio-echoxstore-9e1d54e8-7960-44b2-951a-524166c61a13
       - key: ECHOX_SECURITY_HMAC_SECRET
         generateValue: true
       - key: FIREBASE_SERVICE_ACCOUNT_JSON

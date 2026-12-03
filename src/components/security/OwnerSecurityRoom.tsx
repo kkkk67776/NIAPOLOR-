@@ -7,7 +7,6 @@ import {
   RefreshCw,
   LayoutDashboard,
   Fingerprint,
-  Smartphone,
   Mail,
   KeyRound,
   Loader2,
@@ -22,6 +21,7 @@ import {
   checkServerSession,
   getAuthorizedOwnerEmail,
   getAdminAuthHeaders,
+  verifyAccessCodeServer,
   verifyWebAuthnAutoLoginServer,
   verifyPinServer,
   updatePinServer,
@@ -47,7 +47,14 @@ const EMAILJS_PUBLIC_KEY = import.meta.env.VITE_EMAILJS_PUBLIC_KEY || 'YOUR_PUBL
 
 const SESSION_DURATION = 15 * 60 * 1000;
 
-type VaultModalView = 'pin' | 'change_pin' | 'awaiting_approval' | 'phone_queue' | 'recovery';
+type VaultModalView =
+  | 'access_code'
+  | 'webauthn'
+  | 'pin'
+  | 'change_pin'
+  | 'awaiting_approval'
+  | 'phone_queue'
+  | 'recovery';
 
 interface OwnerSecurityRoomProps {
   onUnlockSuccess?: () => void;
@@ -58,8 +65,9 @@ interface OwnerSecurityRoomProps {
 export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOpenNonce = 0 }: OwnerSecurityRoomProps) {
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [modalView, setModalView] = useState<VaultModalView>('pin');
+  const [modalView, setModalView] = useState<VaultModalView>('access_code');
 
+  const [accessCodeInput, setAccessCodeInput] = useState('');
   const [pin, setPin] = useState<string[]>(['', '', '', '', '', '']);
   const [confirmPin, setConfirmPin] = useState<string[]>(['', '', '', '', '', '']);
   const [oldPin, setOldPin] = useState<string[]>(['', '', '', '', '', '']);
@@ -86,6 +94,9 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
   const [trustDeviceLabel, setTrustDeviceLabel] = useState('');
   const approvalPollRef = useRef<number | null>(null);
   const autoWebAuthnInFlightRef = useRef(false);
+  const webauthnAttemptedRef = useRef(false);
+  const [webauthnAttempted, setWebauthnAttempted] = useState(false);
+  const [webauthnCanRetry, setWebauthnCanRetry] = useState(false);
   const [webauthnFallbackReason, setWebauthnFallbackReason] = useState('');
 
   // PIN Change Master Key Step-Up state
@@ -125,16 +136,40 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     }
   };
 
-  const openModal = (view: VaultModalView = 'pin', initialError = '') => {
+  const formatWebAuthnFallbackNotice = (reason?: string, explicitError?: string): string => {
+    switch (reason) {
+      case 'NO_ACTIVE_PRIMARY_DEVICE':
+        return 'لا يوجد جهاز رئيسي نشط بـ Passkey مسجل بعد. تم التحويل إلى رمز الـ PIN البديل مع تسجيل الحدث.';
+      case 'WEBAUTHN_UNSUPPORTED':
+      case 'WEBAUTHN_NOT_SUPPORTED':
+        return 'المتصفح أو الجهاز الحالي لا يدعم مصادقة Passkey التلقائية. تم التحويل إلى رمز الـ PIN البديل.';
+      case 'PLATFORM_AUTHENTICATOR_UNAVAILABLE':
+        return 'مُصادق الجهاز المحلي غير متاح حالياً للتحقق التلقائي. تم التحويل إلى رمز الـ PIN البديل.';
+      case 'WEBAUTHN_CANCELLED_OR_TIMEOUT':
+        return 'تم إلغاء مطالبة Passkey أو انتهت مهلته. يمكنك إعادة المحاولة أو الدخول عبر رمز الـ PIN البديل.';
+      default:
+        return explicitError || 'تعذر إكمال التحقق التلقائي عبر Passkey. تم التحويل إلى رمز الـ PIN البديل.';
+    }
+  };
+
+  const openModal = (view: VaultModalView = 'access_code', initialError = '') => {
     stopPolling();
     setIsModalOpen(true);
     setModalView(view);
     setError(initialError);
     setSuccessMsg('');
+    setAccessCodeInput('');
     setPin(['', '', '', '', '', '']);
     setConfirmPin(['', '', '', '', '', '']);
     setOldPin(['', '', '', '', '', '']);
     setPinChangeRemoteChallenge(null);
+
+    if (view === 'access_code') {
+      webauthnAttemptedRef.current = false;
+      setWebauthnAttempted(false);
+      setWebauthnCanRetry(false);
+      setWebauthnFallbackReason('');
+    }
 
     if (view === 'recovery') {
       void fetchPublicRecoveryStatus().then((st) => {
@@ -142,7 +177,11 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       });
     }
 
-    if (view === 'pin' || view === 'change_pin') {
+    if (view === 'access_code') {
+      setTimeout(() => {
+        document.getElementById('vault-access-code-input')?.focus();
+      }, 150);
+    } else if (view === 'pin' || view === 'change_pin') {
       setTimeout(() => {
         const firstInputId = view === 'change_pin' ? 'old-pin-0' : 'pin-0';
         document.getElementById(firstInputId)?.focus();
@@ -151,23 +190,65 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
   };
 
   const openVaultWithAutoWebAuthn = async (fallbackInitialError = '') => {
+    if (!hasPendingVaultGateToken()) {
+      openModal('access_code', fallbackInitialError);
+      return;
+    }
     if (autoWebAuthnInFlightRef.current) return;
     autoWebAuthnInFlightRef.current = true;
+    stopPolling();
+    setIsModalOpen(true);
+    setModalView('webauthn');
+    setError('');
+    setSuccessMsg('');
+    setLoading(true);
+    webauthnAttemptedRef.current = false;
+    setWebauthnAttempted(false);
+    setWebauthnCanRetry(false);
+
+    let gateExpired = false;
+    let fallbackReason = 'WEBAUTHN_FALLBACK';
+    let fallbackError: string | undefined;
+    let canRetry = false;
+
     try {
       const autoRes = await verifyWebAuthnAutoLoginServer();
       if (autoRes.success) {
+        webauthnAttemptedRef.current = true;
+        setWebauthnAttempted(true);
         setWebauthnFallbackReason('');
+        setWebauthnCanRetry(false);
+        setLoading(false);
         sendEmailAlert('دخول فوري عبر WebAuthn', 'تم فتح مركز التحكم تلقائياً بالبصمة دون طلب PIN.');
         unlockVault();
         return;
       }
-      setWebauthnFallbackReason(autoRes.fallbackReason || 'WEBAUTHN_FALLBACK');
+      gateExpired = Boolean(autoRes.gateExpired);
+      fallbackReason = autoRes.fallbackReason || 'WEBAUTHN_FALLBACK';
+      fallbackError = autoRes.error;
+      canRetry = Boolean(autoRes.canRetry);
     } catch {
-      setWebauthnFallbackReason('WEBAUTHN_EXCEPTION');
+      fallbackReason = 'WEBAUTHN_EXCEPTION';
+      canRetry = true;
     } finally {
       autoWebAuthnInFlightRef.current = false;
+      setLoading(false);
     }
-    openModal('pin', fallbackInitialError);
+
+    if (gateExpired) {
+      clearPendingVaultGateToken();
+      openModal(
+        'access_code',
+        fallbackError || 'انتهت صلاحية شيفرة الوصول السرية. يرجى إدخالها مجدداً للمتابعة.'
+      );
+      return;
+    }
+
+    webauthnAttemptedRef.current = true;
+    setWebauthnAttempted(true);
+    setWebauthnFallbackReason(fallbackReason);
+    setWebauthnCanRetry(canRetry);
+    openModal('pin', fallbackInitialError || formatWebAuthnFallbackNotice(fallbackReason, fallbackError));
   };
 
   useEffect(() => {
@@ -234,9 +315,22 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
         if (onUnlockSuccess) onUnlockSuccess();
       } else if (hasPendingVaultGateToken()) {
         void openVaultWithAutoWebAuthn();
+      } else {
+        openModal('access_code');
       }
     }
   }, [vaultOpenNonce, isUnlocked]);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    if (modalView === 'pin') {
+      if (!hasPendingVaultGateToken()) {
+        openModal('access_code');
+      } else if (!webauthnAttemptedRef.current && !autoWebAuthnInFlightRef.current) {
+        void openVaultWithAutoWebAuthn();
+      }
+    }
+  }, [isModalOpen, modalView]);
 
   useEffect(() => {
     const handleOpenVaultEvent = () => {
@@ -244,6 +338,8 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
         if (onUnlockSuccess) onUnlockSuccess();
       } else if (hasPendingVaultGateToken()) {
         void openVaultWithAutoWebAuthn();
+      } else {
+        openModal('access_code');
       }
     };
     const handleOpenRecoveryEvent = () => {
@@ -257,7 +353,11 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       wasUnlockedRef.current = false;
       setIsUnlocked(false);
       if (hadActiveSession) {
-        openModal('pin', 'انتهت جلسة الخادم (أو أُعيد تشغيل الخادم). أدخل رمز الـ PIN لتنشيط الجلسة ومتابعة التعديل.');
+        clearOwnerSecuritySession();
+        openModal(
+          'access_code',
+          'انتهت جلسة الخادم (أو أُعيد تشغيل الخادم). يرجى إدخال شيفرة الوصول السرية ثم تأكيد Passkey لمتابعة التعديل.'
+        );
       }
     };
     window.addEventListener('open_echox_vault', handleOpenVaultEvent);
@@ -309,19 +409,25 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     const cleaned = value.replace(/\D/g, '').slice(-1);
 
     if (targetType === 'old') {
-      const arr = [...oldPin];
-      arr[index] = cleaned;
-      setOldPin(arr);
+      setOldPin((prev) => {
+        const arr = [...prev];
+        arr[index] = cleaned;
+        return arr;
+      });
       if (cleaned && index < 5) document.getElementById(`old-pin-${index + 1}`)?.focus();
     } else if (targetType === 'confirm') {
-      const arr = [...confirmPin];
-      arr[index] = cleaned;
-      setConfirmPin(arr);
+      setConfirmPin((prev) => {
+        const arr = [...prev];
+        arr[index] = cleaned;
+        return arr;
+      });
       if (cleaned && index < 5) document.getElementById(`pin-conf-${index + 1}`)?.focus();
     } else {
-      const arr = [...pin];
-      arr[index] = cleaned;
-      setPin(arr);
+      setPin((prev) => {
+        const arr = [...prev];
+        arr[index] = cleaned;
+        return arr;
+      });
       if (cleaned && index < 5) document.getElementById(`pin-${index + 1}`)?.focus();
     }
   };
@@ -440,7 +546,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
                   setPinChangeRemoteChallenge(null);
                   setSuccessMsg(retryRes.message || 'تم تغيير رمز الحماية بنجاح بعد موافقة المفتاح الرئيسي ✓');
                   setTimeout(() => {
-                    setModalView('pin');
+                    setModalView('access_code');
                     setIsModalOpen(false);
                   }, 1100);
                 } else {
@@ -469,7 +575,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       sendEmailAlert('تغيير رمز الحماية', 'تم تغيير رمز PIN لمركز التحكم بنجاح.');
 
       setTimeout(() => {
-        setModalView('pin');
+        setModalView('access_code');
         setIsModalOpen(false);
       }, 1000);
       return;
@@ -484,8 +590,8 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     setLoading(true);
     setError('');
     const serverResult = await verifyPinServer(enteredPin, {
-      webauthnFallbackUsed: Boolean(webauthnFallbackReason),
-      webauthnFallbackReason: webauthnFallbackReason || undefined,
+      webauthnFallbackUsed: true,
+      webauthnFallbackReason: webauthnFallbackReason || 'WEBAUTHN_FALLBACK',
     });
 
     if (serverResult.requiresMasterKeyApproval && serverResult.approvalId && serverResult.pollSecret && serverResult.challenge) {
@@ -521,11 +627,11 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
         sendEmailAlert('تنبيه أمني خطير', `محاولات فاشلة متكررة (${newAttempts} محاولات).`);
         setError(serverResult.error || 'تم تجاوز الحد المسموح. تم تجميد البوابة لمدة 30 ثانية.');
       } else if (serverResult.httpStatus === 403 && !serverResult.attemptsLeft && /الشيفرة|انتهت صلاحية|البوابة السرية/.test(serverResult.error || '')) {
-        setError(serverResult.error || 'انتهت صلاحية بوابة الدخول، سيتم العودة لإدخال الشيفرة السرية في البحث.');
-        setTimeout(() => {
-          clearPendingVaultGateToken();
-          setIsModalOpen(false);
-        }, 2200);
+        clearPendingVaultGateToken();
+        openModal(
+          'access_code',
+          serverResult.error || 'انتهت صلاحية شيفرة الوصول السرية، يرجى إدخالها مجدداً للمتابعة.'
+        );
       } else {
         setError(
           serverResult.error ||
@@ -534,6 +640,40 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       }
     }
     setLoading(false);
+  };
+
+  const handleAccessCodeSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    if (lockoutTime > 0 || loading) return;
+    const trimmed = accessCodeInput.trim();
+    if (trimmed.length < 3) {
+      setError('يرجى إدخال شيفرة الوصول السرية كاملة.');
+      triggerShake();
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    setSuccessMsg('');
+    const res = await verifyAccessCodeServer(trimmed);
+    setAccessCodeInput('');
+    setLoading(false);
+
+    if (!res.success || !res.gateToken) {
+      triggerShake();
+      if (res.lockedOut) {
+        setLockoutTime(res.remainingSeconds || 30);
+        setError(res.error || 'تم تجميد بوابة شيفرة الوصول مؤقتاً. يرجى الانتظار.');
+      } else {
+        setError(res.error || 'شيفرة الوصول السرية غير صحيحة.');
+      }
+      setTimeout(() => {
+        document.getElementById('vault-access-code-input')?.focus();
+      }, 60);
+      return;
+    }
+
+    await openVaultWithAutoWebAuthn();
   };
 
   const handleDirectSignWithThisPhone = async () => {
@@ -704,7 +844,12 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     wasUnlockedRef.current = true;
     setIsUnlocked(true);
     setIsModalOpen(false);
-    setModalView('pin');
+    setModalView('access_code');
+    setAccessCodeInput('');
+    webauthnAttemptedRef.current = false;
+    setWebauthnAttempted(false);
+    setWebauthnCanRetry(false);
+    setWebauthnFallbackReason('');
 
     const sessionPayload = {
       unlocked: true,
@@ -804,8 +949,8 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
       >
         <div className="flex flex-col items-center mb-5 text-center">
           <div className="w-12 h-12 rounded-2xl bg-[#F59E0B]/10 border border-[#F59E0B]/30 flex items-center justify-center text-[#F59E0B] mb-3 shadow-inner">
-            {modalView === 'phone_queue' || modalView === 'awaiting_approval' ? (
-              <Fingerprint className="w-6 h-6" />
+            {modalView === 'webauthn' || modalView === 'phone_queue' || modalView === 'awaiting_approval' ? (
+              <Fingerprint className={`w-6 h-6 ${modalView === 'webauthn' ? 'animate-pulse' : ''}`} />
             ) : modalView === 'recovery' ? (
               <KeyRound className="w-6 h-6" />
             ) : (
@@ -814,7 +959,11 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
           </div>
           <h2 className="text-lg font-bold tracking-wider text-white">NIAPOLOR VAULT</h2>
           <p className="text-xs text-gray-400 mt-1">
-            {modalView === 'change_pin'
+            {modalView === 'access_code'
+              ? 'الخطوة 1 من 2 · أدخل شيفرة الوصول السرية للمتابعة'
+              : modalView === 'webauthn'
+              ? 'الخطوة 2 من 2 · التحقق التلقائي عبر Passkey الجهاز'
+              : modalView === 'change_pin'
               ? 'تغيير رمز الـ PIN الحالي'
               : modalView === 'awaiting_approval'
               ? 'تأكيد الجهاز عبر المفتاح الرئيسي (Samsung Galaxy A05)'
@@ -822,13 +971,75 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
               ? 'وضع الهاتف الرئيسي: الموافقة التشفيرية على الأجهزة'
               : modalView === 'recovery'
               ? 'استعادة الملكية الطارئة المستقلة (Owner Recovery)'
-              : 'أدخل رمز الـ PIN السري للمتابعة إلى مركز التحكم'}
+              : 'مسار بديل · أدخل رمز الـ PIN السري للمتابعة إلى مركز التحكم'}
           </p>
         </div>
 
-        {/* VIEW 1 & 2: PIN Entry or PIN Change */}
-        {(modalView === 'pin' || modalView === 'change_pin') && (
+        {/* STEP 1: Secret Access Code */}
+        {modalView === 'access_code' && (
+          <form onSubmit={(e) => void handleAccessCodeSubmit(e)} className="space-y-4">
+            <div className="p-3 rounded-xl bg-white/5 border border-white/10 text-[11px] text-gray-300 leading-relaxed text-center">
+              يبدأ الدخول الآمن بالتحقق من <strong className="text-white">شيفرة الوصول السرية</strong> ثم فتح مطالبة
+              <strong className="text-[#F59E0B]"> Passkey / قفل الجهاز الرسمي </strong>
+              تلقائياً للوصول المباشر إلى مركز التحكم.
+            </div>
+            <div>
+              <label htmlFor="vault-access-code-input" className="block text-xs font-semibold text-gray-400 mb-2 text-center">
+                شيفرة الوصول السرية (Secret Access Code)
+              </label>
+              <input
+                id="vault-access-code-input"
+                type="password"
+                autoComplete="off"
+                dir="ltr"
+                value={accessCodeInput}
+                disabled={lockoutTime > 0 || loading}
+                onChange={(e) => setAccessCodeInput(e.target.value)}
+                placeholder="أدخل شيفرة الوصول السرية..."
+                className="w-full h-11 px-4 text-center text-sm font-mono bg-[#111118] border border-white/15 rounded-xl focus:border-[#F59E0B] outline-none text-[#F59E0B] shadow-inner"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={loading || lockoutTime > 0}
+              className="w-full py-3 rounded-xl bg-[#F59E0B] text-black font-bold text-sm hover:bg-[#F59E0B]/90 disabled:opacity-50 transition shadow-lg shadow-[#F59E0B]/20 cursor-pointer flex items-center justify-center gap-2"
+            >
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Lock className="w-4 h-4" />}
+              <span>{loading ? 'جاري التحقق عبر الخادم...' : 'تحقق من الشيفرة والمتابعة بـ Passkey'}</span>
+            </button>
+          </form>
+        )}
+
+        {/* STEP 2: Automatic Genuine WebAuthn Passkey Verification */}
+        {modalView === 'webauthn' && (
+          <div className="space-y-4" data-testid="vault-webauthn-stage">
+            <div className="p-5 rounded-xl bg-white/5 border border-[#F59E0B]/30 text-center space-y-3">
+              <div className="flex items-center justify-center gap-2 text-[#F59E0B]">
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span className="text-xs font-bold">جارٍ تشغيل التحقق البيومتري التلقائي عبر WebAuthn...</span>
+              </div>
+              <p className="text-[11px] text-gray-300 leading-relaxed">
+                أكمل مطالبة <strong className="text-white">Passkey</strong> عبر نظام جهازك (مثل نمط قفل الشاشة في Samsung Galaxy A05 / Android 15) للدخول مباشرة إلى مركز التحكم دون طلب رمز PIN.
+              </p>
+              <p className="text-[10px] text-gray-400">
+                في حال تعذر أو إلغاء Passkey فقط، سيتم تحويلك تلقائياً إلى شاشة رمز PIN البديلة.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* STEP 3B FALLBACK (or Change PIN): PIN Entry */}
+        {((modalView === 'pin' && webauthnAttempted) || modalView === 'change_pin') && (
           <div className="space-y-4">
+            {modalView === 'pin' && (
+              <div
+                data-testid="vault-pin-fallback-banner"
+                className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 leading-relaxed text-center"
+              >
+                مسار الدخول الاحتياطي: يتم عرض رمز الـ PIN فقط بعد تعذر أو إلغاء مصادقة Passkey التلقائية ويُسجَّل ذلك أمنياً كـ <span className="font-mono font-bold">PIN_FALLBACK_USED</span>.
+              </div>
+            )}
+
             {modalView === 'change_pin' && (
               <div>
                 <label className="block text-xs font-semibold text-gray-400 mb-2 text-center">الرمز القديم</label>
@@ -852,7 +1063,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
 
             <div>
               <label className="block text-xs font-semibold text-gray-400 mb-2 text-center">
-                {modalView === 'change_pin' ? 'الرمز الجديد' : 'رمز الـ PIN'}
+                {modalView === 'change_pin' ? 'الرمز الجديد' : 'رمز الـ PIN البديل'}
               </label>
               <div className="flex justify-center gap-2" dir="ltr">
                 {pin.map((digit, idx) => (
@@ -906,26 +1117,33 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
               onClick={() => void handleConfirmSubmit()}
               className="w-full mt-5 py-3 rounded-xl bg-[#F59E0B] text-black font-bold text-sm hover:bg-[#F59E0B]/90 disabled:opacity-50 transition shadow-lg shadow-[#F59E0B]/20 cursor-pointer"
             >
-              {loading ? 'جاري التحقق عبر الخادم...' : modalView === 'change_pin' ? 'تأكيد وتغيير الرمز' : 'تأكيد ودخول'}
+              {loading ? 'جاري التحقق عبر الخادم...' : modalView === 'change_pin' ? 'تأكيد وتغيير الرمز' : 'تأكيد الدخول بالـ PIN البديل'}
             </button>
 
             {modalView === 'pin' && (
               <div className="pt-2 flex flex-col gap-2 border-t border-white/10">
+                {webauthnCanRetry && hasPendingVaultGateToken() && (
+                  <button
+                    type="button"
+                    disabled={loading}
+                    onClick={() => void openVaultWithAutoWebAuthn()}
+                    className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-[#F59E0B]/30 text-xs font-semibold text-[#F59E0B] flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    <Fingerprint className="w-3.5 h-3.5" />
+                    <span>إعادة محاولة التحقق عبر Passkey</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => openModal('phone_queue')}
-                  className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-gray-200 flex items-center justify-center gap-2 cursor-pointer"
+                  disabled={loading}
+                  onClick={() => {
+                    clearPendingVaultGateToken();
+                    openModal('access_code');
+                  }}
+                  className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-gray-300 flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Smartphone className="w-3.5 h-3.5 text-[#F59E0B]" />
-                  <span>وضع الهاتف الرئيسي: الموافقة على جهاز معلق</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openModal('recovery')}
-                  className="w-full py-2 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-amber-400 flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>استعادة ملكية المالك الطارئة (فقدان الجهاز أو الرمز)</span>
+                  <Lock className="w-3.5 h-3.5 text-gray-400" />
+                  <span>العودة لإدخال شيفرة الوصول السرية</span>
                 </button>
               </div>
             )}
@@ -1193,18 +1411,16 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
         )}
 
         <div className="mt-5 flex items-center justify-between text-xs pt-2 border-t border-white/5">
-          {modalView !== 'pin' && modalView !== 'change_pin' ? (
+          {modalView === 'awaiting_approval' ? (
             <button
               type="button"
               onClick={() => {
-                stopPolling();
-                setModalView('pin');
-                setError('');
-                setSuccessMsg('');
+                clearPendingVaultGateToken();
+                openModal('access_code');
               }}
               className="text-[#F59E0B] hover:underline cursor-pointer"
             >
-              العودة لشاشة PIN
+              العودة لبداية الدخول
             </button>
           ) : (
             <span />
@@ -1214,6 +1430,12 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
             onClick={() => {
               stopPolling();
               setIsModalOpen(false);
+              setModalView('access_code');
+              setAccessCodeInput('');
+              webauthnAttemptedRef.current = false;
+              setWebauthnAttempted(false);
+              setWebauthnCanRetry(false);
+              setWebauthnFallbackReason('');
               clearPendingVaultGateToken();
             }}
             className="text-gray-400 hover:text-white transition cursor-pointer"
