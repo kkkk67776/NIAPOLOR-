@@ -727,7 +727,7 @@ export class Stage1FirestoreClient {
     options?: { expectedUpdateTime?: string; createOnly?: boolean }
   ): Promise<Stage1FirestoreWriteResult> {
     const resolved = await this.validateCredentials();
-    if (!resolved.persistence.durable) {
+    if (!resolved.persistence.cloudEnabled && !resolved.persistence.durable) {
       return {
         ok: false,
         kind: 'rejected_ephemeral',
@@ -1061,7 +1061,7 @@ export class Stage1SecurityService {
 
     const loadTask = (async (): Promise<Stage1CentralSecurityConfig> => {
       const credCheck = await this.firestore.validateCredentials();
-      if (!credCheck.persistence.durable) {
+      if (!credCheck.persistence.cloudEnabled && !credCheck.persistence.durable) {
         throw new Stage1SecurityError(
           503,
           'EPHEMERAL_STORAGE_REJECTED',
@@ -1188,7 +1188,7 @@ export class Stage1SecurityService {
     options?: { createOnly?: boolean }
   ): Promise<Stage1FirestoreWriteResult> {
     const credCheck = await this.firestore.validateCredentials();
-    if (!credCheck.persistence.durable) {
+    if (!credCheck.persistence.cloudEnabled && !credCheck.persistence.durable) {
       throw new Stage1SecurityError(
         503,
         'EPHEMERAL_STORAGE_REJECTED',
@@ -1249,7 +1249,7 @@ export class Stage1SecurityService {
     if (!this.inflightStatusProbe) {
       this.inflightStatusProbe = (async () => {
         const credCheck = await this.firestore.validateCredentials();
-        if (!credCheck.persistence.durable) {
+        if (!credCheck.persistence.cloudEnabled && !credCheck.persistence.durable) {
           return {
             storageHealthy: false,
             storageKind: 'unconfigured' as FirestoreReadStatusKind,

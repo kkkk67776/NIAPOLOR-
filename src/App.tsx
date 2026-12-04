@@ -20,8 +20,25 @@ import { OfflineBanner } from './components/OfflineBanner';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
 import { CheckCircle2, AlertCircle, X, WifiOff, RefreshCw } from 'lucide-react';
 
-const CheckoutModal = lazy(() => import('./components/CheckoutModal').then(m => ({ default: m.CheckoutModal })));
-const SupportEchoxModal = lazy(() => import('./components/SupportEchoxModal').then(m => ({ default: m.SupportEchoxModal })));
+function lazyWithRetry<T extends React.ComponentType<any>>(
+  loader: () => Promise<{ default: T }>
+) {
+  return lazy(async () => {
+    try {
+      return await loader();
+    } catch (firstErr) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      try {
+        return await loader();
+      } catch {
+        throw firstErr;
+      }
+    }
+  });
+}
+
+const CheckoutModal = lazyWithRetry(() => import('./components/CheckoutModal').then(m => ({ default: m.CheckoutModal })));
+const SupportEchoxModal = lazyWithRetry(() => import('./components/SupportEchoxModal').then(m => ({ default: m.SupportEchoxModal })));
 const OrderTrackingView = lazy(() => import('./components/OrderTrackingView').then(m => ({ default: m.OrderTrackingView })));
 const CustomerPortal = lazy(() => import('./components/CustomerPortal').then(m => ({ default: m.CustomerPortal })));
 const OwnerDashboard = lazy(() => import('./components/OwnerDashboard').then(m => ({ default: m.OwnerDashboard })));
@@ -121,6 +138,7 @@ const AppContent: React.FC = () => {
     updateOrderInState,
     isCheckoutOpen,
     setIsCheckoutOpen,
+    isSupportModalOpen,
   } = useStore();
   const [navState, setNavState] = useState<{ challengeId?: string; devTestHint?: string }>({});
   const [vaultOpenNonce, setVaultOpenNonce] = useState(0);
@@ -434,12 +452,14 @@ const AppContent: React.FC = () => {
       {/* 3. Global Drawers & Modals */}
       <ProductDetailModal />
       <CartDrawer onOpenCheckout={() => setIsCheckoutOpen(true)} />
-      <Suspense fallback={null}>
-        {isCheckoutOpen && (
-          <CheckoutModal isOpen={isCheckoutOpen} onClose={() => setIsCheckoutOpen(false)} />
-        )}
-        <SupportEchoxModal />
-      </Suspense>
+      <RouteErrorBoundary key={`${isCheckoutOpen}-${isSupportModalOpen}`}>
+        <Suspense fallback={null}>
+          {isCheckoutOpen && (
+            <CheckoutModal isOpen={isCheckoutOpen} onClose={() => setIsCheckoutOpen(false)} />
+          )}
+          {isSupportModalOpen && <SupportEchoxModal />}
+        </Suspense>
+      </RouteErrorBoundary>
       <OwnerSecurityRoom
         vaultOpenNonce={vaultOpenNonce}
         onUnlockSuccess={() => handleNavigate('/owner/dashboard')}

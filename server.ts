@@ -729,14 +729,22 @@ app.get('/api/health', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   await syncCentralSecurityIfStale().catch(() => null);
   const hmacStatus = getServerHmacStatus();
-  const persistence = getPersistenceStatus();
+  let persistence = getPersistenceStatus();
+  if (persistence.provider === 'firestore' && persistence.cloudVerified === null) {
+    await probeCloudPersistenceConnection().catch(() => null);
+    persistence = getPersistenceStatus();
+  }
+  const durablePersistence =
+    persistence.provider === 'firestore'
+      ? Boolean(persistence.durable && persistence.cloudVerified === true)
+      : Boolean(persistence.durable);
   const session = resolveSessionRecord(req);
   const isAdmin = Boolean(session && isAuthorizedOwnerEmail(session.email) && session.owner && session.codeVerified);
   if (!isAdmin) {
     return res.json({
       status: hmacStatus.valid ? 'ok' : 'degraded',
       securityReady: hmacStatus.valid,
-      durablePersistence: persistence.durable,
+      durablePersistence,
       persistenceProvider: persistence.provider,
       service: 'echox-store-api',
       timestamp: new Date().toISOString(),
@@ -749,7 +757,7 @@ app.get('/api/health', async (req: Request, res: Response) => {
     service: 'echox-store-api',
     uptimeSeconds: Math.floor(process.uptime()),
     storageMode: persistence.storageMode,
-    durablePersistence: persistence.durable,
+    durablePersistence,
     persistenceProvider: persistence.provider,
     persistence,
     securityEngine: 'Argon2id + HMAC-SHA256',
@@ -6709,8 +6717,9 @@ async function startServer() {
 
   await probeCloudPersistenceConnection().catch(() => null);
   const persistence = getPersistenceStatus();
+  const ef = persistence.envFlags;
   console.log(
-    `[Persistence] Provider=${persistence.provider} | Durable=${persistence.durable} | Cloud=${persistence.cloudEnabled} | DataDir=${persistence.dataDir}${persistence.lastCloudError ? ` | Notice=${persistence.lastCloudError}` : ''}`
+    `[Persistence] Provider=${persistence.provider} | Durable=${persistence.durable} | Cloud=${persistence.cloudEnabled} | CloudVerified=${persistence.cloudVerified} | Reason=${persistence.diagnosticCode} | Source=${persistence.credentialSource || 'none'} | Project=${persistence.firestoreProjectId || ''} | DB=${persistence.firestoreDatabaseId || ''} | EnvFlags=saJson:${ef.saJsonSet ? 1 : 0},saB64:${ef.saBase64Set ? 1 : 0},email:${ef.clientEmailSet ? 1 : 0},key:${ef.privateKeySet ? 1 : 0},gac:${ef.gacSet ? 1 : 0},proj:${ef.projectIdSet ? 1 : 0},db:${ef.databaseIdSet ? 1 : 0} | DataDir=${persistence.dataDir}${persistence.projectIdMismatch ? ' | ProjectMismatch=true' : ''}${persistence.lastCloudError ? ` | Notice=${persistence.lastCloudError}` : ''}`
   );
 
   const isProd = process.env.NODE_ENV === 'production';

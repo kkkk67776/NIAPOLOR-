@@ -718,27 +718,202 @@ async function run(): Promise<void> {
     assertEq(pubHealthJson.persistenceProvider, 'firestore', 'Public /api/health reports persistenceProvider=firestore');
     assertEq(pubHealthJson.dataDir, undefined, 'Public /api/health still hides internal dataDir');
 
-    // Quoted "FIREBASE_SERVICE_ACCOUNT_JSON={...}" wrapper + FIRESTORE_DATABASE_ID alias + G-LLXC1GEL75 guard
+    // Quoted "FIREBASE_SERVICE_ACCOUNT_JSON={...}" wrapper, escaped structural \n, base64 var, file path, partial pair, missing file & diagnosticCode
+    const { getPersistenceStatus, probeCloudPersistenceConnection, savePersistentJson, deletePersistentJson } = await import('../server/cloudPersistence');
     const prevSaJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    const prevSaB64 = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
     const prevDbId = process.env.FIREBASE_FIRESTORE_DATABASE_ID;
+    const prevProjId = process.env.FIREBASE_PROJECT_ID;
+    const prevEmail = process.env.FIREBASE_CLIENT_EMAIL;
+    const prevKey = process.env.FIREBASE_PRIVATE_KEY;
+    const prevGac = process.env.GOOGLE_APPLICATION_CREDENTIALS;
     const prevDataDir = process.env.DATA_DIR;
     const prevRender = process.env.RENDER;
+    const prevFsOrigin = process.env.FIRESTORE_REST_ORIGIN;
+    const saFilePath = path.join(tmpDir, 'sa-test.json');
+    fs.writeFileSync(saFilePath, prevSaJson || '', 'utf-8');
     try {
-      delete process.env.FIREBASE_FIRESTORE_DATABASE_ID;
-      process.env.FIRESTORE_DATABASE_ID = 'ai-studio-echoxstore-test-alias';
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = `"FIREBASE_SERVICE_ACCOUNT_JSON=${prevSaJson}"`;
-      const aliasHealth = (await (await fetch(`${baseUrl}/api/health`)).json()) as any;
-      assertEq(aliasHealth.durablePersistence, true, 'Quoted FIREBASE_SERVICE_ACCOUNT_JSON= wrapper parses cleanly');
-
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '';
       process.env.DATA_DIR = '';
       process.env.RENDER = 'true';
+      delete process.env.FIREBASE_FIRESTORE_DATABASE_ID;
+      process.env.FIREBASE_PROJECT_ID = '"gen-lang-client-0499444627"';
+      process.env.FIRESTORE_DATABASE_ID = '"ai-studio-echoxstore-test-alias"';
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = `"FIREBASE_SERVICE_ACCOUNT_JSON=${prevSaJson}"`;
+      const stQuoted = getPersistenceStatus();
+      assertEq(stQuoted.provider, 'firestore', 'Quoted FIREBASE_SERVICE_ACCOUNT_JSON= wrapper parses cleanly');
+      assertEq(stQuoted.durable, false, 'Firestore MUST NOT report durable=true before real probe completes');
+      assertEq(stQuoted.cloudVerified, null, 'cloudVerified is null before probe');
+      assertEq(stQuoted.diagnosticCode, 'UNVERIFIED', 'diagnosticCode is UNVERIFIED before real probe');
+      assertEq(stQuoted.firestoreProjectId, 'gen-lang-client-0499444627', 'Quoted FIREBASE_PROJECT_ID unwrapped');
+      assertEq(stQuoted.firestoreDatabaseId, 'ai-studio-echoxstore-test-alias', 'Quoted FIRESTORE_DATABASE_ID unwrapped');
+
+      // Structural literal \n outside JSON strings (single-line UI paste)
+      const prettySa = JSON.stringify(JSON.parse(prevSaJson!), null, 2);
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prettySa.replace(/\r?\n/g, '\\n');
+      assertEq(getPersistenceStatus().provider, 'firestore', 'Literal escaped \\n outside JSON strings parses cleanly');
+
+      // Markdown code fence wrapper
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '```json\n' + prettySa + '\n```';
+      assertEq(getPersistenceStatus().provider, 'firestore', 'Markdown fenced JSON parses cleanly');
+
+      // FIREBASE_SERVICE_ACCOUNT_JSON pointing to a Secret File path
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = saFilePath;
+      const stFile = getPersistenceStatus();
+      assertEq(stFile.provider, 'firestore', 'File path inside FIREBASE_SERVICE_ACCOUNT_JSON loads cleanly');
+      assertEq(stFile.credentialSource, 'file', 'credentialSource reports file');
+
+      // FIREBASE_SERVICE_ACCOUNT_BASE64 support + FAILED probe gate + /api/health MUST report durablePersistence=false
+      delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      process.env.FIREBASE_SERVICE_ACCOUNT_BASE64 = Buffer.from(prevSaJson!, 'utf-8').toString('base64');
+      const stB64Before = getPersistenceStatus();
+      assertEq(stB64Before.provider, 'firestore', 'FIREBASE_SERVICE_ACCOUNT_BASE64 activates Firestore');
+      assertEq(stB64Before.credentialSource, 'env-base64', 'credentialSource reports env-base64');
+      assertEq(stB64Before.cloudVerified, null, 'cloudVerified starts null before probe after cred change');
+      assertEq(stB64Before.durable, false, 'durable is false before probe');
+
+      // Point Firestore REST to a failing 403 server and confirm durable=false, cloudVerified=false, diagnosticCode=PROBE_FAILED
+      const denyFsServer = http.createServer((_req, res) => {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 403, status: 'PERMISSION_DENIED', message: 'IAM denied' } }));
+      });
+      await new Promise<void>((resolve) => denyFsServer.listen(0, '127.0.0.1', resolve));
+      const denyFsOrigin = `http://127.0.0.1:${(denyFsServer.address() as any).port}`;
+      try {
+        process.env.FIRESTORE_REST_ORIGIN = denyFsOrigin;
+        const failedProbe = await probeCloudPersistenceConnection();
+        assertEq(failedProbe.ok, false, '403 Firestore probe returns ok=false');
+        const stFailed = getPersistenceStatus();
+        assertEq(stFailed.provider, 'firestore', 'provider remains firestore on probe failure');
+        assertEq(stFailed.durable, false, 'durable MUST be false when Firestore probe fails');
+        assertEq(stFailed.cloudVerified, false, 'cloudVerified MUST be false when Firestore probe fails');
+        assertEq(stFailed.diagnosticCode, 'PROBE_FAILED', 'diagnosticCode MUST be PROBE_FAILED');
+        const failedHealth = (await (await fetch(`${baseUrl}/api/health`)).json()) as any;
+        assertEq(failedHealth.durablePersistence, false, '/api/health MUST NEVER report durablePersistence=true when cloudVerified=false');
+      } finally {
+        process.env.FIRESTORE_REST_ORIGIN = prevFsOrigin;
+        await new Promise<void>((resolve) => denyFsServer.close(() => resolve()));
+      }
+
+      // Recovery: savePersistentJson is NOT deadlocked after PROBE_FAILED and restores durable=true once Firestore succeeds
+      const recWrite = await savePersistentJson(
+        'echox:durability_gate_probe',
+        path.join(tmpDir, 'durability_gate_probe.json'),
+        { recovered: true }
+      );
+      assertEq(recWrite.ok, true, 'savePersistentJson recovers cleanly once Firestore is reachable');
+      assertEq(recWrite.durable, true, 'savePersistentJson reports durable=true only after confirmed Firestore write');
+      const stRecovered = getPersistenceStatus();
+      assertEq(stRecovered.cloudVerified, true, 'cloudVerified becomes true after confirmed Firestore write');
+      assertEq(stRecovered.durable, true, 'durable becomes true after confirmed Firestore write');
+      assertEq(stRecovered.diagnosticCode, 'OK', 'diagnosticCode returns to OK');
+      const okHealthAfter = (await (await fetch(`${baseUrl}/api/health`)).json()) as any;
+      assertEq(okHealthAfter.durablePersistence, true, '/api/health reports durablePersistence=true after real verification');
+
+      // Delete verification consistency tests:
+      // (a) Idempotent delete when document itself is missing (HTTP 404 NOT_FOUND)
+      const delTestMode: { status: number; body: Record<string, unknown> } = { status: 404, body: { error: { code: 404, status: 'NOT_FOUND', message: 'Document not found.' } } };
+      const delFsServer = http.createServer((_req, res) => {
+        res.writeHead(delTestMode.status, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(delTestMode.body));
+      });
+      await new Promise<void>((resolve) => delFsServer.listen(0, '127.0.0.1', resolve));
+      const delFsOrigin = `http://127.0.0.1:${(delFsServer.address() as any).port}`;
+      try {
+        process.env.FIRESTORE_REST_ORIGIN = delFsOrigin;
+        const delMissingDoc = await deletePersistentJson(
+          'echox:nonexistent_doc',
+          path.join(tmpDir, 'nonexistent_doc.json')
+        );
+        assertEq(delMissingDoc.ok, true, 'Idempotent delete succeeds when document itself is missing (404)');
+        assertEq(delMissingDoc.durable, true, 'Idempotent document-404 delete reports durable=true on verified DB');
+        assertEq(getPersistenceStatus().cloudVerified, true, 'cloudVerified remains true on document-404 delete');
+
+        // (b) Missing database on HTTP 404 MUST fail and set cloudVerified=false, durable=false, PROBE_FAILED
+        delTestMode.status = 404;
+        delTestMode.body = { error: { code: 404, status: 'NOT_FOUND', message: 'The database (missing-db) does not exist for project gen-lang-client-0499444627.' } };
+        const delMissingDb = await deletePersistentJson(
+          'echox:durability_gate_probe',
+          path.join(tmpDir, 'durability_gate_probe.json')
+        );
+        assertEq(delMissingDb.ok, false, 'Delete rejects missing Firestore database 404');
+        assertEq(delMissingDb.durable, false, 'Delete missing-database 404 reports durable=false');
+        const stDelDb = getPersistenceStatus();
+        assertEq(stDelDb.cloudVerified, false, 'cloudVerified flips to false on missing-database 404 delete');
+        assertEq(stDelDb.durable, false, 'durable flips to false on missing-database 404 delete');
+        assertEq(stDelDb.diagnosticCode, 'PROBE_FAILED', 'diagnosticCode becomes PROBE_FAILED on missing-database delete');
+        const delDbHealth = (await (await fetch(`${baseUrl}/api/health`)).json()) as any;
+        assertEq(delDbHealth.durablePersistence, false, '/api/health reports durablePersistence=false after missing-DB delete');
+
+        // Restore verified state via successful 200 delete, then test HTTP 403 delete error
+        delTestMode.status = 200;
+        delTestMode.body = {};
+        const delOk = await deletePersistentJson(
+          'echox:durability_gate_probe_ok',
+          path.join(tmpDir, 'durability_gate_probe_ok.json')
+        );
+        assertEq(delOk.ok, true, 'HTTP 200 delete succeeds');
+        assertEq(getPersistenceStatus().cloudVerified, true, 'cloudVerified restored to true after 200 delete');
+
+        // (c) Failed delete (HTTP 403) MUST flip cloudVerified=false and durable=false
+        delTestMode.status = 403;
+        delTestMode.body = { error: { code: 403, status: 'PERMISSION_DENIED', message: 'Delete denied' } };
+        const delDenied = await deletePersistentJson(
+          'echox:durability_gate_probe_ok',
+          path.join(tmpDir, 'durability_gate_probe_ok.json')
+        );
+        assertEq(delDenied.ok, false, 'HTTP 403 delete fails closed');
+        assertEq(delDenied.durable, false, 'HTTP 403 delete reports durable=false');
+        assertEq(getPersistenceStatus().cloudVerified, false, 'cloudVerified flips to false on HTTP 403 delete');
+        assertEq(getPersistenceStatus().durable, false, 'durable flips to false on HTTP 403 delete');
+        assertEq(getPersistenceStatus().diagnosticCode, 'PROBE_FAILED', 'diagnosticCode becomes PROBE_FAILED on HTTP 403 delete');
+        const delDeniedHealth = (await (await fetch(`${baseUrl}/api/health`)).json()) as any;
+        assertEq(delDeniedHealth.durablePersistence, false, '/api/health reports durablePersistence=false after failed delete');
+      } finally {
+        process.env.FIRESTORE_REST_ORIGIN = prevFsOrigin;
+        await new Promise<void>((resolve) => delFsServer.close(() => resolve()));
+      }
+      delete process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
+
+      // Partial key pair surfaces PARTIAL_KEY_PAIR instead of silent null
+      process.env.FIREBASE_CLIENT_EMAIL = 'partial@gen-lang-client-0499444627.iam.gserviceaccount.com';
+      delete process.env.FIREBASE_PRIVATE_KEY;
+      const stPartial = getPersistenceStatus();
+      assertEq(stPartial.durable, false, 'Partial key pair stays ephemeral on Render');
+      assertEq(stPartial.diagnosticCode, 'PARTIAL_KEY_PAIR', 'Partial key pair reports PARTIAL_KEY_PAIR');
+      assertTrue(Boolean(stPartial.lastCloudError), 'Partial key pair populates lastCloudError');
+      delete process.env.FIREBASE_CLIENT_EMAIL;
+
+      // Missing GOOGLE_APPLICATION_CREDENTIALS file reports CREDENTIALS_FILE_NOT_FOUND
+      process.env.GOOGLE_APPLICATION_CREDENTIALS = '/nonexistent/path/sa.json';
+      const stMissingFile = getPersistenceStatus();
+      assertEq(stMissingFile.diagnosticCode, 'CREDENTIALS_FILE_NOT_FOUND', 'Missing GAC file reports CREDENTIALS_FILE_NOT_FOUND');
+      delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
+      // Empty string reports EMPTY_CREDENTIALS on Render
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '';
       const ephemHealth = (await (await fetch(`${baseUrl}/api/health`)).json()) as any;
       assertEq(ephemHealth.durablePersistence, false, 'Public /api/health reports durablePersistence=false on ephemeral Render');
       assertEq(ephemHealth.persistenceProvider, 'ephemeral-render-disk', 'Public /api/health reports ephemeral-render-disk');
+      assertEq(getPersistenceStatus().diagnosticCode, 'EMPTY_CREDENTIALS', 'Empty FIREBASE_SERVICE_ACCOUNT_JSON reports EMPTY_CREDENTIALS');
+
+      // Completely unset reports MISSING_CREDENTIALS
+      delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      assertEq(getPersistenceStatus().diagnosticCode, 'MISSING_CREDENTIALS', 'Unset credentials report MISSING_CREDENTIALS');
     } finally {
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSaJson;
+      if (prevSaJson !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSaJson;
+      else delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      if (prevSaB64 !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_BASE64 = prevSaB64;
+      else delete process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
       if (prevDbId !== undefined) process.env.FIREBASE_FIRESTORE_DATABASE_ID = prevDbId;
+      else delete process.env.FIREBASE_FIRESTORE_DATABASE_ID;
+      if (prevProjId !== undefined) process.env.FIREBASE_PROJECT_ID = prevProjId;
+      else delete process.env.FIREBASE_PROJECT_ID;
+      if (prevEmail !== undefined) process.env.FIREBASE_CLIENT_EMAIL = prevEmail;
+      else delete process.env.FIREBASE_CLIENT_EMAIL;
+      if (prevKey !== undefined) process.env.FIREBASE_PRIVATE_KEY = prevKey;
+      else delete process.env.FIREBASE_PRIVATE_KEY;
+      if (prevGac !== undefined) process.env.GOOGLE_APPLICATION_CREDENTIALS = prevGac;
+      else delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
       delete process.env.FIRESTORE_DATABASE_ID;
       if (prevDataDir !== undefined) process.env.DATA_DIR = prevDataDir;
       else delete process.env.DATA_DIR;

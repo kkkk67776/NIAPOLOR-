@@ -814,9 +814,23 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
               </div>
               <div className="text-[10px]">
                 {persistence?.durable ? (
-                  <span className="text-emerald-400">تخزين دائم مؤكد ✓</span>
+                  <span className="text-emerald-400">
+                    {persistence?.cloudEnabled && persistence?.cloudVerified === true
+                      ? 'تخزين سحابي دائم ومُتحقق ✓'
+                      : 'تخزين دائم مؤكد ✓'}
+                  </span>
+                ) : persistence?.provider === 'firestore' && persistence?.cloudVerified === false ? (
+                  <span className="text-red-400 font-bold">
+                    اعتماد مقروء لكن فشل التحقق من اتصال Firestore ({String(persistence?.diagnosticCode || 'PROBE_FAILED')})
+                  </span>
+                ) : persistence?.provider === 'firestore' && persistence?.cloudVerified === null ? (
+                  <span className="text-amber-400 font-bold">
+                    بانتظار التحقق الفعلي من اتصال Firestore (UNVERIFIED)
+                  </span>
                 ) : (
-                  <span className="text-amber-400">وضع مؤقت/غير دائم (اضبط FIREBASE_SERVICE_ACCOUNT_JSON في Render)</span>
+                  <span className="text-amber-400">
+                    وضع مؤقت/غير دائم ({String(persistence?.diagnosticCode || 'MISSING_CREDENTIALS')})
+                  </span>
                 )}
               </div>
               {typeof persistence?.firestoreProjectId === 'string' && persistence.firestoreProjectId && (
