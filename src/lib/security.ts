@@ -1616,6 +1616,48 @@ export async function fetchOwnerSecurityOverview(): Promise<{
   }
 }
 
+async function postOwnerSecurityJson(
+  url: string,
+  payload: Record<string, unknown>,
+  opts: {
+    skipAdminAuth?: boolean;
+    retryWake?: boolean;
+    extraHeaders?: Record<string, string>;
+  } = {}
+): Promise<{ res: Response; data: any }> {
+  if (!opts.skipAdminAuth && !getCsrfToken()) {
+    await refreshCsrfTokenFromServer();
+  }
+
+  const send = () => {
+    const headers = opts.skipAdminAuth
+      ? { 'Content-Type': 'application/json', ...(opts.extraHeaders || {}) }
+      : getAdminAuthHeaders({ 'Content-Type': 'application/json', ...(opts.extraHeaders || {}) });
+    return fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      cache: 'no-store',
+      headers,
+      body: JSON.stringify(payload),
+    });
+  };
+
+  let res = await send();
+  if (opts.retryWake) {
+    for (const waitMs of [2000, 4000, 6000]) {
+      if (res.status !== 502 && res.status !== 503 && res.status !== 504) break;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+      res = await send();
+    }
+  }
+  if (!opts.skipAdminAuth && res.status === 403) {
+    await refreshCsrfTokenFromServer();
+    res = await send();
+  }
+  const data = await safeReadJson(res);
+  return { res, data };
+}
+
 export async function registerMasterKeyFlow(params: {
   label?: string;
   deviceModelLabel?: string;
@@ -1637,17 +1679,13 @@ export async function registerMasterKeyFlow(params: {
     if (!support.webauthnSupported) {
       return { success: false, error: support.reasonIfUnsupported };
     }
-    const headers = params.recoveryOnboardingToken
-      ? { 'Content-Type': 'application/json' }
-      : getAdminAuthHeaders({ 'Content-Type': 'application/json' });
-    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
-    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+    const extraHeaders: Record<string, string> = {};
+    if (params.masterKeyProof) extraHeaders['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) extraHeaders['X-Owner-Proof'] = params.ownerProofToken;
 
-    const optRes = await fetch('/api/owner-security/master-key/register/options', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers,
-      body: JSON.stringify({
+    const { res: optRes, data: optData } = await postOwnerSecurityJson(
+      '/api/owner-security/master-key/register/options',
+      {
         label: params.label,
         deviceModelLabel: params.deviceModelLabel || 'Samsung Galaxy A05',
         osLabel: params.osLabel || 'Android 15',
@@ -1655,9 +1693,13 @@ export async function registerMasterKeyFlow(params: {
         recoveryOnboardingToken: params.recoveryOnboardingToken,
         masterKeyProof: params.masterKeyProof,
         ownerProofToken: params.ownerProofToken,
-      }),
-    });
-    const optData = await safeReadJson(optRes);
+      },
+      {
+        skipAdminAuth: Boolean(params.recoveryOnboardingToken),
+        retryWake: true,
+        extraHeaders,
+      }
+    );
     if (!optRes.ok || !optData.success) {
       return {
         success: false,
@@ -1669,13 +1711,9 @@ export async function registerMasterKeyFlow(params: {
 
     const credential = await createMasterKeyPasskey(optData as ServerCreationOptionsPayload);
 
-    const verRes = await fetch('/api/owner-security/master-key/register/verify', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: params.recoveryOnboardingToken
-        ? { 'Content-Type': 'application/json' }
-        : getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
+    const { res: verRes, data: verData } = await postOwnerSecurityJson(
+      '/api/owner-security/master-key/register/verify',
+      {
         challengeId: optData.challengeId,
         credential,
         label: params.label,
@@ -1683,11 +1721,17 @@ export async function registerMasterKeyFlow(params: {
         osLabel: params.osLabel || 'Android 15',
         authenticatorAttachment: credential.authenticatorAttachment || 'platform',
         recoveryOnboardingToken: params.recoveryOnboardingToken,
-      }),
-    });
-    const verData = await safeReadJson(verRes);
-    if (!verRes.ok || !verData.success) {
-      return { success: false, error: verData.error || 'فشل التحقق التشفيري من المفتاح الرئيسي.' };
+      },
+      {
+        skipAdminAuth: Boolean(params.recoveryOnboardingToken),
+        retryWake: false,
+      }
+    );
+    if (!verRes.ok || !verData.success || !verData.masterKey || verData.persistenceConfirmed === false) {
+      return {
+        success: false,
+        error: verData.error || 'فشل التحقق التشفيري أو تأكيد الحفظ الدائم للمفتاح الرئيسي على الخادم.',
+      };
     }
     return {
       success: true,
@@ -2583,23 +2627,24 @@ export async function transferPrimaryMasterKeyFlow(params: {
     if (!support.webauthnSupported) {
       return { success: false, error: support.reasonIfUnsupported };
     }
-    const headers = getAdminAuthHeaders({ 'Content-Type': 'application/json' });
-    if (params.masterKeyProof) headers['X-Master-Key-Proof'] = params.masterKeyProof;
-    if (params.ownerProofToken) headers['X-Owner-Proof'] = params.ownerProofToken;
+    const extraHeaders: Record<string, string> = {};
+    if (params.masterKeyProof) extraHeaders['X-Master-Key-Proof'] = params.masterKeyProof;
+    if (params.ownerProofToken) extraHeaders['X-Owner-Proof'] = params.ownerProofToken;
 
-    const optRes = await fetch('/api/owner-security/master-key/transfer/options', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers,
-      body: JSON.stringify({
+    const { res: optRes, data: optData } = await postOwnerSecurityJson(
+      '/api/owner-security/master-key/transfer/options',
+      {
         label: params.label,
         deviceModelLabel: params.deviceModelLabel || 'Primary Device',
         osLabel: params.osLabel || 'Android / OS',
         masterKeyProof: params.masterKeyProof,
         ownerProofToken: params.ownerProofToken,
-      }),
-    });
-    const optData = await safeReadJson(optRes);
+      },
+      {
+        retryWake: true,
+        extraHeaders,
+      }
+    );
     if (!optRes.ok || !optData.success) {
       return {
         success: false,
@@ -2611,22 +2656,25 @@ export async function transferPrimaryMasterKeyFlow(params: {
 
     const credential = await createMasterKeyPasskey(optData as ServerCreationOptionsPayload);
 
-    const verRes = await fetch('/api/owner-security/master-key/transfer/verify', {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify({
+    const { res: verRes, data: verData } = await postOwnerSecurityJson(
+      '/api/owner-security/master-key/transfer/verify',
+      {
         challengeId: optData.challengeId,
         credential,
         label: params.label,
         deviceModelLabel: params.deviceModelLabel,
         osLabel: params.osLabel,
         authenticatorAttachment: credential.authenticatorAttachment || 'platform',
-      }),
-    });
-    const verData = await safeReadJson(verRes);
-    if (!verRes.ok || !verData.success) {
-      return { success: false, error: verData.error || 'فشل النقل الذري للجهاز الرئيسي.' };
+      },
+      {
+        retryWake: false,
+      }
+    );
+    if (!verRes.ok || !verData.success || !verData.masterKey || verData.persistenceConfirmed === false) {
+      return {
+        success: false,
+        error: verData.error || 'فشل النقل الذري أو تأكيد الحفظ الدائم للجهاز الرئيسي.',
+      };
     }
     return {
       success: true,

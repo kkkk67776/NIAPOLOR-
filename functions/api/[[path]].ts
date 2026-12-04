@@ -81,6 +81,8 @@ async function proxyToUpstreamBackend(
     request.method === 'POST' &&
     (incomingUrl.pathname === '/api/security/verifyAccessCode' ||
       incomingUrl.pathname === '/api/security/webauthn-login/options' ||
+      incomingUrl.pathname === '/api/owner-security/master-key/register/options' ||
+      incomingUrl.pathname === '/api/owner-security/master-key/transfer/options' ||
       incomingUrl.pathname === '/api/security/verifyPin' ||
       incomingUrl.pathname === '/api/security/verifyCode' ||
       incomingUrl.pathname === '/api/payments/verify-return' ||

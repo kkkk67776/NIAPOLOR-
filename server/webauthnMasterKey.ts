@@ -109,6 +109,15 @@ export function decodeCborValue(buf: Buffer, offset = 0): { value: any; nextOffs
     return { value: out, nextOffset: cursor + len };
   }
   if (major === 3) {
+    if (additional === 31) {
+      const parts: string[] = [];
+      while (cursor < buf.length && buf[cursor] !== 0xff) {
+        const chunk = decodeCborValue(buf, cursor);
+        parts.push(String(chunk.value || ''));
+        cursor = chunk.nextOffset;
+      }
+      return { value: parts.join(''), nextOffset: cursor + 1 };
+    }
     const len = readLen(additional);
     if (cursor + len > buf.length) throw new Error('Truncated CBOR text string');
     const out = buf.subarray(cursor, cursor + len).toString('utf8');
@@ -201,7 +210,7 @@ function encodeDerBitString(bytes: Buffer): Buffer {
 }
 
 /**
- * Converts a COSE_Key CBOR map (EC2 P-256 alg=-7 or RSA RS256 alg=-257) into X.509 SPKI DER.
+ * Converts a COSE_Key CBOR map (EC2 P-256 alg=-7, EdDSA Ed25519 alg=-8, or RSA RS256 alg=-257) into X.509 SPKI DER.
  */
 export function cosePublicKeyToSpki(coseMap: Map<string | number, any>): ParsedCosePublicKey {
   if (!(coseMap instanceof Map)) {
@@ -223,6 +232,19 @@ export function cosePublicKeyToSpki(coseMap: Map<string | number, any>): ParsedC
     const spkiDer = encodeDerSequence([ecAlgId, encodeDerBitString(uncompressedPoint)]);
     crypto.createPublicKey({ key: spkiDer, format: 'der', type: 'spki' });
     return { alg: -7, kty: 2, spkiDer, spkiBase64: spkiDer.toString('base64') };
+  }
+
+  if (kty === 1 && alg === -8) {
+    const crv = Number(coseMap.get(-1));
+    const x = Buffer.from(coseMap.get(-2) || []);
+    if (crv !== 6 || x.length !== 32) {
+      throw new Error('Unsupported OKP curve or key length (expected Ed25519)');
+    }
+    // OID 1.3.101.112 (id-Ed25519)
+    const edAlgId = Buffer.from('300506032b6570', 'hex');
+    const spkiDer = encodeDerSequence([edAlgId, encodeDerBitString(x)]);
+    crypto.createPublicKey({ key: spkiDer, format: 'der', type: 'spki' });
+    return { alg: -8, kty: 1, spkiDer, spkiBase64: spkiDer.toString('base64') };
   }
 
   if (kty === 3 && alg === -257) {
@@ -339,7 +361,8 @@ export function verifyWebAuthnRegistration(params: {
   }
   const credentialIdBuf = authData.subarray(55, 55 + credIdLen);
   const credentialId = bufferToBase64Url(credentialIdBuf);
-  if (params.rawId && params.rawId !== credentialId) {
+  const normalizedRawId = params.rawId ? bufferToBase64Url(base64UrlToBuffer(params.rawId)) : '';
+  if (normalizedRawId && normalizedRawId !== credentialId) {
     throw new Error('Credential rawId does not match attested credentialId');
   }
 
@@ -375,7 +398,9 @@ export function verifyWebAuthnAssertion(params: {
   signature: string;
   rawId?: string;
 }): VerifiedWebAuthnAssertion {
-  if (params.rawId && params.rawId !== params.credentialId) {
+  const expectedCredId = bufferToBase64Url(base64UrlToBuffer(params.credentialId));
+  const normalizedRawId = params.rawId ? bufferToBase64Url(base64UrlToBuffer(params.rawId)) : '';
+  if (normalizedRawId && normalizedRawId !== expectedCredId) {
     throw new Error('Assertion credential ID does not match Master Key credential');
   }
 
@@ -419,10 +444,15 @@ export function verifyWebAuthnAssertion(params: {
   const spkiDer = Buffer.from(params.publicKeySpkiBase64, 'base64');
   const publicKey = crypto.createPublicKey({ key: spkiDer, format: 'der', type: 'spki' });
 
-  const verifier = crypto.createVerify('SHA256');
-  verifier.update(signedData);
-  verifier.end();
-  const signatureValid = verifier.verify(publicKey, signatureBuf);
+  let signatureValid = false;
+  if (params.coseAlg === -8 || publicKey.asymmetricKeyType === 'ed25519') {
+    signatureValid = crypto.verify(null, signedData, publicKey, signatureBuf);
+  } else {
+    const verifier = crypto.createVerify('SHA256');
+    verifier.update(signedData);
+    verifier.end();
+    signatureValid = verifier.verify(publicKey, signatureBuf);
+  }
   if (!signatureValid) {
     throw new Error('Cryptographic signature verification failed against registered Master Key public key');
   }

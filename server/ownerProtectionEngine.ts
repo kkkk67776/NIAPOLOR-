@@ -24,6 +24,7 @@ import {
   type SendSecurityEmailResult,
 } from './securityMailer';
 import {
+  base64UrlToBuffer,
   bufferToBase64Url,
   verifyWebAuthnAssertion,
   verifyWebAuthnRegistration,
@@ -454,6 +455,8 @@ interface VaultMutationOutcome<R> {
   statusCode?: number;
   error?: string;
   conflict?: boolean;
+  durable?: boolean;
+  provider?: string;
   result?: R;
   vault?: OwnerProtectionVault;
 }
@@ -543,6 +546,8 @@ async function mutateVaultSerialized<R>(
         }
         return {
           ok: true,
+          durable: saved.durable,
+          provider: saved.provider,
           result: step.result,
           vault: workingVault,
         };
@@ -621,7 +626,9 @@ export async function syncOwnerProtectionIfStale(force = false, maxAgeMs = 3000)
     if (!force && Date.now() - lastCloudSyncAt < maxAgeMs) return latestLocal;
     try {
       const remote = await loadCloudJsonWithMeta<Partial<OwnerProtectionVault>>(CLOUD_OWNER_PROTECTION_KEY);
-      lastCloudSyncAt = Date.now();
+      if (remote.ok !== false) {
+        lastCloudSyncAt = Date.now();
+      }
       if (remote.data && typeof remote.data === 'object' && remote.data.ownerEmail) {
         const normalized = normalizeVault(remote.data);
         vaultCache = normalized;
@@ -2630,18 +2637,23 @@ export async function createMasterKeyRegistrationOptions(params: {
       return {
         ok: true,
         commit: true,
-        allowEphemeral: true,
         result: {
           ownerEmail: v.ownerEmail,
           excludeCredentials: activeKeys.map((k) => ({ type: 'public-key' as const, id: k.credentialId })),
         },
       };
-    },
-    { allowEphemeral: true }
+    }
   );
 
   if (!mut.ok || !mut.result) {
     return { ok: false, statusCode: mut.statusCode || 503, error: mut.error };
+  }
+  if (!mut.durable) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: 'تعذر تأكيد الحفظ الدائم لتحدي تسجيل المفتاح الرئيسي قبل إنشائه على الجهاز.',
+    };
   }
 
   const userId = bufferToBase64Url(
@@ -2662,6 +2674,7 @@ export async function createMasterKeyRegistrationOptions(params: {
       },
       pubKeyCredParams: [
         { type: 'public-key', alg: -7 },
+        { type: 'public-key', alg: -8 },
         { type: 'public-key', alg: -257 },
       ],
       timeout: 120000,
@@ -2688,7 +2701,15 @@ export async function completeMasterKeyRegistration(params: {
   allowedOrigins: string[];
   userAgent: string;
   ip: string;
-}): Promise<{ ok: boolean; statusCode?: number; error?: string; masterKey?: MasterKeyRecord; revokedOldCount?: number }> {
+}): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  masterKey?: MasterKeyRecord;
+  revokedOldCount?: number;
+  persistenceConfirmed?: boolean;
+  persistenceProvider?: string;
+}> {
   const uaInfo = parseUserAgentSummary(params.userAgent);
   const modelClean =
     String(params.deviceModelLabel || 'Samsung Galaxy A05').trim().slice(0, 64) || 'Samsung Galaxy A05';
@@ -2834,6 +2855,15 @@ export async function completeMasterKeyRegistration(params: {
   if (!mut.ok || !mut.result) {
     return { ok: false, statusCode: mut.statusCode || 503, error: mut.error };
   }
+  if (!mut.durable) {
+    return {
+      ok: false,
+      statusCode: 503,
+      persistenceConfirmed: false,
+      persistenceProvider: mut.provider,
+      error: 'تعذر تأكيد الحفظ الدائم للمفتاح الرئيسي في التخزين الدائم للخادم.',
+    };
+  }
 
   const { record, revokedOldCount, isReplacement, fingerprint, nowIso } = mut.result;
 
@@ -2848,10 +2878,16 @@ export async function completeMasterKeyRegistration(params: {
       ? 'CRITICAL NIAPOLOR Alert — Primary Device Transferred'
       : 'NIAPOLOR Security Alert — Primary MASTER KEY Registered',
     emailText: `A hardware/platform Primary Device (${labelClean}) was activated for NIAPOLOR.\nPublic Key Fingerprint: ${fingerprint}\nOld Master Keys Revoked: ${revokedOldCount}\n7-Day Device Approval Waiting Period Starts Now.\nIP: ${params.ip}\nTime: ${nowIso}`,
-    meta: { keyId: record.keyId, revokedOldCount, coseAlg: record.coseAlg },
+    meta: { keyId: record.keyId, revokedOldCount, coseAlg: record.coseAlg, provider: mut.provider || 'local' },
   });
 
-  return { ok: true, masterKey: record, revokedOldCount };
+  return {
+    ok: true,
+    masterKey: record,
+    revokedOldCount,
+    persistenceConfirmed: true,
+    persistenceProvider: mut.provider,
+  };
 }
 
 export async function createPrimaryTransferRegistrationOptions(params: {
@@ -2927,18 +2963,23 @@ export async function createPrimaryTransferRegistrationOptions(params: {
       return {
         ok: true,
         commit: true,
-        allowEphemeral: true,
         result: {
           ownerEmail: v.ownerEmail,
           excludeCredentials: activeKeys.map((k) => ({ type: 'public-key' as const, id: k.credentialId })),
         },
       };
-    },
-    { allowEphemeral: true }
+    }
   );
 
   if (!mut.ok || !mut.result) {
     return { ok: false, statusCode: mut.statusCode || 503, error: mut.error };
+  }
+  if (!mut.durable) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: 'تعذر تأكيد الحفظ الدائم لتحدي نقل الجهاز الرئيسي.',
+    };
   }
 
   const userId = bufferToBase64Url(
@@ -2959,6 +3000,7 @@ export async function createPrimaryTransferRegistrationOptions(params: {
       },
       pubKeyCredParams: [
         { type: 'public-key', alg: -7 },
+        { type: 'public-key', alg: -8 },
         { type: 'public-key', alg: -257 },
       ],
       timeout: 120000,
@@ -2991,6 +3033,8 @@ export async function completeAtomicPrimaryDeviceTransfer(params: {
   error?: string;
   masterKey?: MasterKeyRecord;
   revokedOldCount?: number;
+  persistenceConfirmed?: boolean;
+  persistenceProvider?: string;
 }> {
   const uaInfo = parseUserAgentSummary(params.userAgent);
   const modelClean = String(params.deviceModelLabel || uaInfo.defaultName || 'New Primary Device').trim().slice(0, 64);
@@ -3138,6 +3182,15 @@ export async function completeAtomicPrimaryDeviceTransfer(params: {
   if (!mut.ok || !mut.result) {
     return { ok: false, statusCode: mut.statusCode || 503, error: mut.error };
   }
+  if (!mut.durable) {
+    return {
+      ok: false,
+      statusCode: 503,
+      persistenceConfirmed: false,
+      persistenceProvider: mut.provider,
+      error: 'تعذر تأكيد الحفظ الدائم لنقل الجهاز الرئيسي في التخزين الدائم.',
+    };
+  }
 
   const { newPrimary, revokedOldCount, fingerprint, nowIso } = mut.result;
 
@@ -3150,10 +3203,16 @@ export async function completeAtomicPrimaryDeviceTransfer(params: {
     notifBody: `تم نقل الصلاحية الرئيسية إلى "${labelClean}" وإبطال الجهاز السابق. فترة انتظار 7 أيام نشطة الآن.`,
     emailSubject: 'CRITICAL NIAPOLOR Alert — Atomic Primary Device Transfer Completed',
     emailText: `Primary Device authority was atomically transferred to "${labelClean}" (${fingerprint}).\nPrevious Primary Keys Revoked: ${revokedOldCount}\n7-Day Waiting Period Reset.\nIP: ${params.ip}\nTime: ${nowIso}`,
-    meta: { newKeyId: newPrimary.keyId, revokedOldCount },
+    meta: { newKeyId: newPrimary.keyId, revokedOldCount, provider: mut.provider || 'local' },
   });
 
-  return { ok: true, masterKey: newPrimary, revokedOldCount };
+  return {
+    ok: true,
+    masterKey: newPrimary,
+    revokedOldCount,
+    persistenceConfirmed: true,
+    persistenceProvider: mut.provider,
+  };
 }
 
 export async function createWebAuthnLoginOptions(params: {
@@ -3197,12 +3256,13 @@ export async function createWebAuthnLoginOptions(params: {
         expiresAt,
       });
 
+      const primaryKey = activeKeys.find((k) => k.isPrimaryMasterKey) || activeKeys[0];
       return {
         ok: true,
         commit: true,
         allowEphemeral: true,
         result: {
-          rpId: activeKeys[0].rpId || params.rpId.toLowerCase(),
+          rpId: primaryKey.rpId || params.rpId.toLowerCase(),
           allowCredentials: activeKeys.map((k) => ({ type: 'public-key' as const, id: k.credentialId })),
         },
       };
@@ -3273,7 +3333,10 @@ export async function verifyWebAuthnLoginAssertion(params: {
         return { ok: false, statusCode: 403, error: 'انتهت صلاحية تحدي الدخول الحيوي.' };
       }
 
-      const keyRec = v.masterKeys.find((k) => k.credentialId === String(params.credentialId || '').trim());
+      const incomingCredNorm = bufferToBase64Url(base64UrlToBuffer(params.credentialId));
+      const keyRec = v.masterKeys.find(
+        (k) => bufferToBase64Url(base64UrlToBuffer(k.credentialId)) === incomingCredNorm
+      );
       if (!keyRec) {
         return {
           ok: false,
@@ -3437,12 +3500,13 @@ export async function createMasterKeyStepUpOptions(params: {
         expiresAt,
       });
 
+      const primaryKey = activeKeys.find((k) => k.isPrimaryMasterKey) || activeKeys[0];
       return {
         ok: true,
         commit: true,
         allowEphemeral: true,
         result: {
-          rpId: activeKeys[0].rpId || params.rpId.toLowerCase(),
+          rpId: primaryKey.rpId || params.rpId.toLowerCase(),
           allowCredentials: activeKeys.map((k) => ({ type: 'public-key' as const, id: k.credentialId })),
         },
       };
@@ -3514,7 +3578,10 @@ export async function verifyMasterKeyStepUp(params: {
         return { ok: false, statusCode: 403, error: 'انتهت صلاحية تحدي التوقيع (3 دقائق).' };
       }
 
-      const keyRec = v.masterKeys.find((k) => k.credentialId === String(params.credentialId || '').trim());
+      const incomingCredNorm = bufferToBase64Url(base64UrlToBuffer(params.credentialId));
+      const keyRec = v.masterKeys.find(
+        (k) => bufferToBase64Url(base64UrlToBuffer(k.credentialId)) === incomingCredNorm
+      );
       if (!keyRec) {
         return { ok: false, statusCode: 403, error: 'هذا المفتاح غير مسجل ضمن مفاتيح المالك المعتمدة.' };
       }

@@ -922,7 +922,7 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                       <span>SignCount: {mk.signCount}</span>
                       <span>UV: {mk.userVerified ? 'true' : 'false'}</span>
                       <span>BE/BS: {mk.backupEligible ? '1' : '0'}/{mk.backupState ? '1' : '0'}</span>
-                      <span>Alg: {mk.coseAlg === -7 ? 'ES256 (P-256)' : mk.coseAlg === -257 ? 'RS256' : `COSE ${mk.coseAlg}`}</span>
+                      <span>Alg: {mk.coseAlg === -7 ? 'ES256 (P-256)' : mk.coseAlg === -8 ? 'Ed25519' : mk.coseAlg === -257 ? 'RS256' : `COSE ${mk.coseAlg}`}</span>
                     </div>
                   </div>
 

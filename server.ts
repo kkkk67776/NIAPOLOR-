@@ -364,7 +364,17 @@ function buildRefreshCookie(req: Request, value: string, maxAgeSeconds: number):
 
 function getEffectiveRpId(req: Request): string {
   const originHost = extractHostname(String(req.headers.origin || ''));
-  if (originHost) return originHost;
+  if (originHost && (isTrustedStorefrontHostname(originHost) || process.env.NODE_ENV !== 'production')) {
+    return originHost;
+  }
+  const fwdHost = extractHostname(String(req.headers['x-forwarded-host'] || ''));
+  if (fwdHost && isTrustedStorefrontHostname(fwdHost)) {
+    return fwdHost;
+  }
+  const refererHost = extractHostname(String(req.headers.referer || ''));
+  if (refererHost && isTrustedStorefrontHostname(refererHost)) {
+    return refererHost;
+  }
   const authHost = resolveAuthoritativeHost(req);
   if (authHost) return authHost;
   const configured = extractHostname(process.env.SITE_URL || process.env.VITE_SITE_URL || '');
@@ -373,19 +383,31 @@ function getEffectiveRpId(req: Request): string {
 
 function getAllowedWebAuthnOrigins(req: Request): string[] {
   const origins = new Set<string>();
-  const add = (val: unknown) => {
+  const add = (val: unknown, requireTrusted = false) => {
     const raw = typeof val === 'string' ? val.trim().replace(/\/$/, '') : '';
     if (!raw) return;
     try {
       const u = new URL(raw);
+      if (requireTrusted && !isTrustedStorefrontHostname(u.hostname.toLowerCase())) {
+        return;
+      }
       origins.add(`${u.protocol}//${u.host}`.toLowerCase());
     } catch {}
   };
-  add(req.headers.origin);
+  add(req.headers.origin, process.env.NODE_ENV === 'production');
+  add(req.headers.referer, true);
+  const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  if (fwdHost) {
+    add(`https://${fwdHost}`, true);
+  }
   add(getRequestOrigin(req));
   add(process.env.SITE_URL);
   add(process.env.VITE_SITE_URL);
   add('https://niapolor.pages.dev');
+  add('https://niapolor.com');
+  add('https://www.niapolor.com');
+  add('https://niapolor.tn');
+  add('https://www.niapolor.tn');
   const host = (req.get('host') || '').trim();
   if (host) {
     add(`${isHttpsRequest(req) ? 'https' : 'http'}://${host}`);
@@ -2046,7 +2068,7 @@ app.post('/api/security/verifyAccessCode', async (req: Request, res: Response) =
 
     if (isMatch) {
       resetBucket('accessCode', ip);
-      await syncOwnerProtectionIfStale(false).catch(() => {});
+      await syncOwnerProtectionIfStale(true).catch(() => {});
       const webauthnLoginAvailable = hasActiveMasterKey();
       appendSecurityAuditEvent({
         event: 'ACCESS_CODE_VERIFIED',
@@ -2155,7 +2177,7 @@ app.post('/api/security/webauthn-login/options', async (req: Request, res: Respo
     }
 
     await syncCentralSecurityIfStale(false).catch(() => {});
-    await syncOwnerProtectionIfStale(false).catch(() => {});
+    await syncOwnerProtectionIfStale(true).catch(() => {});
 
     const { gateToken, reauthToken } = req.body || {};
     const gateCheck = verifyVaultGateToken(gateToken);
@@ -2213,7 +2235,7 @@ app.post('/api/security/webauthn-login/verify', async (req: Request, res: Respon
     }
 
     await syncCentralSecurityIfStale(true);
-    await syncOwnerProtectionIfStale(false).catch(() => {});
+    await syncOwnerProtectionIfStale(true).catch(() => {});
 
     const { gateToken, reauthToken, challengeId, assertion } = req.body || {};
     const gateCheck = verifyVaultGateToken(gateToken);
@@ -2947,7 +2969,7 @@ app.get('/api/security/systemStatus', (req: Request, res: Response) => {
 app.get('/api/owner-security/overview', async (req: Request, res: Response) => {
   if (!requireAdminAuth(req, res)) return;
   res.setHeader('Cache-Control', 'no-store');
-  await syncOwnerProtectionIfStale(false).catch(() => {});
+  await syncOwnerProtectionIfStale(true).catch(() => {});
   const hmacSecret = getValidatedHmacSecret() || '';
   const cookies = parseCookies(req);
   const currentCookie = extractSessionTokenFromReq(req);
@@ -2966,7 +2988,7 @@ app.get('/api/owner-security/overview', async (req: Request, res: Response) => {
 // Step 1: Register Primary Master Key (or replacement Master Key using recoveryOnboardingToken)
 app.post('/api/owner-security/master-key/register/options', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  await syncOwnerProtectionIfStale(false).catch(() => {});
+  await syncOwnerProtectionIfStale(true).catch(() => {});
   const hmacSecret = getHmacSecret();
   const recoveryToken = String(req.body?.recoveryOnboardingToken || '').trim();
   let isRecoveryReplacement = false;
@@ -3006,13 +3028,13 @@ app.post('/api/owner-security/master-key/register/options', async (req: Request,
 
 app.post('/api/owner-security/master-key/register/verify', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  await syncOwnerProtectionIfStale(false).catch(() => {});
+  await syncOwnerProtectionIfStale(true).catch(() => {});
   const hmacSecret = getHmacSecret();
   const recoveryToken = String(req.body?.recoveryOnboardingToken || '').trim();
 
   if (recoveryToken) {
-    const recCheck = await verifyAndConsumeSignedSingleUseToken(recoveryToken, 'recboard1', hmacSecret);
-    if (!recCheck.valid) {
+    const recInspect = inspectSignedSingleUseToken(recoveryToken, 'recboard1', hmacSecret);
+    if (!recInspect.valid) {
       return res.status(403).json({ success: false, error: 'رمز استبدال المفتاح الرئيسي غير صالح أو مُستخدم مسبقاً.' });
     }
   } else {
@@ -3041,11 +3063,18 @@ app.post('/api/owner-security/master-key/register/verify', async (req: Request, 
     userAgent: String(req.headers['user-agent'] || 'Android Browser'),
     ip: getClientIp(req),
   });
-  if (!regRes.ok || !regRes.masterKey) {
+  if (!regRes.ok || !regRes.masterKey || !regRes.persistenceConfirmed) {
     return res.status(regRes.statusCode || 403).json({ success: false, error: regRes.error });
   }
+
+  if (recoveryToken) {
+    await verifyAndConsumeSignedSingleUseToken(recoveryToken, 'recboard1', hmacSecret).catch(() => {});
+  }
+
   return res.json({
     success: true,
+    persistenceConfirmed: true,
+    persistenceProvider: regRes.persistenceProvider,
     masterKey: {
       keyId: regRes.masterKey.keyId,
       label: regRes.masterKey.label,
@@ -3056,6 +3085,7 @@ app.post('/api/owner-security/master-key/register/verify', async (req: Request, 
       backupEligible: regRes.masterKey.backupEligible,
       backupState: regRes.masterKey.backupState,
       isDeviceBound: regRes.masterKey.isDeviceBound,
+      coseAlg: regRes.masterKey.coseAlg,
       createdAt: regRes.masterKey.createdAt,
     },
     revokedOldCount: regRes.revokedOldCount || 0,
@@ -3064,9 +3094,9 @@ app.post('/api/owner-security/master-key/register/verify', async (req: Request, 
 
 // Atomic Primary Device Transfer (strictly preserves 1 active Primary Device invariant + resets 7-day wait)
 app.post('/api/owner-security/master-key/transfer/options', async (req: Request, res: Response) => {
-  if (!requireAdminAuth(req, res)) return;
   res.setHeader('Cache-Control', 'no-store');
-  await syncOwnerProtectionIfStale(false).catch(() => {});
+  await syncOwnerProtectionIfStale(true).catch(() => {});
+  if (!requireAdminAuth(req, res)) return;
   const bioAuth = await verifyBiometricSensitiveAction(req, res, 'نقل الجهاز الرئيسي');
   if (!bioAuth.ok) return;
 
@@ -3088,9 +3118,9 @@ app.post('/api/owner-security/master-key/transfer/options', async (req: Request,
 });
 
 app.post('/api/owner-security/master-key/transfer/verify', async (req: Request, res: Response) => {
-  if (!requireAdminAuth(req, res)) return;
   res.setHeader('Cache-Control', 'no-store');
-  await syncOwnerProtectionIfStale(false).catch(() => {});
+  await syncOwnerProtectionIfStale(true).catch(() => {});
+  if (!requireAdminAuth(req, res)) return;
   const { challengeId, credential, label, deviceModelLabel, osLabel, authenticatorAttachment } = req.body || {};
 
   const trRes = await completeAtomicPrimaryDeviceTransfer({
@@ -3106,11 +3136,13 @@ app.post('/api/owner-security/master-key/transfer/verify', async (req: Request, 
     userAgent: String(req.headers['user-agent'] || 'Platform Browser'),
     ip: getClientIp(req),
   });
-  if (!trRes.ok || !trRes.masterKey) {
+  if (!trRes.ok || !trRes.masterKey || !trRes.persistenceConfirmed) {
     return res.status(trRes.statusCode || 403).json({ success: false, error: trRes.error });
   }
   return res.json({
     success: true,
+    persistenceConfirmed: true,
+    persistenceProvider: trRes.persistenceProvider,
     masterKey: {
       keyId: trRes.masterKey.keyId,
       label: trRes.masterKey.label,
