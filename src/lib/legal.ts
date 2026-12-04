@@ -162,10 +162,26 @@ export function resolveLegalDisclosures(
   };
 }
 
-export function readStoredCookieConsent(): StoredCookieConsent | null {
-  if (typeof window === 'undefined') return null;
+interface SafeStorageLike {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+}
+
+function getSafeBrowserStorage(): SafeStorageLike | null {
   try {
-    const raw = localStorage.getItem(COOKIE_CONSENT_STORAGE_KEY);
+    const g = globalThis as unknown as { window?: unknown; localStorage?: SafeStorageLike };
+    if (typeof g.window === 'undefined' || !g.localStorage) return null;
+    return g.localStorage;
+  } catch {
+    return null;
+  }
+}
+
+export function readStoredCookieConsent(): StoredCookieConsent | null {
+  const storage = getSafeBrowserStorage();
+  if (!storage) return null;
+  try {
+    const raw = storage.getItem(COOKIE_CONSENT_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredCookieConsent>;
     if (
@@ -194,9 +210,10 @@ export function writeStoredCookieConsent(
     policyVersion,
     updatedAt: new Date().toISOString(),
   };
-  if (typeof window !== 'undefined') {
+  const storage = getSafeBrowserStorage();
+  if (storage) {
     try {
-      localStorage.setItem(COOKIE_CONSENT_STORAGE_KEY, JSON.stringify(record));
+      storage.setItem(COOKIE_CONSENT_STORAGE_KEY, JSON.stringify(record));
     } catch {
       // ignore storage quota errors
     }
