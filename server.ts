@@ -248,6 +248,9 @@ try {
 if (process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID === 'G-LLXC1GEL75') {
   process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID = 'ai-studio-echoxstore-9e1d54e8-7960-44b2-951a-524166c61a13';
 }
+if (process.env.FIREBASE_FIRESTORE_DATABASE_ID === 'G-LLXC1GEL75') {
+  process.env.FIREBASE_FIRESTORE_DATABASE_ID = 'ai-studio-echoxstore-9e1d54e8-7960-44b2-951a-524166c61a13';
+}
 if (process.env.VITE_FIREBASE_MEASUREMENT_ID === 'VITE_FIREBASE_API_KEY') {
   process.env.VITE_FIREBASE_MEASUREMENT_ID = 'G-LLXC1GEL75';
 }
@@ -726,17 +729,19 @@ app.get('/api/health', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   await syncCentralSecurityIfStale().catch(() => null);
   const hmacStatus = getServerHmacStatus();
+  const persistence = getPersistenceStatus();
   const session = resolveSessionRecord(req);
-  const isAdmin = Boolean(session && session.email === OWNER_EMAIL && session.owner && session.codeVerified);
+  const isAdmin = Boolean(session && isAuthorizedOwnerEmail(session.email) && session.owner && session.codeVerified);
   if (!isAdmin) {
     return res.json({
       status: hmacStatus.valid ? 'ok' : 'degraded',
       securityReady: hmacStatus.valid,
+      durablePersistence: persistence.durable,
+      persistenceProvider: persistence.provider,
       service: 'echox-store-api',
       timestamp: new Date().toISOString(),
     });
   }
-  const persistence = getPersistenceStatus();
   return res.json({
     status: hmacStatus.valid ? 'ok' : 'degraded',
     securityReady: hmacStatus.valid,
@@ -745,6 +750,7 @@ app.get('/api/health', async (req: Request, res: Response) => {
     uptimeSeconds: Math.floor(process.uptime()),
     storageMode: persistence.storageMode,
     durablePersistence: persistence.durable,
+    persistenceProvider: persistence.provider,
     persistence,
     securityEngine: 'Argon2id + HMAC-SHA256',
     timestamp: new Date().toISOString(),

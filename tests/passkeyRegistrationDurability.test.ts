@@ -710,6 +710,42 @@ async function run(): Promise<void> {
     assertEq(ver2.status, 200, 'Post-restart Ed25519 Google Passkey login succeeds');
     assertEq(ver2.data.skipPinRequired, true, 'Ed25519 login bypasses PIN prompt directly into Admin Panel');
 
+    // Test 7: /api/health reports durablePersistence accurately (Firestore vs Render ephemeral) without leaking dataDir
+    const pubHealthOk = await fetch(`${baseUrl}/api/health`);
+    assertEq(pubHealthOk.status, 200, 'Public /api/health returns 200');
+    const pubHealthJson = (await pubHealthOk.json()) as any;
+    assertEq(pubHealthJson.durablePersistence, true, 'Public /api/health reports durablePersistence=true when Firestore active');
+    assertEq(pubHealthJson.persistenceProvider, 'firestore', 'Public /api/health reports persistenceProvider=firestore');
+    assertEq(pubHealthJson.dataDir, undefined, 'Public /api/health still hides internal dataDir');
+
+    // Quoted "FIREBASE_SERVICE_ACCOUNT_JSON={...}" wrapper + FIRESTORE_DATABASE_ID alias + G-LLXC1GEL75 guard
+    const prevSaJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    const prevDbId = process.env.FIREBASE_FIRESTORE_DATABASE_ID;
+    const prevDataDir = process.env.DATA_DIR;
+    const prevRender = process.env.RENDER;
+    try {
+      delete process.env.FIREBASE_FIRESTORE_DATABASE_ID;
+      process.env.FIRESTORE_DATABASE_ID = 'ai-studio-echoxstore-test-alias';
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = `"FIREBASE_SERVICE_ACCOUNT_JSON=${prevSaJson}"`;
+      const aliasHealth = (await (await fetch(`${baseUrl}/api/health`)).json()) as any;
+      assertEq(aliasHealth.durablePersistence, true, 'Quoted FIREBASE_SERVICE_ACCOUNT_JSON= wrapper parses cleanly');
+
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = '';
+      process.env.DATA_DIR = '';
+      process.env.RENDER = 'true';
+      const ephemHealth = (await (await fetch(`${baseUrl}/api/health`)).json()) as any;
+      assertEq(ephemHealth.durablePersistence, false, 'Public /api/health reports durablePersistence=false on ephemeral Render');
+      assertEq(ephemHealth.persistenceProvider, 'ephemeral-render-disk', 'Public /api/health reports ephemeral-render-disk');
+    } finally {
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSaJson;
+      if (prevDbId !== undefined) process.env.FIREBASE_FIRESTORE_DATABASE_ID = prevDbId;
+      delete process.env.FIRESTORE_DATABASE_ID;
+      if (prevDataDir !== undefined) process.env.DATA_DIR = prevDataDir;
+      else delete process.env.DATA_DIR;
+      if (prevRender !== undefined) process.env.RENDER = prevRender;
+      else delete process.env.RENDER;
+    }
+
     console.log('✅ ALL STEP 1 PASSKEY REGISTRATION, FIRESTORE DURABILITY & POST-RESTART TESTS PASSED!');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -224,9 +224,17 @@ function normalizePrivateKeyPemText(rawKey: string): string | null {
 }
 
 function resolveDatabaseConfig(env: EdgeEnv): { projectId: string; databaseId: string } {
-  const projectId = (env.FIREBASE_PROJECT_ID || env.VITE_FIREBASE_PROJECT_ID || DEFAULT_PROJECT_ID).trim();
+  const projectId = (
+    env.FIREBASE_PROJECT_ID ||
+    env.GOOGLE_CLOUD_PROJECT ||
+    env.GCLOUD_PROJECT ||
+    env.VITE_FIREBASE_PROJECT_ID ||
+    DEFAULT_PROJECT_ID
+  ).trim();
   let databaseId = (
     env.FIREBASE_FIRESTORE_DATABASE_ID ||
+    env.FIRESTORE_DATABASE_ID ||
+    env.FIREBASE_DATABASE_ID ||
     env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
     DEFAULT_DATABASE_ID
   ).trim();
@@ -264,7 +272,7 @@ export function parseServiceAccountFromEdgeEnv(env: EdgeEnv): {
   cachedParsedCreds = null;
   cachedParsedError = null;
 
-  let rawJsonEnv = stripBomAndZeroWidth(rawJsonInput);
+  let rawJsonEnv = unwrapOuterQuotes(stripBomAndZeroWidth(rawJsonInput));
   if (rawJsonEnv) {
     rawJsonEnv = rawJsonEnv.replace(/^(?:export\s+)?FIREBASE_SERVICE_ACCOUNT_JSON\s*=\s*/i, '').trim();
     rawJsonEnv = unwrapOuterQuotes(rawJsonEnv);

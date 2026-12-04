@@ -816,9 +816,19 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
                 {persistence?.durable ? (
                   <span className="text-emerald-400">تخزين دائم مؤكد ✓</span>
                 ) : (
-                  <span className="text-amber-400">وضع محلي (اضبط FIREBASE_SERVICE_ACCOUNT_JSON للإنتاج)</span>
+                  <span className="text-amber-400">وضع مؤقت/غير دائم (اضبط FIREBASE_SERVICE_ACCOUNT_JSON في Render)</span>
                 )}
               </div>
+              {typeof persistence?.firestoreProjectId === 'string' && persistence.firestoreProjectId && (
+                <div className="text-[10px] text-gray-400 font-mono truncate">
+                  {persistence.firestoreProjectId} · {String(persistence?.firestoreDatabaseId || '(default)')}
+                </div>
+              )}
+              {typeof persistence?.lastCloudError === 'string' && persistence.lastCloudError && (
+                <div className="text-[10px] text-red-400 font-bold leading-snug break-words">
+                  {persistence.lastCloudError}
+                </div>
+              )}
             </div>
           </div>
         )}

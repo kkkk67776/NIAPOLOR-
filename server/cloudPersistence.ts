@@ -46,10 +46,18 @@ let cachedAccessToken: { token: string; expiresAtMs: number; cacheKey: string } 
 
 function readAppletFirebaseConfig(): { projectId: string; databaseId: string } {
   let projectId =
-    (process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '').trim();
+    (
+      process.env.FIREBASE_PROJECT_ID ||
+      process.env.GOOGLE_CLOUD_PROJECT ||
+      process.env.GCLOUD_PROJECT ||
+      process.env.VITE_FIREBASE_PROJECT_ID ||
+      ''
+    ).trim();
   let databaseId =
     (
       process.env.FIREBASE_FIRESTORE_DATABASE_ID ||
+      process.env.FIRESTORE_DATABASE_ID ||
+      process.env.FIREBASE_DATABASE_ID ||
       process.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID ||
       ''
     ).trim();
@@ -281,13 +289,13 @@ function sanitizeSafeErrorMessage(err: unknown, prefix: string): string {
 }
 
 function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
-  const { projectId: fallbackProject } = readAppletFirebaseConfig();
+  const { projectId: fallbackProject, databaseId } = readAppletFirebaseConfig();
   const rawJsonEnvInput = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '';
   const rawEmailInput = process.env.FIREBASE_CLIENT_EMAIL || '';
   const rawKeyInput = process.env.FIREBASE_PRIVATE_KEY || '';
   const rawCredPath = process.env.GOOGLE_APPLICATION_CREDENTIALS || '';
 
-  const signature = `${fallbackProject}|${rawJsonEnvInput}|${rawEmailInput}|${rawKeyInput}|${rawCredPath}`;
+  const signature = `${fallbackProject}|${databaseId}|${rawJsonEnvInput}|${rawEmailInput}|${rawKeyInput}|${rawCredPath}`;
   if (signature === cachedEnvCredsSignature) {
     if (cachedEnvCredsError && !lastCloudError) {
       lastCloudError = cachedEnvCredsError;
@@ -304,9 +312,9 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     lastCloudError = safeMsg;
   };
 
-  let rawJsonEnv = stripBomAndZeroWidth(rawJsonEnvInput);
+  let rawJsonEnv = unwrapOuterQuotes(stripBomAndZeroWidth(rawJsonEnvInput));
   if (rawJsonEnv) {
-    // Strip accidental "FIREBASE_SERVICE_ACCOUNT_JSON=" prefix if copied from .env
+    // Strip accidental "FIREBASE_SERVICE_ACCOUNT_JSON=" prefix if copied from .env (even when wrapped in quotes)
     rawJsonEnv = rawJsonEnv.replace(/^(?:export\s+)?FIREBASE_SERVICE_ACCOUNT_JSON\s*=\s*/i, '').trim();
     rawJsonEnv = unwrapOuterQuotes(rawJsonEnv);
 
