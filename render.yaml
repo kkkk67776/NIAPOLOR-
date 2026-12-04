@@ -26,3 +26,5 @@ services:
         sync: false
       - key: UPSTASH_REDIS_REST_TOKEN
         sync: false
+      - key: ECHOX_OWNER_EMAIL
+        sync: false

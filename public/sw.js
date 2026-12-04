@@ -491,8 +491,17 @@ self.addEventListener('fetch', (event) => {
 
   const isSameOrigin = url.origin === self.location.origin;
 
-  // Never cache SW itself or its precache manifest
-  if (isSameOrigin && (url.pathname === '/sw.js' || url.pathname === '/sw-precache.json')) {
+  // Never cache SW itself, its precache manifest, or Vite dev server module/dependency paths
+  if (
+    isSameOrigin &&
+    (url.pathname === '/sw.js' ||
+      url.pathname === '/sw-precache.json' ||
+      url.pathname.startsWith('/node_modules/') ||
+      url.pathname.startsWith('/@vite/') ||
+      url.pathname.startsWith('/@react-refresh') ||
+      url.pathname.startsWith('/@fs/') ||
+      url.pathname.startsWith('/src/'))
+  ) {
     return;
   }
 

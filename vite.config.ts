@@ -3,7 +3,10 @@ import react from '@vitejs/plugin-react';
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import {defineConfig, type Plugin} from 'vite';
+
+const ROOT_DIR = path.dirname(fileURLToPath(import.meta.url));
 
 const DARK_LOGO_PATH = '/assets/aistudio/file_000000003d20821088780f690ee97fed_f8e408f8.png';
 const CORE_BRAND_IMAGES = [
@@ -98,7 +101,7 @@ function buildPrecacheManifest(distDir: string) {
 }
 
 function echoxSwPrecachePlugin(): Plugin {
-  let outDir = path.resolve(__dirname, 'dist');
+  let outDir = path.resolve(ROOT_DIR, 'dist');
   return {
     name: 'echox-sw-precache-manifest',
     configResolved(config) {
@@ -131,9 +134,24 @@ export default defineConfig(() => {
   return {
     plugins: [react(), tailwindcss(), echoxSwPrecachePlugin()],
     resolve: {
+      dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': ROOT_DIR,
       },
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'lucide-react',
+        '@emailjs/browser',
+        'firebase/app',
+        'firebase/auth',
+        'firebase/firestore',
+      ],
     },
     define: {
       'import.meta.env.VITE_FIREBASE_FIRESTORE_DATABASE_ID': JSON.stringify('ai-studio-echoxstore-9e1d54e8-7960-44b2-951a-524166c61a13'),

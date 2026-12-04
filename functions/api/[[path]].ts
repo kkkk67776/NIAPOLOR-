@@ -15,7 +15,25 @@ import { handleEdgeCustomerRoute } from '../_lib/customerEdge';
 import { handleEdgeLegalRoute } from '../_lib/legalEdge';
 
 const DEFAULT_RENDER_BACKEND = 'https://echox-store-final.onrender.com';
+const LEGACY_RENDER_HOST = ['echox-store', 'onrender', 'com'].join('.');
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
+
+function resolveAuthoritativeBackendOrigin(env: EdgeEnv): string {
+  const raw = (env.BACKEND_ORIGIN || DEFAULT_RENDER_BACKEND).trim().replace(/\/$/, '');
+  try {
+    const parsed = new URL(raw);
+    if (parsed.hostname.toLowerCase() === LEGACY_RENDER_HOST) {
+      return DEFAULT_RENDER_BACKEND;
+    }
+  } catch {
+    return raw;
+  }
+  return raw;
+}
+
+function isNullBodyStatus(status: number): boolean {
+  return status === 204 || status === 205 || status === 304;
+}
 
 function isAuthoritativeSecurityRoute(pathname: string): boolean {
   return (
@@ -39,7 +57,7 @@ async function proxyToUpstreamBackend(
   incomingUrl: URL,
   bodyBuffer?: ArrayBuffer
 ): Promise<Response> {
-  const rawBackend = (env.BACKEND_ORIGIN || DEFAULT_RENDER_BACKEND).trim().replace(/\/$/, '');
+  const rawBackend = resolveAuthoritativeBackendOrigin(env);
   if (!/^https?:\/\//i.test(rawBackend)) {
     return jsonResponse({ success: false, error: 'BACKEND_ORIGIN is invalid on Cloudflare Pages.' }, 503);
   }
@@ -109,7 +127,7 @@ async function proxyToUpstreamBackend(
     responseHeaders.set('X-Robots-Tag', 'noindex, nofollow');
     responseHeaders.set('Cache-Control', 'no-store');
 
-    return new Response(upstream.body, {
+    return new Response(isNullBodyStatus(upstream.status) ? null : upstream.body, {
       status: upstream.status,
       statusText: upstream.statusText,
       headers: responseHeaders,
@@ -124,7 +142,7 @@ async function proxyToUpstreamBackend(
           const responseHeaders = new Headers(retryUpstream.headers);
           responseHeaders.set('X-Robots-Tag', 'noindex, nofollow');
           responseHeaders.set('Cache-Control', 'no-store');
-          return new Response(retryUpstream.body, {
+          return new Response(isNullBodyStatus(retryUpstream.status) ? null : retryUpstream.body, {
             status: retryUpstream.status,
             statusText: retryUpstream.statusText,
             headers: responseHeaders,
@@ -171,7 +189,7 @@ function applyEdgeCorsHeaders(
   ) {
     headers.set('Cache-Control', 'no-store');
   }
-  return new Response(response.body, {
+  return new Response(isNullBodyStatus(response.status) ? null : response.body, {
     status: response.status,
     statusText: response.statusText,
     headers,

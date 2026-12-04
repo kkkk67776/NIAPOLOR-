@@ -46,7 +46,9 @@ export async function onRequest(context: MiddlewareContext): Promise<Response> {
   }
 
   const response = await context.next();
-  const newResponse = new Response(response.body, response);
+  const isNullBodyStatus =
+    response.status === 204 || response.status === 205 || response.status === 304;
+  const newResponse = new Response(isNullBodyStatus ? null : response.body, response);
 
   newResponse.headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   newResponse.headers.set('X-Content-Type-Options', 'nosniff');

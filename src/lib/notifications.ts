@@ -151,6 +151,22 @@ export function registerEchoxServiceWorker(): Promise<ServiceWorkerRegistration 
     return Promise.resolve(null);
   }
 
+  if (import.meta.env.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => Promise.all(regs.map((r) => r.unregister())))
+      .catch(() => {});
+    if ('caches' in window) {
+      caches
+        .keys()
+        .then((keys) =>
+          Promise.all(keys.filter((k) => k.startsWith('echox-')).map((k) => caches.delete(k)))
+        )
+        .catch(() => {});
+    }
+    return Promise.resolve(null);
+  }
+
   if (!swUpdateListenerBound) {
     swUpdateListenerBound = true;
     const hadController = Boolean(navigator.serviceWorker.controller);

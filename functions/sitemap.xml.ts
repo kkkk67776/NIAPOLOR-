@@ -7,6 +7,20 @@ interface PagesFunctionContext {
 }
 
 const DEFAULT_RENDER_BACKEND = 'https://echox-store-final.onrender.com';
+const LEGACY_RENDER_HOST = ['echox-store', 'onrender', 'com'].join('.');
+
+function resolveBackendOrigin(env: EdgeEnv): string {
+  const raw = (env.BACKEND_ORIGIN || DEFAULT_RENDER_BACKEND).trim().replace(/\/$/, '');
+  try {
+    const parsed = new URL(raw);
+    if (parsed.hostname.toLowerCase() === LEGACY_RENDER_HOST) {
+      return DEFAULT_RENDER_BACKEND;
+    }
+  } catch {
+    return DEFAULT_RENDER_BACKEND;
+  }
+  return raw;
+}
 
 const STATIC_PATHS = [
   { loc: '/', changefreq: 'daily', priority: '1.0', multilingual: true },
@@ -77,7 +91,7 @@ export async function onRequestGet(context: PagesFunctionContext): Promise<Respo
   const origin = (context.env.VITE_SITE_URL || context.env.SITE_URL || 'https://niapolor.pages.dev')
     .trim()
     .replace(/\/$/, '');
-  const backendOrigin = (context.env.BACKEND_ORIGIN || DEFAULT_RENDER_BACKEND).trim().replace(/\/$/, '');
+  const backendOrigin = resolveBackendOrigin(context.env);
   const lastmod = new Date().toISOString().slice(0, 10);
 
   const productIds = await fetchLiveProductIds(context.env, backendOrigin);

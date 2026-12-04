@@ -1,5 +1,5 @@
 # Cloudflare Pages Configuration for NIAPOLOR (100% Free Plan)
-name = "echoxstore"
+name = "niapolor"
 compatibility_date = "2024-11-01"
 pages_build_output_dir = "dist"
 
@@ -8,9 +8,9 @@ ENVIRONMENT = "production"
 VITE_SITE_URL = "https://niapolor.pages.dev"
 # Authoritative Node backend for all Owner Auth, WebAuthn, Security, Health, Email & Durable Persistence
 BACKEND_ORIGIN = "https://echox-store-final.onrender.com"
+EDGE_MODE_DISABLED = "true"
 
 # Security & Secret Separation (IMPORTANT — avoid duplicate or conflicting secrets):
 # - Do NOT set FIREBASE_SERVICE_ACCOUNT_JSON or ECHOX_SECURITY_HMAC_SECRET on Cloudflare Pages.
 # - Those secrets belong exclusively on the authoritative Render backend (https://echox-store-final.onrender.com),
-#   and all /api/health, /api/security/*, /api/owner/*, and /api/owner-security/* traffic proxies directly there.
-# - Optional emergency full-proxy switch: EDGE_MODE_DISABLED = "true"
+#   and all /api/* traffic proxies directly there.
