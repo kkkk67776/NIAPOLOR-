@@ -298,7 +298,7 @@ function isTrustedRunAppHostname(hostname: string): boolean {
 function isTrustedStorefrontHostname(hostname: string): boolean {
   if (!hostname) return false;
   if (
-    hostname === 'echox-store-final.onrender.com' ||
+    hostname === 'echox-store-final-production.up.railway.app' ||
     hostname === 'niapolor.pages.dev' ||
     hostname === 'niapolor.com' ||
     hostname === 'www.niapolor.com' ||
@@ -316,7 +316,7 @@ function isTrustedStorefrontHostname(hostname: string): boolean {
 
 function resolveAuthoritativeHost(req: Request): string {
   const rawHost = extractHostname(req.get('host') || '');
-  // If the concrete Host header is already a non-loopback host (e.g. echox-store-final.onrender.com),
+  // If the concrete Host header is already a non-loopback host (e.g. echox-store-final-production.up.railway.app),
   // NEVER let client-supplied X-Forwarded-Host override it.
   if (rawHost && !isLoopbackHostname(rawHost)) {
     return rawHost;
@@ -327,7 +327,7 @@ function resolveAuthoritativeHost(req: Request): string {
 
 function isAiStudioPreviewRequest(req: Request): boolean {
   const rawHost = extractHostname(req.get('host') || '');
-  // Concrete non-loopback host (e.g. production echox-store-final.onrender.com) is authoritative.
+  // Concrete non-loopback host (e.g. production echox-store-final-production.up.railway.app) is authoritative.
   if (rawHost && !isLoopbackHostname(rawHost)) {
     return isTrustedRunAppHostname(rawHost);
   }
@@ -553,7 +553,7 @@ function getDynamicCatalogProductIds(): string[] {
   return getActiveCatalogProductIds();
 }
 
-// Security, CORS (Cloudflare Pages <-> Render) & SEO indexing headers middleware
+// Security, CORS (Cloudflare Pages <-> Railway) & SEO indexing headers middleware
 function isAllowedOrigin(origin: string): boolean {
   if (!origin) return false;
   const configuredOrigins = [
@@ -566,7 +566,7 @@ function isAllowedOrigin(origin: string): boolean {
 
   if (
     origin === 'https://niapolor.pages.dev' ||
-    origin === 'https://echox-store-final.onrender.com' ||
+    origin === 'https://echox-store-final-production.up.railway.app' ||
     origin === 'https://niapolor.com' ||
     origin === 'https://www.niapolor.com' ||
     origin === 'https://niapolor.tn' ||
@@ -645,7 +645,7 @@ app.use((req: Request, res: Response, next) => {
       "font-src 'self' https://fonts.gstatic.com data:",
       "img-src 'self' data: blob: https:",
       isProdRuntime
-        ? "connect-src 'self' https://www.googletagmanager.com https://www.google-analytics.com https://analytics.google.com https://region1.google-analytics.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://apis.google.com https://www.google.com https://www.gstatic.com https://api.emailjs.com https://api.konnect.network https://api.sandbox.konnect.network https://developers.flouci.com https://niapolor.pages.dev https://echox-store-final.onrender.com"
+        ? "connect-src 'self' https://www.googletagmanager.com https://www.google-analytics.com https://analytics.google.com https://region1.google-analytics.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://apis.google.com https://www.google.com https://www.gstatic.com https://api.emailjs.com https://api.konnect.network https://api.sandbox.konnect.network https://developers.flouci.com https://niapolor.pages.dev https://echox-store-final-production.up.railway.app"
         : "connect-src 'self' https: ws: wss:",
       "frame-src https://www.googletagmanager.com https://www.google.com https://www.gstatic.com https://gen-lang-client-0499444627.firebaseapp.com https://konnect.network https://developers.flouci.com",
       "worker-src 'self'",

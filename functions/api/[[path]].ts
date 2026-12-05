@@ -1,5 +1,6 @@
 import { handleEdgeChatRoute } from '../_lib/chatEdge';
 import {
+  DEFAULT_BACKEND_ORIGIN,
   EdgeContext,
   EdgeEnv,
   getEdgeClientIp,
@@ -14,16 +15,15 @@ import { handleEdgeStoreRoute } from '../_lib/storeEdge';
 import { handleEdgeCustomerRoute } from '../_lib/customerEdge';
 import { handleEdgeLegalRoute } from '../_lib/legalEdge';
 
-const DEFAULT_RENDER_BACKEND = 'https://echox-store-final.onrender.com';
 const LEGACY_RENDER_HOST = ['echox-store', 'onrender', 'com'].join('.');
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
 
 function resolveAuthoritativeBackendOrigin(env: EdgeEnv): string {
-  const raw = (env.BACKEND_ORIGIN || DEFAULT_RENDER_BACKEND).trim().replace(/\/$/, '');
+  const raw = (env.BACKEND_ORIGIN || DEFAULT_BACKEND_ORIGIN).trim().replace(/\/$/, '');
   try {
     const parsed = new URL(raw);
     if (parsed.hostname.toLowerCase() === LEGACY_RENDER_HOST) {
-      return DEFAULT_RENDER_BACKEND;
+      return DEFAULT_BACKEND_ORIGIN;
     }
   } catch {
     return raw;
@@ -48,7 +48,7 @@ function isAuthoritativeSecurityRoute(pathname: string): boolean {
 
 // Conflicting Edge owner/security/health interception intentionally removed:
 // All /api/health, /api/createOwnerSession, /api/owner/*, /api/owner-security/*, /api/security/*, and /api/admin/security/*
-// routes proxy directly to the authoritative Render backend (BACKEND_ORIGIN = https://echox-store-final.onrender.com)
+// routes proxy directly to the authoritative Railway backend (BACKEND_ORIGIN = https://echox-store-final-production.up.railway.app)
 // so Stage 2 WebAuthn, session/refresh revocation, CSRF, backup/restore, fail-closed HMAC, and backend health cannot be bypassed or spoofed.
 
 async function proxyToUpstreamBackend(
@@ -208,7 +208,7 @@ async function handleEdgeApiRequest(context: EdgeContext): Promise<Response> {
   const rawBodyText = bodyBuffer ? textDecoder.decode(bodyBuffer) : undefined;
 
   // Authoritative Owner & Security Control Plane MUST never run in Edge shadow handlers;
-  // always route directly to the single authoritative Render backend.
+  // always route directly to the single authoritative Railway backend.
   if (isAuthoritativeSecurityRoute(pathname)) {
     return proxyToUpstreamBackend(request, env, incomingUrl, bodyBuffer);
   }

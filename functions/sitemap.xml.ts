@@ -1,4 +1,4 @@
-import { EdgeEnv, isEdgePersistenceConfigured } from './_lib/firestoreEdge';
+import { DEFAULT_BACKEND_ORIGIN, EdgeEnv, isEdgePersistenceConfigured } from './_lib/firestoreEdge';
 import { getEdgeActiveProductIds } from './_lib/storeEdge';
 
 interface PagesFunctionContext {
@@ -6,18 +6,17 @@ interface PagesFunctionContext {
   env: EdgeEnv;
 }
 
-const DEFAULT_RENDER_BACKEND = 'https://echox-store-final.onrender.com';
 const LEGACY_RENDER_HOST = ['echox-store', 'onrender', 'com'].join('.');
 
 function resolveBackendOrigin(env: EdgeEnv): string {
-  const raw = (env.BACKEND_ORIGIN || DEFAULT_RENDER_BACKEND).trim().replace(/\/$/, '');
+  const raw = (env.BACKEND_ORIGIN || DEFAULT_BACKEND_ORIGIN).trim().replace(/\/$/, '');
   try {
     const parsed = new URL(raw);
     if (parsed.hostname.toLowerCase() === LEGACY_RENDER_HOST) {
-      return DEFAULT_RENDER_BACKEND;
+      return DEFAULT_BACKEND_ORIGIN;
     }
   } catch {
-    return DEFAULT_RENDER_BACKEND;
+    return DEFAULT_BACKEND_ORIGIN;
   }
   return raw;
 }

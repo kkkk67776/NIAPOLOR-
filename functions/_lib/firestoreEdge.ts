@@ -42,7 +42,7 @@ interface ParsedServiceAccount {
 export const DEFAULT_PROJECT_ID = 'gen-lang-client-0499444627';
 export const DEFAULT_DATABASE_ID = 'ai-studio-echoxstore-9e1d54e8-7960-44b2-951a-524166c61a13';
 export const DEFAULT_OWNER_EMAIL = 'abdelkaderbahri570@gmail.com';
-export const DEFAULT_RENDER_BACKEND = 'https://echox-store-final.onrender.com';
+export const DEFAULT_BACKEND_ORIGIN = 'https://echox-store-final-production.up.railway.app';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: false });
@@ -890,7 +890,7 @@ export function isAllowedEdgeOrigin(origin: string, env: EdgeEnv): boolean {
   if (!origin) return false;
   if (
     origin === 'https://niapolor.pages.dev' ||
-    origin === 'https://echox-store-final.onrender.com' ||
+    origin === DEFAULT_BACKEND_ORIGIN ||
     origin === 'https://niapolor.com' ||
     origin === 'https://www.niapolor.com' ||
     origin === 'https://niapolor.tn' ||
