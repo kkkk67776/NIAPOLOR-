@@ -784,7 +784,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     }
     setRecoveryChallengeId(res.challengeId || '');
     setSuccessMsg(
-      res.delivery?.delivered
+      ((res.delivery as any)?.sent || res.delivery?.delivered)
         ? `تم إرسال رمز طوارئ إلى ${res.emailMasked}.`
         : 'تم فتح جلسة الاستعادة الطارئة — أدخل رمز الاستعادة أو عبارة المالك المستقلة.'
     );

@@ -2295,10 +2295,11 @@ export async function removeTrustedDeviceServer(params: {
 
 export async function sendOwnerEmailVerifyOtp(): Promise<{
   success: boolean;
+  code?: string;
   challengeId?: string;
   expiresAt?: string;
   emailMasked?: string;
-  delivery?: { delivered: boolean; configured: boolean; provider: string; error?: string };
+  delivery?: { sent?: boolean; delivered: boolean; configured: boolean; provider: string; status?: string; error?: string };
   error?: string;
 }> {
   try {
@@ -2309,10 +2310,22 @@ export async function sendOwnerEmailVerifyOtp(): Promise<{
       body: JSON.stringify({}),
     });
     const data = await safeReadJson(res);
+    const delivery = data?.delivery
+      ? {
+          ...data.delivery,
+          delivered: Boolean(data.delivery.sent ?? data.delivery.delivered),
+        }
+      : undefined;
     if (!res.ok || !data.success) {
-      return { success: false, error: data.error || 'تعذر إرسال رمز تأكيد البريد.' };
+      return {
+        success: false,
+        code: data?.code,
+        emailMasked: data?.emailMasked,
+        delivery,
+        error: data?.error || delivery?.error || 'تعذر إرسال رمز تأكيد البريد.',
+      };
     }
-    return data;
+    return { ...data, delivery };
   } catch {
     return { success: false, error: 'تعذر الاتصال بخادم البريد.' };
   }
@@ -2346,11 +2359,12 @@ export async function requestOwnerEmailChange(params: {
   ownerProofToken?: string;
 }): Promise<{
   success: boolean;
+  code?: string;
   challengeId?: string;
   confirmToken?: string;
   expiresAt?: string;
   emailMasked?: string;
-  delivery?: { delivered: boolean; configured: boolean; provider: string; error?: string };
+  delivery?: { sent?: boolean; delivered: boolean; configured: boolean; provider: string; status?: string; error?: string };
   requiresMasterKeyAuth?: boolean;
   requiresOwnerProof?: boolean;
   error?: string;
@@ -2366,15 +2380,24 @@ export async function requestOwnerEmailChange(params: {
       body: JSON.stringify(params),
     });
     const data = await safeReadJson(res);
+    const delivery = data?.delivery
+      ? {
+          ...data.delivery,
+          delivered: Boolean(data.delivery.sent ?? data.delivery.delivered),
+        }
+      : undefined;
     if (!res.ok || !data.success) {
       return {
         success: false,
+        code: data?.code,
+        emailMasked: data?.emailMasked,
+        delivery,
         requiresMasterKeyAuth: Boolean(data.requiresMasterKeyAuth),
         requiresOwnerProof: Boolean(data.requiresOwnerProof),
-        error: data.error || 'تعذر بدء طلب تغيير بريد المالك.',
+        error: data?.error || delivery?.error || 'تعذر بدء طلب تغيير بريد المالك.',
       };
     }
-    return data;
+    return { ...data, delivery };
   } catch {
     return { success: false, error: 'تعذر الاتصال بالخادم.' };
   }

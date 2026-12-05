@@ -21,6 +21,7 @@ export interface SendSecurityEmailInput {
 
 export interface SendSecurityEmailResult {
   sent: boolean;
+  delivered: boolean;
   configured: boolean;
   provider: SecurityEmailProvider;
   status: 'sent' | 'not_configured' | 'failed';
@@ -42,19 +43,34 @@ const MAILER_FETCH_TIMEOUT_MS = 8000;
 type TestEmailSinkFn = (envelope: TestEmailEnvelope) => void;
 let activeTestEmailSink: TestEmailSinkFn | null = null;
 
-function sanitizeMailError(raw: unknown, fallback: string): string {
-  const str = String(raw || fallback || 'Email delivery failed')
+function readCleanMailEnv(name: string): string {
+  let val = (process.env[name] || '').trim();
+  if (
+    val.length >= 2 &&
+    ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+  ) {
+    val = val.slice(1, -1).trim();
+  }
+  return val;
+}
+
+function sanitizeMailError(raw: unknown, fallback: string, secretOtp?: string): string {
+  let str = String(raw || fallback || 'Email delivery failed')
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [REDACTED]')
-    .replace(/(re_|xkeysib-)[A-Za-z0-9._-]+/gi, '[REDACTED_KEY]')
+    .replace(/(re_|xkeysib-|whsec_)[A-Za-z0-9._-]+/gi, '[REDACTED_KEY]')
+    .replace(/api-key["']?\s*[:=]\s*["']?[^\s"',}]+/gi, 'api-key=[REDACTED]')
     .trim();
+  if (secretOtp && secretOtp.trim().length >= 4) {
+    str = str.split(secretOtp.trim()).join('[REDACTED_OTP]');
+  }
   return (str || fallback).slice(0, 220);
 }
 
 function getConfiguredProviders(): SecurityEmailProvider[] {
   const out: SecurityEmailProvider[] = [];
-  if ((process.env.RESEND_API_KEY || '').trim()) out.push('resend');
-  if ((process.env.BREVO_API_KEY || '').trim()) out.push('brevo');
-  const webhookUrl = (process.env.SECURITY_MAIL_WEBHOOK_URL || '').trim();
+  if (readCleanMailEnv('RESEND_API_KEY')) out.push('resend');
+  if (readCleanMailEnv('BREVO_API_KEY')) out.push('brevo');
+  const webhookUrl = readCleanMailEnv('SECURITY_MAIL_WEBHOOK_URL');
   if (webhookUrl && /^https:\/\//i.test(webhookUrl)) out.push('webhook');
   return out;
 }
@@ -86,7 +102,7 @@ export function registerTestEmailSink(sink: TestEmailSinkFn | null): void {
 }
 
 export function getEmailDeliveryStatus(): EmailDeliveryStatus {
-  const configuredFrom = (process.env.SECURITY_EMAIL_FROM || '').trim();
+  const configuredFrom = readCleanMailEnv('SECURITY_EMAIL_FROM');
   if (activeTestEmailSink) {
     return {
       configured: true,
@@ -133,6 +149,7 @@ export async function sendOwnerSecurityEmail(
   if (!recipient || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient)) {
     return {
       sent: false,
+      delivered: false,
       configured: false,
       provider: 'none',
       status: 'failed',
@@ -152,6 +169,7 @@ export async function sendOwnerSecurityEmail(
     });
     return {
       sent: true,
+      delivered: true,
       configured: true,
       provider: 'test-sink',
       status: 'sent',
@@ -163,6 +181,7 @@ export async function sendOwnerSecurityEmail(
   if (providers.length === 0) {
     return {
       sent: false,
+      delivered: false,
       configured: false,
       provider: 'none',
       status: 'not_configured',
@@ -170,12 +189,12 @@ export async function sendOwnerSecurityEmail(
     };
   }
 
-  const configuredFrom = (process.env.SECURITY_EMAIL_FROM || '').trim();
+  const configuredFrom = readCleanMailEnv('SECURITY_EMAIL_FROM');
   const failures: Array<{ provider: SecurityEmailProvider; error: string }> = [];
 
   for (const provider of providers) {
     if (provider === 'resend') {
-      const resendKey = (process.env.RESEND_API_KEY || '').trim();
+      const resendKey = readCleanMailEnv('RESEND_API_KEY');
       const from = configuredFrom || 'NIAPOLOR Security <onboarding@resend.dev>';
       try {
         const res = await fetchWithMailTimeout('https://api.resend.com/emails', {
@@ -196,6 +215,7 @@ export async function sendOwnerSecurityEmail(
         if (res.ok && json?.id) {
           return {
             sent: true,
+            delivered: true,
             configured: true,
             provider: 'resend',
             status: 'sent',
@@ -204,19 +224,23 @@ export async function sendOwnerSecurityEmail(
         }
         failures.push({
           provider: 'resend',
-          error: sanitizeMailError(json?.message || json?.error, `HTTP ${res.status}`),
+          error: sanitizeMailError(json?.message || json?.error, `HTTP ${res.status}`, internalOtpForTestSinkOnly),
         });
       } catch (err: any) {
         failures.push({
           provider: 'resend',
-          error: sanitizeMailError(err?.name === 'AbortError' ? 'Resend request timed out' : err?.message, 'Resend request failed'),
+          error: sanitizeMailError(
+            err?.name === 'AbortError' ? 'Resend request timed out' : err?.message,
+            'Resend request failed',
+            internalOtpForTestSinkOnly
+          ),
         });
       }
       continue;
     }
 
     if (provider === 'brevo') {
-      const brevoKey = (process.env.BREVO_API_KEY || '').trim();
+      const brevoKey = readCleanMailEnv('BREVO_API_KEY');
       const fromEmail = (configuredFrom || 'security@niapolor.com')
         .replace(/^.*<([^>]+)>.*$/, '$1')
         .trim();
@@ -236,9 +260,10 @@ export async function sendOwnerSecurityEmail(
           }),
         });
         const json = (await res.json().catch(() => ({}))) as { messageId?: string; message?: string };
-        if (res.ok) {
+        if (res.ok && (res.status === 201 || res.status === 202 || Boolean(json?.messageId))) {
           return {
             sent: true,
+            delivered: true,
             configured: true,
             provider: 'brevo',
             status: 'sent',
@@ -247,20 +272,24 @@ export async function sendOwnerSecurityEmail(
         }
         failures.push({
           provider: 'brevo',
-          error: sanitizeMailError(json?.message, `HTTP ${res.status}`),
+          error: sanitizeMailError(json?.message, `HTTP ${res.status}`, internalOtpForTestSinkOnly),
         });
       } catch (err: any) {
         failures.push({
           provider: 'brevo',
-          error: sanitizeMailError(err?.name === 'AbortError' ? 'Brevo request timed out' : err?.message, 'Brevo request failed'),
+          error: sanitizeMailError(
+            err?.name === 'AbortError' ? 'Brevo request timed out' : err?.message,
+            'Brevo request failed',
+            internalOtpForTestSinkOnly
+          ),
         });
       }
       continue;
     }
 
     if (provider === 'webhook') {
-      const webhookUrl = (process.env.SECURITY_MAIL_WEBHOOK_URL || '').trim();
-      const webhookSecret = (process.env.SECURITY_MAIL_WEBHOOK_SECRET || '').trim();
+      const webhookUrl = readCleanMailEnv('SECURITY_MAIL_WEBHOOK_URL');
+      const webhookSecret = readCleanMailEnv('SECURITY_MAIL_WEBHOOK_SECRET');
       try {
         const payload = JSON.stringify({
           to: recipient,
@@ -282,6 +311,7 @@ export async function sendOwnerSecurityEmail(
         if (res.ok) {
           return {
             sent: true,
+            delivered: true,
             configured: true,
             provider: 'webhook',
             status: 'sent',
@@ -290,12 +320,16 @@ export async function sendOwnerSecurityEmail(
         }
         failures.push({
           provider: 'webhook',
-          error: sanitizeMailError(`Webhook HTTP ${res.status}`, `Webhook HTTP ${res.status}`),
+          error: sanitizeMailError(`Webhook HTTP ${res.status}`, `Webhook HTTP ${res.status}`, internalOtpForTestSinkOnly),
         });
       } catch (err: any) {
         failures.push({
           provider: 'webhook',
-          error: sanitizeMailError(err?.name === 'AbortError' ? 'Webhook timed out' : err?.message, 'Webhook delivery failed'),
+          error: sanitizeMailError(
+            err?.name === 'AbortError' ? 'Webhook timed out' : err?.message,
+            'Webhook delivery failed',
+            internalOtpForTestSinkOnly
+          ),
         });
       }
     }
@@ -304,6 +338,7 @@ export async function sendOwnerSecurityEmail(
   const lastFailure = failures[failures.length - 1];
   return {
     sent: false,
+    delivered: false,
     configured: true,
     provider: lastFailure?.provider || providers[0],
     status: 'failed',

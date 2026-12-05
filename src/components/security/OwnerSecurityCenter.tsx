@@ -493,20 +493,24 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
 
   const handleSendEmailVerifyOtp = async () => {
     setBusyAction('send_verify_email');
+    setVerifyDeliveryNote('');
     const res = await sendOwnerEmailVerifyOtp();
     setBusyAction('');
-    if (!res.success) {
-      flashError(res.error || 'تعذر إرسال رمز تأكيد البريد.');
+    const accepted = Boolean(res.success && (res.delivery?.sent || res.delivery?.delivered));
+    if (!accepted) {
+      setVerifyChallengeId('');
+      const msg =
+        res.delivery?.status === 'not_configured' || res.code === 'EMAIL_PROVIDER_NOT_CONFIGURED'
+          ? 'لم يتم الإرسال الفعلي لأن مزود البريد الخادمي غير مهيأ بعد (RESEND_API_KEY / BREVO_API_KEY / SECURITY_MAIL_WEBHOOK_URL).'
+          : res.error || res.delivery?.error || 'فشل إرسال رمز تأكيد البريد عبر مزود البريد الخادمي.';
+      setVerifyDeliveryNote(msg);
+      flashError(msg);
       return;
     }
     setVerifyChallengeId(res.challengeId || '');
-    if (res.delivery?.delivered) {
-      setVerifyDeliveryNote(`تم إرسال رمز من 6 أرقام إلى ${res.emailMasked} عبر ${res.delivery.provider}.`);
-    } else {
-      setVerifyDeliveryNote(
-        `لم يتم الإرسال الفعلي لأن مزود البريد الخادمي (${res.delivery?.provider || 'unconfigured'}) غير مهيأ بعد (RESEND_API_KEY / BREVO_API_KEY).`
-      );
-    }
+    const okMsg = `تم إرسال رمز من 6 أرقام إلى ${res.emailMasked} عبر ${res.delivery?.provider || 'server'}.`;
+    setVerifyDeliveryNote(okMsg);
+    flashSuccess(okMsg);
   };
 
   const handleVerifyEmailOtp = async () => {
@@ -529,22 +533,29 @@ export const OwnerSecurityCenter: React.FC<OwnerSecurityCenterProps> = ({
     if (!newOwnerEmailInput.trim()) return;
     await runWithMasterKeyAuth('request_owner_email_change', copy.requestEmailChangeBtn, async (proofs) => {
       setBusyAction('req_email_change');
+      setChangeEmailDeliveryNote('');
       const res = await requestOwnerEmailChange({
         newEmail: newOwnerEmailInput.trim(),
         ...proofs,
       });
       setBusyAction('');
-      if (!res.success) {
-        flashError(res.error || 'تعذر طلب تغيير البريد.');
+      const accepted = Boolean(res.success && (res.delivery?.sent || res.delivery?.delivered));
+      if (!accepted) {
+        setChangeEmailChallengeId('');
+        setChangeEmailConfirmToken('');
+        const msg =
+          res.delivery?.status === 'not_configured' || res.code === 'EMAIL_PROVIDER_NOT_CONFIGURED'
+            ? 'مزود البريد الخادمي غير مضبوط حالياً (RESEND_API_KEY / BREVO_API_KEY / SECURITY_MAIL_WEBHOOK_URL)؛ يلزم إرسال حقيقي لإتمام تأكيد البريد الجديد.'
+            : res.error || res.delivery?.error || 'تعذر إرسال رمز التحقق إلى البريد الجديد.';
+        setChangeEmailDeliveryNote(msg);
+        flashError(msg);
         return;
       }
       setChangeEmailChallengeId(res.challengeId || '');
       setChangeEmailConfirmToken(res.confirmToken || '');
-      setChangeEmailDeliveryNote(
-        res.delivery?.delivered
-          ? `تم إرسال رمز تحقق إلى البريد الجديد (${res.emailMasked}).`
-          : `مزود البريد الخادمي غير مضبوط حالياً (${res.delivery?.provider || 'unconfigured'})؛ يلزم إرسال حقيقي لإتمام تأكيد البريد الجديد.`
-      );
+      const okMsg = `تم إرسال رمز تحقق إلى البريد الجديد (${res.emailMasked}) عبر ${res.delivery?.provider || 'server'}.`;
+      setChangeEmailDeliveryNote(okMsg);
+      flashSuccess(okMsg);
     });
   };
 

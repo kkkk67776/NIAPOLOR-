@@ -3727,13 +3727,38 @@ app.delete('/api/owner-security/devices/:deviceId', async (req: Request, res: Re
 
 // Owner Email Verification & Master-Key-Gated Email Change
 app.post('/api/owner-security/email/send-verify', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   if (!requireAdminAuth(req, res)) return;
+  const ip = getClientIp(req);
+  const rl = checkSlidingWindowLimit('ownerEmailOtpSend', ip, 8, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    return res.status(429).json({
+      success: false,
+      code: 'OTP_RATE_LIMITED',
+      retryAfterSeconds: rl.retryAfterSeconds,
+      error: `تم تجاوز حد إرسال رموز التحقق مؤقتاً. يرجى المحاولة بعد ${rl.retryAfterSeconds} ثانية.`,
+    });
+  }
   await syncOwnerProtectionIfStale(false).catch(() => {});
   const ch = await createEmailVerificationChallenge({
     purpose: 'email_verify',
     hmacSecret: getHmacSecret(),
-    ip: getClientIp(req),
+    ip,
   });
+  if (!ch.delivery.sent || ch.delivery.status !== 'sent') {
+    const isNotConfigured = ch.delivery.status === 'not_configured';
+    return res.status(isNotConfigured ? 503 : 502).json({
+      success: false,
+      code: isNotConfigured ? 'EMAIL_PROVIDER_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
+      emailMasked: ch.emailMasked,
+      delivery: ch.delivery,
+      error:
+        ch.delivery.error ||
+        (isNotConfigured
+          ? 'لم يتم تهيئة مزود البريد الأمني على الخادم (RESEND_API_KEY / BREVO_API_KEY / SECURITY_MAIL_WEBHOOK_URL).'
+          : 'فشل إرسال رمز التحقق عبر مزود البريد الخادمي.'),
+    });
+  }
   return res.json({
     success: true,
     challengeId: ch.challengeId,
@@ -3744,6 +3769,7 @@ app.post('/api/owner-security/email/send-verify', async (req: Request, res: Resp
 });
 
 app.post('/api/owner-security/email/verify-otp', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   if (!requireAdminAuth(req, res)) return;
   await syncOwnerProtectionIfStale(false).catch(() => {});
   const { challengeId, otpCode } = req.body || {};
@@ -3761,10 +3787,22 @@ app.post('/api/owner-security/email/verify-otp', async (req: Request, res: Respo
 });
 
 app.post('/api/owner-security/email/change-request', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   if (!requireAdminAuth(req, res)) return;
   await syncOwnerProtectionIfStale(false).catch(() => {});
   const sensAuth = await verifySensitiveOwnerAuth(req, res);
   if (!sensAuth.ok) return;
+
+  const ip = getClientIp(req);
+  const rl = checkSlidingWindowLimit('ownerEmailOtpSend', ip, 8, 10 * 60 * 1000);
+  if (!rl.allowed) {
+    return res.status(429).json({
+      success: false,
+      code: 'OTP_RATE_LIMITED',
+      retryAfterSeconds: rl.retryAfterSeconds,
+      error: `تم تجاوز حد إرسال رموز التحقق مؤقتاً. يرجى المحاولة بعد ${rl.retryAfterSeconds} ثانية.`,
+    });
+  }
 
   const newEmail = String(req.body?.newEmail || '').trim().toLowerCase();
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
@@ -3776,8 +3814,22 @@ app.post('/api/owner-security/email/change-request', async (req: Request, res: R
     targetEmail: newEmail,
     pendingNewEmail: newEmail,
     hmacSecret: getHmacSecret(),
-    ip: getClientIp(req),
+    ip,
   });
+  if (!ch.delivery.sent || ch.delivery.status !== 'sent') {
+    const isNotConfigured = ch.delivery.status === 'not_configured';
+    return res.status(isNotConfigured ? 503 : 502).json({
+      success: false,
+      code: isNotConfigured ? 'EMAIL_PROVIDER_NOT_CONFIGURED' : 'EMAIL_DELIVERY_FAILED',
+      emailMasked: ch.emailMasked,
+      delivery: ch.delivery,
+      error:
+        ch.delivery.error ||
+        (isNotConfigured
+          ? 'لم يتم تهيئة مزود البريد الأمني على الخادم (RESEND_API_KEY / BREVO_API_KEY / SECURITY_MAIL_WEBHOOK_URL).'
+          : 'فشل إرسال رمز التحقق إلى البريد الجديد عبر مزود البريد الخادمي.'),
+    });
+  }
   const confirmToken = issueSignedSingleUseToken('ownproof1', `emailchg:${newEmail}`, 15 * 60 * 1000, getHmacSecret());
   return res.json({
     success: true,
