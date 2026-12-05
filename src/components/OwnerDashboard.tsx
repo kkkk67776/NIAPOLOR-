@@ -971,6 +971,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     for (const line of lines) {
       const norm = normalizeProductImageUrl(line);
       let targetUrl = line;
+      if (norm.issue === 'cloud_share_link') {
+        nextInspections[norm.url || line] = {
+          ok: false,
+          kind: 'webpage',
+          error: norm.reason,
+        };
+        nextLines.push(targetUrl);
+        continue;
+      }
       if (norm.transformedFrom && norm.url && !norm.issue) {
         targetUrl = norm.url;
       }
@@ -1102,6 +1111,13 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       if (inspected && inspected.ok === false) {
         setEntitySaving(false);
         setEntityModalError(inspected.error || `الرابط لا يعود بصورة صالحة: ${line}`);
+        return;
+      }
+      if (prodImgDomStatus[norm.url] === 'error' || prodImgDomStatus[line] === 'error') {
+        setEntitySaving(false);
+        setEntityModalError(
+          'تعذر تحميل إحدى صور المنتج لأن الرابط غير مباشر أو مكسور. يرجى استخدام رابط صورة مباشر (JPEG / PNG / WebP) أو رفع الصورة عبر زر «رفع صورة».'
+        );
         return;
       }
       if (norm.url) {
@@ -4494,7 +4510,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                       const hasProblem = Boolean(norm.issue) || domState === 'error' || srvInfo?.ok === false;
                       return (
                         <div
-                          key={`${idx}-${rawLine.slice(0, 32)}`}
+                          key={`${idx}-${rawLine}`}
                           className={`p-2 rounded-xl border text-[11px] flex items-center gap-2.5 ${
                             hasProblem
                               ? 'bg-red-500/5 border-red-500/30 text-red-700 dark:text-red-300'
@@ -4507,7 +4523,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                             referrerPolicy="no-referrer"
                             onLoad={(ev) => {
                               handleStoreImageLoad(ev);
-                              if (!norm.issue && ev.currentTarget.getAttribute('src') !== '/assets/images/niapolor-badge.webp') {
+                              if (
+                                !norm.issue &&
+                                ev.currentTarget.dataset.echoxFallback !== '1' &&
+                                ev.currentTarget.getAttribute('src') !== '/assets/images/niapolor-badge.webp' &&
+                                ev.currentTarget.naturalWidth > 0
+                              ) {
                                 setProdImgDomStatus(prev => (prev[previewUrl] === 'ok' ? prev : { ...prev, [previewUrl]: 'ok' }));
                               }
                             }}
@@ -4531,7 +4552,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                               <p className="font-bold text-[10px]">{srvInfo.error}</p>
                             ) : domState === 'error' ? (
                               <p className="font-bold text-[10px]">
-                                فشل المتصفح في تحميل الصورة (الرابط قد يكون صفحة ويب أو مكسوراً). اضغط «فحص الروابط» للتشخيص.
+                                تعذر تحميل الصورة — هذا الرابط ليس رابط صورة مباشر صالح (JPEG / PNG / WebP) أو الرابط مكسور. يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة عبر زر «رفع صورة».
                               </p>
                             ) : srvInfo?.ok ? (
                               <p className="font-bold text-[10px] text-emerald-600 dark:text-emerald-400">

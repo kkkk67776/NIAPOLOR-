@@ -314,6 +314,18 @@ export async function inspectImageUrlOnServer(
     };
   }
 
+  if (norm.issue === 'cloud_share_link') {
+    return {
+      ok: false,
+      kind: 'webpage',
+      inputUrl: rawUrl,
+      normalizedUrl: norm.url,
+      error:
+        norm.reason ||
+        'هذا رابط مشاركة سحابية وليس رابطاً مباشراً لصورة (JPEG / PNG / WebP). يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة عبر زر «رفع صورة».',
+    };
+  }
+
   // Data URI image check
   if (norm.url.startsWith('data:image/')) {
     const magic = validateRasterImageMagicBytes(norm.url);
@@ -467,7 +479,8 @@ export async function inspectImageUrlOnServer(
         suggestedImageUrl,
         mime: ctRaw,
         statusCode: res.status,
-        error: 'الرابط المُدخل يشير إلى صفحة ويب (HTML) وليس إلى ملف صورة مباشر.',
+        error:
+          'الرابط المُدخل يشير إلى صفحة ويب (HTML) وليس إلى ملف صورة مباشر (JPEG / PNG / WebP). يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة عبر زر «رفع صورة».',
       };
     }
 

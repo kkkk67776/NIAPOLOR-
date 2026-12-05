@@ -3,6 +3,7 @@ export type ImageUrlIssue =
   | 'http_insecure'
   | 'missing_protocol'
   | 'unsupported_scheme'
+  | 'cloud_share_link'
   | 'suspected_webpage';
 
 export interface NormalizedImageUrlResult {
@@ -15,6 +16,69 @@ export interface NormalizedImageUrlResult {
 
 const DIRECT_IMAGE_EXT_RE = /\.(jpe?g|png|webp|gif|avif|bmp|svg)(?:$|[?#])/i;
 const WEBPAGE_EXT_RE = /\.(html?|php|aspx?|jsp)(?:$|[?#])/i;
+
+export function detectNonDirectCloudShareUrl(parsed: URL): { provider: string; reason: string } | null {
+  const host = parsed.hostname.toLowerCase();
+  const pathLower = parsed.pathname.toLowerCase();
+  const hasDirectExt = DIRECT_IMAGE_EXT_RE.test(pathLower);
+
+  if (
+    (host === 'samsungcloud.com' || host.endsWith('.samsungcloud.com')) &&
+    (!hasDirectExt || pathLower.includes('/contents/view'))
+  ) {
+    return {
+      provider: 'Samsung Cloud',
+      reason:
+        'رابط مشاركة Samsung Cloud هو صفحة مشاركة مؤقتة وليس رابطاً مباشراً لصورة (JPEG / PNG / WebP). يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة من جهازك عبر زر «رفع صورة».',
+    };
+  }
+
+  if (
+    host === 'photos.app.goo.gl' ||
+    ((host === 'photos.google.com' || host.endsWith('.photos.google.com')) && !hasDirectExt)
+  ) {
+    return {
+      provider: 'Google Photos',
+      reason:
+        'رابط مشاركة Google Photos هو صفحة عرض وليس رابطاً مباشراً لصورة (JPEG / PNG / WebP). يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة من جهازك عبر زر «رفع صورة».',
+    };
+  }
+
+  if (
+    (host === 'icloud.com' || host === 'www.icloud.com') &&
+    (pathLower.startsWith('/photos') || pathLower.startsWith('/sharedalbum'))
+  ) {
+    return {
+      provider: 'iCloud Photos',
+      reason:
+        'رابط مشاركة iCloud هو صفحة عرض وليس رابطاً مباشراً لصورة (JPEG / PNG / WebP). يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة من جهازك عبر زر «رفع صورة».',
+    };
+  }
+
+  if (
+    (host === '1drv.ms' || host === 'onedrive.live.com') &&
+    !hasDirectExt
+  ) {
+    return {
+      provider: 'OneDrive',
+      reason:
+        'رابط مشاركة OneDrive هو صفحة عرض وليس رابطاً مباشراً لصورة (JPEG / PNG / WebP). يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة من جهازك عبر زر «رفع صورة».',
+    };
+  }
+
+  if (
+    (host === 'mega.nz' || host === 'wetransfer.com' || host === 'www.wetransfer.com' || host === 'we.tl') &&
+    !hasDirectExt
+  ) {
+    return {
+      provider: host.includes('mega') ? 'MEGA' : 'WeTransfer',
+      reason:
+        'هذا رابط مشاركة ملفات وليس رابطاً مباشراً لصورة (JPEG / PNG / WebP). يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة من جهازك عبر زر «رفع صورة».',
+    };
+  }
+
+  return null;
+}
 
 export function unwrapKnownImageWrapperUrl(rawUrl: string): { url: string; transformedFrom?: string } {
   const trimmed = rawUrl.trim();
@@ -172,6 +236,17 @@ export function normalizeProductImageUrl(raw: string): NormalizedImageUrlResult 
       };
     }
 
+    const cloudShare = detectNonDirectCloudShareUrl(parsed);
+    if (cloudShare) {
+      return {
+        url: candidate,
+        original,
+        transformedFrom,
+        issue: 'cloud_share_link',
+        reason: cloudShare.reason,
+      };
+    }
+
     const host = parsed.hostname.toLowerCase();
     const pathLower = parsed.pathname.toLowerCase();
     const looksLikeWebpageHost =
@@ -187,7 +262,7 @@ export function normalizeProductImageUrl(raw: string): NormalizedImageUrlResult 
         original,
         transformedFrom,
         issue: 'suspected_webpage',
-        reason: 'هذا الرابط يبدو كصفحة ويب وليس رابطاً مباشراً لصورة (JPEG / PNG / WebP). استخدم "فحص الروابط" لاستخراج رابط الصورة المباشر.',
+        reason: 'هذا الرابط صفحة ويب وليس رابطاً مباشراً لصورة (JPEG / PNG / WebP). يرجى تحويله إلى رابط صورة مباشر أو رفع الصورة عبر زر «رفع صورة».',
       };
     }
   } catch {

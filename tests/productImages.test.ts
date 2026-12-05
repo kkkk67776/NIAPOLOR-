@@ -68,9 +68,26 @@ async function runTests() {
     const jsScheme = normalizeProductImageUrl('javascript:alert(1)');
     assert.equal(jsScheme.issue, 'unsupported_scheme');
 
+    // Samsung Cloud / Quick Share & other non-direct cloud sharing links must NOT pass as direct images
+    for (const shareUrl of [
+      'https://quickshare.samsungcloud.com/abc123XYZ789',
+      'https://linksharing.samsungcloud.com/contents/view?contentsToken=123456',
+      'https://s.samsungcloud.com/aBcDeFgH',
+      'https://photos.app.goo.gl/XyZ123456',
+      'https://www.icloud.com/photos/#012345abcdef',
+      'https://1drv.ms/i/s!AbCdEf123456',
+    ]) {
+      const shareRes = normalizeProductImageUrl(shareUrl);
+      assert.equal(shareRes.issue, 'cloud_share_link', `Expected cloud_share_link for ${shareUrl}`);
+      assert.ok(shareRes.reason && shareRes.reason.includes('رفع صورة'), `Expected upload guidance for ${shareUrl}`);
+    }
+
+    const samsungQuick = normalizeProductImageUrl('https://quickshare.samsungcloud.com/abc123XYZ789');
+    assert.ok(samsungQuick.reason?.includes('Samsung Cloud'));
+
     const multi = splitImageUrlsInput(' https://cdn.example.com/a.jpg \n //cdn.example.com/b.webp \n');
     assert.deepEqual(multi, ['https://cdn.example.com/a.jpg', 'https://cdn.example.com/b.webp']);
-    console.log('✓ 1. URL normalization, unwrapping & webpage/protocol detection passed');
+    console.log('✓ 1. URL normalization, unwrapping & webpage/protocol/cloud-share detection passed');
   }
 
   // 2. Server Media Inspector: Local Assets, Data URIs (JPEG/PNG/WebP) & SSRF Defense
@@ -173,7 +190,20 @@ async function runTests() {
     const err404 = await inspectImageUrlOnServer('https://93.184.216.34/missing.jpg', { testFetcher });
     assert.equal(err404.ok, false);
     assert.equal(err404.statusCode, 404);
-    console.log('✓ 3. Remote JPEG/PNG/WebP inspection, webpage og:image extraction & HTTP->HTTPS upgrade passed');
+
+    // Samsung Cloud share link must fail closed without suggesting a generic branding og:image
+    const samsungInspect = await inspectImageUrlOnServer('https://quickshare.samsungcloud.com/abc123XYZ789', {
+      testFetcher: async () => {
+        throw new Error('Should reject known Samsung Cloud share page without fetching HTML shell');
+      },
+    });
+    assert.equal(samsungInspect.ok, false);
+    assert.equal(samsungInspect.kind, 'webpage');
+    assert.equal(samsungInspect.suggestedImageUrl, undefined);
+    assert.ok(samsungInspect.error?.includes('Samsung Cloud'));
+    assert.ok(samsungInspect.error?.includes('رفع صورة'));
+
+    console.log('✓ 3. Remote JPEG/PNG/WebP inspection, webpage og:image extraction, cloud-share rejection & HTTP->HTTPS upgrade passed');
   }
 
   // 4. End-to-End Store Product Add & Retrieval (Preserving existing products & image URLs)
