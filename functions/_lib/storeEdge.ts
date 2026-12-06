@@ -2,10 +2,12 @@ import {
   INITIAL_OWNER_SETTINGS,
   INITIAL_SITE_SETTINGS,
 } from '../../src/data/initialData';
+import { sanitizeHomepageSections } from '../../src/data/homepageSections';
 import type {
   CategoryItem,
   Company,
   ContactInquiry,
+  HomepageSectionConfig,
   OwnerSettings,
   Product,
   PromoBanner,
@@ -36,6 +38,7 @@ export interface StorefrontDatabase {
   companies: Company[];
   categories: CategoryItem[];
   banners: PromoBanner[];
+  homepageSections?: HomepageSectionConfig[];
   siteSettings: SiteSettings;
   ownerSettings: OwnerSettings;
   inquiries: ContactInquiry[];
@@ -74,6 +77,9 @@ export function mergeStoreState(raw: Partial<StorefrontDatabase> | null): Storef
     companies: Array.isArray(raw.companies) ? raw.companies : [],
     categories: Array.isArray(raw.categories) ? raw.categories : [],
     banners: Array.isArray(raw.banners) ? raw.banners : [],
+    ...(Array.isArray(raw.homepageSections)
+      ? { homepageSections: sanitizeHomepageSections(raw.homepageSections) }
+      : {}),
     siteSettings: {
       ...def.siteSettings,
       ...(raw.siteSettings || {}),
@@ -127,13 +133,15 @@ export async function handleEdgeStoreRoute(
       return jsonResponse({ success: false, error: loaded.error }, 503);
     }
     const db = mergeStoreState(loaded.data);
+    const { configHistory: _omit, ...publicSiteSettings } = db.siteSettings;
     return jsonResponse({
       success: true,
       products: db.products,
       companies: db.companies,
       categories: db.categories,
       banners: db.banners,
-      siteSettings: db.siteSettings,
+      ...(Array.isArray(db.homepageSections) ? { homepageSections: db.homepageSections } : {}),
+      siteSettings: publicSiteSettings,
       updatedAt: db.updatedAt,
     });
   }
@@ -153,6 +161,7 @@ export async function handleEdgeStoreRoute(
       companies: db.companies,
       categories: db.categories,
       banners: db.banners,
+      ...(Array.isArray(db.homepageSections) ? { homepageSections: db.homepageSections } : {}),
       siteSettings: db.siteSettings,
       updatedAt: db.updatedAt,
       ownerSettings: db.ownerSettings,
@@ -299,6 +308,9 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
             });
         }
         if (Array.isArray(patch.banners)) next.banners = patch.banners;
+        if (Array.isArray(patch.homepageSections)) {
+          next.homepageSections = sanitizeHomepageSections(patch.homepageSections);
+        }
         if (patch.siteSettings && typeof patch.siteSettings === 'object') {
           next.siteSettings = {
             ...next.siteSettings,

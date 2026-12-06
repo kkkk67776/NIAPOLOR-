@@ -47,6 +47,8 @@ import {
   ArrowUp,
   ArrowDown,
   FolderTree,
+  Layers,
+  Settings2,
 } from 'lucide-react';
 import { Product, Company, Order, OrderStatus, CategoryItem, PromoBanner, SiteSettings, LegalConsentAuditEntry } from '../types';
 import { INITIAL_SITE_SETTINGS } from '../data/initialData';
@@ -61,6 +63,8 @@ import { SupportChatTab } from './SupportChatTab';
 import { NotificationsCenterTab } from './NotificationsCenterTab';
 import { SecretControlRoom } from './security/SecretControlRoom';
 import { OwnerSecurityCenter } from './security/OwnerSecurityCenter';
+import { HomepageSectionsManagerTab } from './admin/HomepageSectionsManagerTab';
+import { SiteSettingsManagerTab } from './admin/SiteSettingsManagerTab';
 import {
   canOrderShipClient,
   fetchAdminLegalConsents,
@@ -116,6 +120,8 @@ interface OwnerDashboardProps {
 
 type DashboardTab = 
   | 'overview'
+  | 'homepage_sections'
+  | 'site_config'
   | 'notifications'
   | 'payment_management'
   | 'owner_security_center'
@@ -1785,6 +1791,32 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
         <button
           type="button"
+          onClick={() => setActiveTab('homepage_sections')}
+          className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer flex items-center gap-1.5 active:scale-95 ${
+            activeTab === 'homepage_sections'
+              ? 'bg-[#FF6B00] text-white shadow-xs'
+              : 'bg-[#F3F1EC] dark:bg-[#18181D] text-[#5A5854] dark:text-[#B5B0A8] border border-[#E6E2D8] dark:border-[#23232A] hover:border-[#FF6B00]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>أقسام الصفحة الرئيسية</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('site_config')}
+          className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer flex items-center gap-1.5 active:scale-95 ${
+            activeTab === 'site_config'
+              ? 'bg-[#FF6B00] text-white shadow-xs'
+              : 'bg-[#F3F1EC] dark:bg-[#18181D] text-[#5A5854] dark:text-[#B5B0A8] border border-[#E6E2D8] dark:border-[#23232A] hover:border-[#FF6B00]'
+          }`}
+        >
+          <Settings2 className="w-3.5 h-3.5" />
+          <span>إعدادات الموقع الشاملة</span>
+        </button>
+
+        <button
+          type="button"
           onClick={() => setActiveTab('notifications')}
           className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer flex items-center gap-1.5 active:scale-95 ${
             activeTab === 'notifications'
@@ -2713,6 +2745,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               refreshAdminOrders().catch(() => {}),
             ]);
           }}
+        />
+      )}
+
+      {/* Tab: Homepage Sections Manager (إدارة أقسام الصفحة الرئيسية) */}
+      {activeTab === 'homepage_sections' && <HomepageSectionsManagerTab />}
+
+      {/* Tab: Centralized Site Settings Manager (إعدادات الموقع الشاملة) */}
+      {activeTab === 'site_config' && (
+        <SiteSettingsManagerTab
+          onJumpToTab={(tab) => setActiveTab(tab as DashboardTab)}
         />
       )}
 

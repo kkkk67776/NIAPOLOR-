@@ -25,13 +25,18 @@ import {
   INITIAL_OWNER_SETTINGS,
   INITIAL_SITE_SETTINGS,
 } from '../src/data/initialData';
+import { sanitizeHomepageSections } from '../src/data/homepageSections';
 import type {
   CategoryItem,
   Company,
   ContactInquiry,
+  HomepageSectionConfig,
+  Language,
+  NavigationItemConfig,
   OwnerSettings,
   Product,
   PromoBanner,
+  SiteConfigRevision,
   SiteSettings,
 } from '../src/types/index';
 
@@ -47,6 +52,7 @@ export interface StorefrontDatabase {
   companies: Company[];
   categories: CategoryItem[];
   banners: PromoBanner[];
+  homepageSections?: HomepageSectionConfig[];
   siteSettings: SiteSettings;
   ownerSettings: OwnerSettings;
   inquiries: ContactInquiry[];
@@ -118,6 +124,9 @@ function mergeStoreState(raw: Partial<StorefrontDatabase>): StorefrontDatabase {
     companies: Array.isArray(raw.companies) ? raw.companies : [],
     categories: Array.isArray(raw.categories) ? raw.categories : [],
     banners: Array.isArray(raw.banners) ? raw.banners : [],
+    ...(Array.isArray(raw.homepageSections)
+      ? { homepageSections: sanitizeHomepageSections(raw.homepageSections) }
+      : {}),
     siteSettings: {
       ...def.siteSettings,
       ...(raw.siteSettings || {}),
@@ -334,19 +343,27 @@ export async function syncStoreStateIfStale(
 }
 
 export function getPublicStoreState() {
+  const { configHistory: _omitHistory, ...publicSiteSettings } = storeDb.siteSettings || ({} as SiteSettings);
   return {
     products: storeDb.products,
     companies: storeDb.companies,
     categories: storeDb.categories,
     banners: storeDb.banners,
-    siteSettings: storeDb.siteSettings,
+    ...(Array.isArray(storeDb.homepageSections) ? { homepageSections: storeDb.homepageSections } : {}),
+    siteSettings: publicSiteSettings,
     updatedAt: storeDb.updatedAt,
   };
 }
 
 export function getAdminStoreState() {
   return {
-    ...getPublicStoreState(),
+    products: storeDb.products,
+    companies: storeDb.companies,
+    categories: storeDb.categories,
+    banners: storeDb.banners,
+    ...(Array.isArray(storeDb.homepageSections) ? { homepageSections: storeDb.homepageSections } : {}),
+    siteSettings: storeDb.siteSettings,
+    updatedAt: storeDb.updatedAt,
     ownerSettings: storeDb.ownerSettings,
     inquiries: storeDb.inquiries,
   };
@@ -475,6 +492,17 @@ function validateStorePatchSecurity(
       if (!b || typeof b.id !== 'string' || !b.id.trim() || typeof b.title !== 'string') {
         return { ok: false, error: `بيانات البانر رقم ${i + 1} غير صالحة.` };
       }
+    }
+  }
+
+  if (patch.siteSettings && typeof patch.siteSettings === 'object') {
+    const logoUrl = typeof patch.siteSettings.logoUrl === 'string' ? patch.siteSettings.logoUrl.trim() : '';
+    if (logoUrl && !isMediaSafeUrl(logoUrl)) {
+      return { ok: false, quarantined: true, error: 'رابط شعار المتجر غير آمن.' };
+    }
+    const ogImg = typeof patch.siteSettings.seo?.ogImageUrl === 'string' ? patch.siteSettings.seo.ogImageUrl.trim() : '';
+    if (ogImg && !isMediaSafeUrl(ogImg)) {
+      return { ok: false, quarantined: true, error: 'رابط صورة Open Graph غير آمن.' };
     }
   }
 
@@ -615,10 +643,85 @@ export async function updateAdminStoreState(
   if (Array.isArray(patch.banners)) {
     next.banners = patch.banners;
   }
+
+  const isConfigChange =
+    Array.isArray(patch.homepageSections) ||
+    (patch.siteSettings && typeof patch.siteSettings === 'object');
+
+  if (isConfigChange) {
+    const prevVersion =
+      typeof prev.siteSettings.configVersion === 'number' && Number.isFinite(prev.siteSettings.configVersion)
+        ? prev.siteSettings.configVersion
+        : 1;
+    const snapshot: SiteConfigRevision = {
+      version: prevVersion,
+      savedAt: prev.updatedAt && prev.updatedAt !== new Date(0).toISOString() ? prev.updatedAt : new Date().toISOString(),
+      note: typeof (patch as any).configChangeNote === 'string'
+        ? String((patch as any).configChangeNote).trim().slice(0, 120)
+        : Array.isArray(patch.homepageSections)
+        ? 'تحديث أقسام الرئيسية'
+        : 'تحديث إعدادات الموقع',
+      ...(Array.isArray(prev.homepageSections) ? { homepageSections: prev.homepageSections } : {}),
+      storeStatus: prev.siteSettings.storeStatus || 'open',
+      showAnnouncement: prev.siteSettings.showAnnouncement,
+      announcementText: prev.siteSettings.announcementText,
+      defaultLanguage: prev.siteSettings.defaultLanguage || 'ar',
+      supportedLanguages: prev.siteSettings.supportedLanguages || ['ar', 'fr', 'en'],
+      ...(prev.siteSettings.appearance ? { appearance: prev.siteSettings.appearance } : {}),
+      ...(prev.siteSettings.navigation ? { navigation: prev.siteSettings.navigation } : {}),
+      ...(prev.siteSettings.productDisplay ? { productDisplay: prev.siteSettings.productDisplay } : {}),
+      ...(prev.siteSettings.customerExperience ? { customerExperience: prev.siteSettings.customerExperience } : {}),
+      ...(prev.siteSettings.seo ? { seo: prev.siteSettings.seo } : {}),
+    };
+    const prevHistory = Array.isArray(prev.siteSettings.configHistory) ? prev.siteSettings.configHistory : [];
+    next.siteSettings = {
+      ...next.siteSettings,
+      configVersion: prevVersion + 1,
+      configHistory: [snapshot, ...prevHistory].slice(0, 5),
+    };
+  }
+
+  if (Array.isArray(patch.homepageSections)) {
+    next.homepageSections = sanitizeHomepageSections(patch.homepageSections);
+  }
+
   if (patch.siteSettings && typeof patch.siteSettings === 'object') {
+    const allowedLangs = new Set<Language>(['ar', 'fr', 'en']);
+    const cleanSupportedLangs = Array.isArray(patch.siteSettings.supportedLanguages)
+      ? Array.from(
+          new Set(patch.siteSettings.supportedLanguages.filter((l): l is Language => allowedLangs.has(l)))
+        )
+      : next.siteSettings.supportedLanguages;
+    const cleanNavList = (items: unknown): NavigationItemConfig[] | undefined => {
+      if (!Array.isArray(items)) return undefined;
+      return items
+        .filter((it): it is NavigationItemConfig => Boolean(it && typeof it === 'object' && typeof (it as any).id === 'string' && typeof (it as any).route === 'string'))
+        .slice(0, 20)
+        .map((it, idx) => ({
+          id: String(it.id).trim().slice(0, 60),
+          route: String(it.route).trim().slice(0, 80),
+          labels: mergeMultilingual(undefined, it.labels),
+          enabled: it.enabled !== false,
+          order: typeof it.order === 'number' && Number.isFinite(it.order) ? Math.round(it.order) : idx + 1,
+        }))
+        .sort((a, b) => a.order - b.order);
+    };
+    const cleanAccent =
+      typeof patch.siteSettings.appearance?.accentColor === 'string' &&
+      /^#[0-9a-fA-F]{6}$/.test(patch.siteSettings.appearance.accentColor.trim())
+        ? patch.siteSettings.appearance.accentColor.trim()
+        : next.siteSettings.appearance?.accentColor;
+
+    const preservedVersion = next.siteSettings.configVersion;
+    const preservedHistory = next.siteSettings.configHistory;
+
     next.siteSettings = {
       ...next.siteSettings,
       ...patch.siteSettings,
+      logoUrl:
+        typeof patch.siteSettings.logoUrl === 'string'
+          ? patch.siteSettings.logoUrl.trim().slice(0, 500) || undefined
+          : next.siteSettings.logoUrl,
       slogan: mergeMultilingual(next.siteSettings.slogan, patch.siteSettings.slogan),
       description: mergeMultilingual(next.siteSettings.description, patch.siteSettings.description),
       addressMultilingual: mergeMultilingual(
@@ -630,6 +733,81 @@ export async function updateAdminStoreState(
         next.siteSettings.announcementText,
         patch.siteSettings.announcementText
       ),
+      maintenanceMessage: patch.siteSettings.maintenanceMessage
+        ? mergeMultilingual(next.siteSettings.maintenanceMessage, patch.siteSettings.maintenanceMessage)
+        : next.siteSettings.maintenanceMessage,
+      storeStatus:
+        patch.siteSettings.storeStatus === 'open' ||
+        patch.siteSettings.storeStatus === 'closed' ||
+        patch.siteSettings.storeStatus === 'maintenance'
+          ? patch.siteSettings.storeStatus
+          : next.siteSettings.storeStatus || 'open',
+      defaultLanguage:
+        patch.siteSettings.defaultLanguage && allowedLangs.has(patch.siteSettings.defaultLanguage)
+          ? patch.siteSettings.defaultLanguage
+          : next.siteSettings.defaultLanguage || 'ar',
+      supportedLanguages:
+        cleanSupportedLangs && cleanSupportedLangs.length > 0 ? cleanSupportedLangs : ['ar', 'fr', 'en'],
+      appearance: patch.siteSettings.appearance
+        ? {
+            ...(next.siteSettings.appearance || {}),
+            ...patch.siteSettings.appearance,
+            ...(cleanAccent ? { accentColor: cleanAccent } : {}),
+          }
+        : next.siteSettings.appearance,
+      navigation: patch.siteSettings.navigation
+        ? {
+            ...(next.siteSettings.navigation || {}),
+            ...(cleanNavList(patch.siteSettings.navigation.headerItems)
+              ? { headerItems: cleanNavList(patch.siteSettings.navigation.headerItems) }
+              : {}),
+            ...(cleanNavList(patch.siteSettings.navigation.footerItems)
+              ? { footerItems: cleanNavList(patch.siteSettings.navigation.footerItems) }
+              : {}),
+          }
+        : next.siteSettings.navigation,
+      productDisplay: patch.siteSettings.productDisplay
+        ? {
+            ...(next.siteSettings.productDisplay || {}),
+            ...patch.siteSettings.productDisplay,
+          }
+        : next.siteSettings.productDisplay,
+      customerExperience: patch.siteSettings.customerExperience
+        ? {
+            ...(next.siteSettings.customerExperience || {}),
+            ...patch.siteSettings.customerExperience,
+          }
+        : next.siteSettings.customerExperience,
+      seo: patch.siteSettings.seo
+        ? {
+            ...(next.siteSettings.seo || {}),
+            ...(patch.siteSettings.seo.homeTitle
+              ? { homeTitle: mergeMultilingual(next.siteSettings.seo?.homeTitle, patch.siteSettings.seo.homeTitle) }
+              : {}),
+            ...(patch.siteSettings.seo.homeDescription
+              ? {
+                  homeDescription: mergeMultilingual(
+                    next.siteSettings.seo?.homeDescription,
+                    patch.siteSettings.seo.homeDescription
+                  ),
+                }
+              : {}),
+            ...(patch.siteSettings.seo.ogTitle
+              ? { ogTitle: mergeMultilingual(next.siteSettings.seo?.ogTitle, patch.siteSettings.seo.ogTitle) }
+              : {}),
+            ...(patch.siteSettings.seo.ogDescription
+              ? {
+                  ogDescription: mergeMultilingual(
+                    next.siteSettings.seo?.ogDescription,
+                    patch.siteSettings.seo.ogDescription
+                  ),
+                }
+              : {}),
+            ...(typeof patch.siteSettings.seo.ogImageUrl === 'string'
+              ? { ogImageUrl: patch.siteSettings.seo.ogImageUrl.trim().slice(0, 500) || undefined }
+              : {}),
+          }
+        : next.siteSettings.seo,
       deliveryTimeEstimate: mergeMultilingual(
         next.siteSettings.deliveryTimeEstimate,
         patch.siteSettings.deliveryTimeEstimate
@@ -653,6 +831,8 @@ export async function updateAdminStoreState(
         patch.siteSettings.returnWindowDays <= 90
           ? Math.round(patch.siteSettings.returnWindowDays)
           : next.siteSettings.returnWindowDays,
+      configVersion: preservedVersion,
+      configHistory: preservedHistory,
     };
   }
   if (patch.ownerSettings && typeof patch.ownerSettings === 'object') {

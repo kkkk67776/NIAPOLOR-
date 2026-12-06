@@ -5408,6 +5408,7 @@ app.put('/api/admin/store/state', async (req: Request, res: Response) => {
   if (Array.isArray(req.body?.categories)) changedSections.push('التصنيفات');
   if (Array.isArray(req.body?.companies)) changedSections.push('الشركات');
   if (Array.isArray(req.body?.banners)) changedSections.push('البانرات');
+  if (Array.isArray(req.body?.homepageSections)) changedSections.push('أقسام الصفحة الرئيسية');
   if (req.body?.siteSettings) changedSections.push('إعدادات المتجر');
   if (req.body?.ownerSettings) changedSections.push('إعدادات المالك');
 

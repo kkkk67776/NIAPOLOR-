@@ -141,6 +141,7 @@ const AppContent: React.FC = () => {
     isCheckoutOpen,
     setIsCheckoutOpen,
     isSupportModalOpen,
+    siteSettings,
   } = useStore();
   const [navState, setNavState] = useState<{ challengeId?: string; devTestHint?: string }>({});
   const [vaultOpenNonce, setVaultOpenNonce] = useState(0);
@@ -362,7 +363,27 @@ const AppContent: React.FC = () => {
   // Keep title, description, canonical, hreflang, product JSON-LD and robots tags synced
   useEffect(() => {
     applySeo(currentView, language, activeProduct);
-  }, [currentView, language, activeProduct]);
+    if (!activeProduct && (currentView === 'store' || currentView === '/') && siteSettings.seo) {
+      const customTitle = siteSettings.seo.homeTitle?.[language]?.trim();
+      const customDesc = siteSettings.seo.homeDescription?.[language]?.trim();
+      const customOg = siteSettings.seo.ogImageUrl?.trim();
+      if (customTitle) {
+        document.title = customTitle;
+        const ogTitle = document.querySelector('meta[property="og:title"]');
+        if (ogTitle) ogTitle.setAttribute('content', customTitle);
+      }
+      if (customDesc) {
+        const metaDesc = document.querySelector('meta[name="description"]');
+        if (metaDesc) metaDesc.setAttribute('content', customDesc);
+        const ogDesc = document.querySelector('meta[property="og:description"]');
+        if (ogDesc) ogDesc.setAttribute('content', customDesc);
+      }
+      if (customOg) {
+        const ogImg = document.querySelector('meta[property="og:image"]');
+        if (ogImg) ogImg.setAttribute('content', customOg);
+      }
+    }
+  }, [currentView, language, activeProduct, siteSettings.seo]);
 
   const handleNavigate = useCallback((route: string, state?: any) => {
     if (state) {
@@ -380,8 +401,48 @@ const AppContent: React.FC = () => {
     currentView === '/owner/dashboard' ||
     currentView === 'owner_dashboard';
 
+  const announcementText =
+    siteSettings.showAnnouncement
+      ? (siteSettings.announcementText?.[language] ||
+          siteSettings.announcementText?.ar ||
+          siteSettings.announcementText?.fr ||
+          siteSettings.announcementText?.en ||
+          '').trim()
+      : '';
+
+  const isStoreOfflineMode =
+    !isOwnerRoute &&
+    (siteSettings.storeStatus === 'maintenance' || siteSettings.storeStatus === 'closed');
+
+  const offlineMessage =
+    (siteSettings.maintenanceMessage?.[language] ||
+      siteSettings.maintenanceMessage?.ar ||
+      siteSettings.maintenanceMessage?.fr ||
+      siteSettings.maintenanceMessage?.en ||
+      '').trim() ||
+    (siteSettings.storeStatus === 'closed'
+      ? language === 'fr'
+        ? 'La boutique est temporairement fermée. Merci de revenir bientôt.'
+        : language === 'en'
+        ? 'The store is temporarily closed. Please check back soon.'
+        : 'المتجر مغلق مؤقتاً. نعود لاستقبال طلباتكم قريباً.'
+      : language === 'fr'
+      ? 'Maintenance en cours pour améliorer votre expérience. À très bientôt.'
+      : language === 'en'
+      ? 'Scheduled maintenance is underway to improve your experience. We will be back shortly.'
+      : 'الموقع في وضع الصيانة حالياً لتحسين تجربتكم. سنعود خلال وقت قصير.');
+
+  const showMobileBottomNav = siteSettings.appearance?.showMobileBottomNav !== false;
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FAF9F7] dark:bg-[#0B0B0D] text-[#111113] dark:text-[#F7F6F3] selection:bg-[#FF6B00] selection:text-white transition-colors overflow-x-hidden max-w-[100vw] w-full">
+      {/* Optional Admin Announcement Bar */}
+      {!isOwnerRoute && announcementText && (
+        <div className="w-full bg-[#FF6B00] text-white text-center text-[11px] sm:text-xs font-bold px-4 py-2 leading-relaxed">
+          {announcementText}
+        </div>
+      )}
+
       {/* 1. Header */}
       <Header />
 
@@ -437,7 +498,38 @@ const AppContent: React.FC = () => {
               <OwnerDashboard onNavigate={handleNavigate} />
             )}
 
-            {!isOwnerRoute && (
+            {isStoreOfflineMode && (
+              <section className="min-h-[60vh] flex items-center justify-center px-4 py-16">
+                <div className="max-w-lg w-full rounded-3xl bg-white dark:bg-[#131317] border border-[#E6E2D8] dark:border-[#23232C] p-8 sm:p-10 text-center space-y-4 shadow-sm">
+                  <img
+                    src={siteSettings.logoUrl?.trim() || '/assets/images/niapolor-emblem.webp'}
+                    alt={siteSettings.storeName || 'NIAPOLOR'}
+                    className="w-14 h-14 mx-auto object-contain"
+                  />
+                  <span className="inline-block text-[10px] font-black uppercase tracking-[0.2em] text-[#FF6B00]">
+                    {siteSettings.storeStatus === 'closed'
+                      ? language === 'fr'
+                        ? 'BOUTIQUE FERMÉE'
+                        : language === 'en'
+                        ? 'STORE CLOSED'
+                        : 'المتجر مغلق مؤقتاً'
+                      : language === 'fr'
+                      ? 'MAINTENANCE'
+                      : language === 'en'
+                      ? 'MAINTENANCE MODE'
+                      : 'وضع الصيانة'}
+                  </span>
+                  <h1 className="text-xl sm:text-2xl font-extrabold text-[#111113] dark:text-[#F7F6F3]">
+                    {siteSettings.storeName || 'NIAPOLOR'}
+                  </h1>
+                  <p className="text-xs sm:text-sm text-[#6B665F] dark:text-[#A19E97] leading-relaxed">
+                    {offlineMessage}
+                  </p>
+                </div>
+              </section>
+            )}
+
+            {!isOwnerRoute && !isStoreOfflineMode && (
               <>
                 {(currentView === 'store' || currentView === '/') && <StorefrontView />}
                 {currentView === 'categories' && <AllCategoriesView />}
@@ -487,7 +579,7 @@ const AppContent: React.FC = () => {
       <Footer />
 
       {/* 6. Google Play Fixed Bottom Navigation Bar */}
-      {!isOwnerRoute && <BottomNavigation onOpenVault={requestOpenVault} />}
+      {!isOwnerRoute && showMobileBottomNav && <BottomNavigation onOpenVault={requestOpenVault} />}
 
       {/* 7. Explicit Cookie & Storage Consent Banner */}
       {!isOwnerRoute && <CookieConsentBanner />}

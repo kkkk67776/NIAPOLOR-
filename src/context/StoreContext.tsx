@@ -21,7 +21,8 @@ import {
   TransferProof,
   SupportChatConfig,
   ChatSuggestedProduct,
-  LegalConsentRecord
+  LegalConsentRecord,
+  HomepageSectionConfig
 } from '../types';
 import {
   DEFAULT_CHAT_CONFIG,
@@ -63,6 +64,7 @@ import {
 } from '../data/initialData';
 import { buildApiUrl, STORE_FETCH_ERROR_MESSAGE } from '../lib/apiClient';
 import { mergeMissingMarketplaceCategories } from '../data/marketplaceCategories';
+import { DEFAULT_HOMEPAGE_SECTIONS, sanitizeHomepageSections } from '../data/homepageSections';
 import { getTranslation } from '../data/translations';
 import { 
   getAuthorizedOwnerEmail, 
@@ -201,6 +203,13 @@ interface StoreContextType {
   addBanner: (banner: Omit<PromoBanner, 'id'>) => Promise<{ ok: boolean; error?: string }>;
   deleteBanner: (id: string) => Promise<DeleteActionResult>;
   toggleBannerActive: (id: string) => Promise<{ ok: boolean; error?: string }>;
+
+  // Dynamic Homepage Sections & Config Revisions
+  homepageSections: HomepageSectionConfig[];
+  hasCustomHomepageSections: boolean;
+  saveHomepageSections: (nextSections: HomepageSectionConfig[], note?: string) => Promise<{ ok: boolean; error?: string }>;
+  rollbackSiteConfigRevision: (version: number) => Promise<{ ok: boolean; error?: string }>;
+  recentlyViewedIds: string[];
 
   // Orders & Payments
   paymentConfig: PaymentSystemPublicConfig;
@@ -464,11 +473,30 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, []);
 
+  const [recentlyViewedIds, setRecentlyViewedIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('echox_recently_viewed');
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 20) : [];
+    } catch {
+      return [];
+    }
+  });
+
   const setSelectedProductId = useCallback((id: string | null) => {
     if (id !== null) {
       setActiveFloatingPanel((prev) =>
         resolveFloatingPanelTransition(prev, { type: 'external_modal_opened' })
       );
+      setRecentlyViewedIds((prev) => {
+        const next = [id, ...prev.filter((x) => x !== id)].slice(0, 20);
+        try {
+          localStorage.setItem('echox_recently_viewed', JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
     }
     setSelectedProductIdState(id);
     if (typeof window !== 'undefined') {
@@ -828,6 +856,70 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // 5.2 Banners & Promos (loaded exclusively from /api/store/state)
   const [banners, setBanners] = useState<PromoBanner[]>([]);
 
+  // 5.3 Dynamic Homepage Sections (falls back read-only to DEFAULT_HOMEPAGE_SECTIONS until owner saves)
+  const [homepageSections, setHomepageSections] = useState<HomepageSectionConfig[]>(DEFAULT_HOMEPAGE_SECTIONS);
+  const [hasCustomHomepageSections, setHasCustomHomepageSections] = useState<boolean>(false);
+
+  const saveHomepageSections = async (
+    nextSections: HomepageSectionConfig[],
+    note?: string
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const clean = sanitizeHomepageSections(nextSections);
+    const res = await pushAdminStoreState({
+      homepageSections: clean,
+      ...(note ? { configChangeNote: note } : {}),
+    });
+    if (!res.ok) return { ok: false, error: res.error };
+    const committed = Array.isArray(res.data?.homepageSections)
+      ? sanitizeHomepageSections(res.data.homepageSections)
+      : clean;
+    setHomepageSections(committed);
+    setHasCustomHomepageSections(true);
+    if (res.data?.siteSettings && typeof res.data.siteSettings === 'object') {
+      setSiteSettingsState(normalizeSiteSettings(res.data.siteSettings));
+    }
+    return { ok: true };
+  };
+
+  const rollbackSiteConfigRevision = async (
+    version: number
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const history = Array.isArray(siteSettings.configHistory) ? siteSettings.configHistory : [];
+    const target = history.find((rev) => rev.version === version);
+    if (!target) {
+      return { ok: false, error: 'لم يتم العثور على نسخة الإعدادات المطلوبة.' };
+    }
+    const patch: Record<string, unknown> = {
+      configChangeNote: `استعادة النسخة v${version}`,
+      siteSettings: {
+        ...siteSettings,
+        ...(target.storeStatus ? { storeStatus: target.storeStatus } : {}),
+        ...(typeof target.showAnnouncement === 'boolean' ? { showAnnouncement: target.showAnnouncement } : {}),
+        ...(target.announcementText ? { announcementText: target.announcementText } : {}),
+        ...(target.defaultLanguage ? { defaultLanguage: target.defaultLanguage } : {}),
+        ...(Array.isArray(target.supportedLanguages) ? { supportedLanguages: target.supportedLanguages } : {}),
+        ...(target.appearance ? { appearance: target.appearance } : {}),
+        ...(target.navigation ? { navigation: target.navigation } : {}),
+        ...(target.productDisplay ? { productDisplay: target.productDisplay } : {}),
+        ...(target.customerExperience ? { customerExperience: target.customerExperience } : {}),
+        ...(target.seo ? { seo: target.seo } : {}),
+      },
+    };
+    if (Array.isArray(target.homepageSections)) {
+      patch.homepageSections = target.homepageSections;
+    }
+    const res = await pushAdminStoreState(patch);
+    if (!res.ok) return { ok: false, error: res.error };
+    if (Array.isArray(res.data?.homepageSections)) {
+      setHomepageSections(sanitizeHomepageSections(res.data.homepageSections));
+      setHasCustomHomepageSections(true);
+    }
+    if (res.data?.siteSettings && typeof res.data.siteSettings === 'object') {
+      setSiteSettingsState(normalizeSiteSettings(res.data.siteSettings));
+    }
+    return { ok: true };
+  };
+
   const addBanner = async (bannerData: Omit<PromoBanner, 'id'>): Promise<{ ok: boolean; error?: string }> => {
     const newBanner: PromoBanner = {
       ...bannerData,
@@ -1013,6 +1105,10 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
     if (Array.isArray(data.banners)) {
       setBanners(data.banners);
+    }
+    if (Array.isArray(data.homepageSections)) {
+      setHomepageSections(sanitizeHomepageSections(data.homepageSections));
+      setHasCustomHomepageSections(true);
     }
     if (data.siteSettings && typeof data.siteSettings === 'object') {
       setSiteSettingsState(normalizeSiteSettings(data.siteSettings));
@@ -2537,6 +2633,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       addBanner,
       deleteBanner,
       toggleBannerActive,
+
+      homepageSections,
+      hasCustomHomepageSections,
+      saveHomepageSections,
+      rollbackSiteConfigRevision,
+      recentlyViewedIds,
       
       paymentConfig,
       persistenceStatus,

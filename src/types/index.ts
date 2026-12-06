@@ -517,8 +517,134 @@ export interface OwnerSettings {
   bio: MultilingualText;
 }
 
+export type HomepageSectionType =
+  | 'shop_by_category'
+  | 'featured_products'
+  | 'best_sellers'
+  | 'trending_now'
+  | 'recommended_for_you'
+  | 'new_arrivals'
+  | 'exclusive_deals'
+  | 'flash_deals'
+  | 'limited_time_offers'
+  | 'top_picks'
+  | 'special_collections'
+  | 'recently_viewed'
+  | 'you_may_also_like'
+  | 'frequently_bought_together'
+  | 'back_in_stock'
+  | 'price_drops'
+  | 'custom_collection';
+
+export type HomepageSectionLayout =
+  | 'category_strip'
+  | 'carousel'
+  | 'ranked_grid'
+  | 'compact_carousel'
+  | 'product_grid';
+
+export type HomepageSectionViewAllRoute =
+  | 'none'
+  | 'categories'
+  | 'exclusive-offers'
+  | 'best-sellers'
+  | 'suggested'
+  | 'catalog';
+
+export interface HomepageSectionConfig {
+  id: string;
+  type: HomepageSectionType;
+  title: MultilingualText;
+  subtitle?: MultilingualText;
+  enabled: boolean;
+  visible: boolean;
+  order: number;
+  layout: HomepageSectionLayout;
+  maxItems: number;
+  selectionMode: 'auto' | 'manual';
+  productIds?: string[];
+  categoryIds?: string[];
+  viewAllRoute?: HomepageSectionViewAllRoute;
+  badgeText?: MultilingualText;
+  updatedAt?: string;
+}
+
+export type StoreStatusMode = 'open' | 'closed' | 'maintenance';
+
+export interface NavigationItemConfig {
+  id: string;
+  route: string;
+  labels: MultilingualText;
+  enabled: boolean;
+  order: number;
+}
+
+export interface SiteAppearanceSettings {
+  defaultTheme?: 'dark' | 'light';
+  accentColor?: string;
+  showHero?: boolean;
+  showPromoBanners?: boolean;
+  showFullCatalog?: boolean;
+  showTrustStrip?: boolean;
+  showMobileBottomNav?: boolean;
+  compactSpacing?: boolean;
+}
+
+export interface SiteNavigationSettings {
+  headerItems?: NavigationItemConfig[];
+  footerItems?: NavigationItemConfig[];
+}
+
+export interface ProductDisplaySettings {
+  showStockStatus?: boolean;
+  showLowStockCount?: boolean;
+  lowStockThreshold?: number;
+  showDiscountBadge?: boolean;
+  showFeaturedBadge?: boolean;
+  showCompanyName?: boolean;
+  showRatings?: boolean;
+  showQuickAdd?: boolean;
+  defaultSort?: 'default' | 'newest' | 'price_asc' | 'price_desc' | 'rating' | 'featured';
+  newArrivalDays?: number;
+  hideOutOfStock?: boolean;
+}
+
+export interface CustomerExperienceSettings {
+  enableWishlist?: boolean;
+  enableRecentlyViewed?: boolean;
+  enableRelatedProducts?: boolean;
+  relatedProductsLimit?: number;
+  enableSupportChat?: boolean;
+}
+
+export interface SiteSeoSettings {
+  homeTitle?: MultilingualText;
+  homeDescription?: MultilingualText;
+  ogTitle?: MultilingualText;
+  ogDescription?: MultilingualText;
+  ogImageUrl?: string;
+}
+
+export interface SiteConfigRevision {
+  version: number;
+  savedAt: string;
+  note?: string;
+  homepageSections?: HomepageSectionConfig[];
+  storeStatus?: StoreStatusMode;
+  showAnnouncement?: boolean;
+  announcementText?: MultilingualText;
+  defaultLanguage?: Language;
+  supportedLanguages?: Language[];
+  appearance?: SiteAppearanceSettings;
+  navigation?: SiteNavigationSettings;
+  productDisplay?: ProductDisplaySettings;
+  customerExperience?: CustomerExperienceSettings;
+  seo?: SiteSeoSettings;
+}
+
 export interface SiteSettings {
   storeName: string;
+  logoUrl?: string;
   slogan: MultilingualText;
   description: MultilingualText;
   officialEmail: string;
@@ -539,6 +665,17 @@ export interface SiteSettings {
   enableFlouci: boolean;
   announcementText: MultilingualText;
   showAnnouncement: boolean;
+  storeStatus?: StoreStatusMode;
+  maintenanceMessage?: MultilingualText;
+  defaultLanguage?: Language;
+  supportedLanguages?: Language[];
+  appearance?: SiteAppearanceSettings;
+  navigation?: SiteNavigationSettings;
+  productDisplay?: ProductDisplaySettings;
+  customerExperience?: CustomerExperienceSettings;
+  seo?: SiteSeoSettings;
+  configVersion?: number;
+  configHistory?: SiteConfigRevision[];
   legalEntityName?: string;
   commercialRegisterId?: string;
   returnWindowDays?: number;

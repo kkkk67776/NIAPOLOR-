@@ -59,6 +59,7 @@ export default function Header(_props: HeaderProps) {
     openFloatingPanel,
     toggleFloatingPanel,
     closeFloatingPanel,
+    siteSettings,
   } = useStore();
 
   const isMenuOpen = activeFloatingPanel === 'menu';
@@ -157,19 +158,51 @@ export default function Header(_props: HeaderProps) {
     openFloatingPanel('search_modal');
   };
 
+  const logoSrc =
+    typeof siteSettings.logoUrl === 'string' && siteSettings.logoUrl.trim()
+      ? siteSettings.logoUrl.trim()
+      : '/assets/images/niapolor-emblem.webp';
+
   const cycleLanguage = () => {
-    if (language === 'ar') setLanguage('en');
-    else if (language === 'en') setLanguage('fr');
-    else setLanguage('ar');
+    const configured =
+      Array.isArray(siteSettings.supportedLanguages) && siteSettings.supportedLanguages.length > 0
+        ? siteSettings.supportedLanguages
+        : (['ar', 'en', 'fr'] as const);
+    if (configured.length === 1) {
+      setLanguage(configured[0]);
+      return;
+    }
+    const idx = configured.indexOf(language);
+    const next = configured[(idx + 1) % configured.length];
+    setLanguage(next);
   };
 
-  const desktopNavItems = [
+  const defaultDesktopNavItems = [
     { id: 'store', label: t.nav.store },
     { id: 'companies', label: t.nav.companies },
     { id: 'my_orders', label: t.nav.myOrders },
     { id: 'promise', label: t.nav.promise },
     { id: 'contact', label: language === 'ar' ? 'اتصل بنا' : language === 'fr' ? 'Contact' : 'Contact' },
   ];
+
+  const configuredHeaderItems = siteSettings.navigation?.headerItems;
+  const desktopNavItems =
+    Array.isArray(configuredHeaderItems) && configuredHeaderItems.length > 0
+      ? configuredHeaderItems
+          .filter((item) => item && item.enabled !== false && item.route)
+          .slice()
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+          .map((item) => ({
+            id: item.route,
+            label:
+              item.labels?.[language]?.trim() ||
+              item.labels?.ar?.trim() ||
+              item.labels?.fr?.trim() ||
+              item.labels?.en?.trim() ||
+              defaultDesktopNavItems.find((d) => d.id === item.route)?.label ||
+              item.route,
+          }))
+      : defaultDesktopNavItems;
 
   return (
     <>
@@ -195,8 +228,8 @@ export default function Header(_props: HeaderProps) {
             aria-label="NIAPOLOR Home"
           >
             <img
-              src="/assets/images/niapolor-emblem.webp"
-              alt="NIAPOLOR"
+              src={logoSrc}
+              alt={siteSettings.storeName || 'NIAPOLOR'}
               width={36}
               height={36}
               data-echox-logo="header"
@@ -498,8 +531,8 @@ export default function Header(_props: HeaderProps) {
             <div className="flex items-center justify-between mb-5 pb-4 border-b border-[#E5E0D5] dark:border-[#2A2A32]">
               <div className="flex items-center gap-2.5">
                 <img
-                  src="/assets/images/niapolor-emblem.webp"
-                  alt="NIAPOLOR"
+                  src={logoSrc}
+                  alt={siteSettings.storeName || 'NIAPOLOR'}
                   width={30}
                   height={30}
                   data-echox-logo="drawer"
