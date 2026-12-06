@@ -551,6 +551,7 @@ export interface CategoryItem {
   label: string;
   icon?: string;
   desc?: string;
+  imageUrl?: string;
 }
 
 export interface PromoBanner {

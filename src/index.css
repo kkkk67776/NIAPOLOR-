@@ -76,11 +76,27 @@
   }
 
   html[dir="rtl"] body {
-    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    font-family: 'Tajawal', 'Cairo', system-ui, -apple-system, sans-serif;
+    font-weight: 400;
+    line-height: 1.7;
+  }
+
+  html[dir="rtl"] h1,
+  html[dir="rtl"] h2,
+  html[dir="rtl"] h3,
+  html[dir="rtl"] h4 {
+    font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
+    letter-spacing: -0.01em;
   }
 
   html[dir="ltr"] body {
     font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    font-weight: 400;
+    line-height: 1.65;
+  }
+
+  p {
+    line-height: 1.75;
   }
 
   #root {
@@ -100,7 +116,7 @@ html[dir="ltr"] .font-editorial {
 }
 
 html[dir="rtl"] .font-editorial {
-  font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  font-family: 'Cairo', 'Tajawal', system-ui, -apple-system, sans-serif;
 }
 
 /* Subtle Brand Glow Surface Utilities */

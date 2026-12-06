@@ -407,6 +407,44 @@ function validateStorePatchSecurity(
     }
   }
 
+  if (Array.isArray(patch.categories)) {
+    for (let i = 0; i < patch.categories.length; i++) {
+      const cat = patch.categories[i];
+      if (!cat || typeof cat.id !== 'string' || !cat.id.trim() || typeof cat.label !== 'string' || !cat.label.trim()) {
+        return { ok: false, error: `بيانات التصنيف رقم ${i + 1} غير صالحة.` };
+      }
+      if (typeof cat.imageUrl === 'string' && cat.imageUrl.trim()) {
+        const rawUrl = cat.imageUrl.trim();
+        const norm = normalizeProductImageUrl(rawUrl);
+        if (norm.issue === 'cloud_share_link') {
+          return {
+            ok: false,
+            error: norm.reason || `رابط صورة التصنيف (${cat.label}) ليس رابط صورة مباشر.`,
+          };
+        }
+        const candidate = !norm.issue && norm.url ? norm.url : rawUrl;
+        if (!isMediaSafeUrl(candidate)) {
+          quarantineSuspiciousItem({
+            source: 'admin_store_category_image',
+            reason: `Blocked unsafe image URI in category ${cat.id}`,
+            severity: 'critical',
+            actorIp,
+            mimeDeclared: rawUrl.slice(0, 40),
+            payloadPreview: rawUrl.slice(0, 100),
+          });
+          return {
+            ok: false,
+            quarantined: true,
+            error: `تم رفض وعزل رابط صورة غير آمن في التصنيف (${cat.id}) حفاظاً على سلامة المتجر.`,
+          };
+        }
+        cat.imageUrl = candidate;
+      } else if (cat.imageUrl !== undefined) {
+        delete cat.imageUrl;
+      }
+    }
+  }
+
   if (Array.isArray(patch.banners)) {
     for (let i = 0; i < patch.banners.length; i++) {
       const b = patch.banners[i];
@@ -482,7 +520,16 @@ export async function updateAdminStoreState(
     });
   }
   if (Array.isArray(patch.categories) && patch.categories.length > 0) {
-    next.categories = patch.categories;
+    next.categories = patch.categories.map((cat) => {
+      const cleanImageUrl = typeof cat.imageUrl === 'string' ? cat.imageUrl.trim() : '';
+      return {
+        id: cat.id.trim(),
+        label: cat.label.trim(),
+        ...(typeof cat.icon === 'string' && cat.icon.trim() ? { icon: cat.icon.trim() } : {}),
+        ...(typeof cat.desc === 'string' && cat.desc.trim() ? { desc: cat.desc.trim() } : {}),
+        ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
+      };
+    });
   }
   if (Array.isArray(patch.banners)) {
     next.banners = patch.banners;

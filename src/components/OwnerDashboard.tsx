@@ -144,6 +144,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     deleteCompany,
     categories,
     addCategory,
+    updateCategory,
     deleteCategory,
     banners,
     addBanner,
@@ -377,10 +378,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
   // 3. Category Form States
   const [showAddCategoryModal, setShowAddCategoryModal] = useState(false);
+  const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [catId, setCatId] = useState('');
   const [catLabel, setCatLabel] = useState('');
   const [catIcon, setCatIcon] = useState('📦');
   const [catDesc, setCatDesc] = useState('');
+  const [catImageUrl, setCatImageUrl] = useState('');
+  const [catImgUploading, setCatImgUploading] = useState(false);
+  const [catImgUploadProgress, setCatImgUploadProgress] = useState(0);
+  const [catImgUploadError, setCatImgUploadError] = useState('');
+  const [catImgDomError, setCatImgDomError] = useState(false);
 
   // 4. Partner / Company Form States
   const [showAddPartnerModal, setShowAddPartnerModal] = useState(false);
@@ -1207,20 +1214,109 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   };
 
   // Handlers for Categories
+  const openAddCategoryModal = () => {
+    setEditingCategoryId(null);
+    setCatId('');
+    setCatLabel('');
+    setCatIcon('📦');
+    setCatDesc('');
+    setCatImageUrl('');
+    setCatImgUploadProgress(0);
+    setCatImgUploadError('');
+    setCatImgDomError(false);
+    setEntityModalError('');
+    setShowAddCategoryModal(true);
+  };
+
+  const openEditCategoryModal = (cat: CategoryItem) => {
+    setEditingCategoryId(cat.id);
+    setCatId(cat.id);
+    setCatLabel(cat.label);
+    setCatIcon(cat.icon || '📦');
+    setCatDesc(cat.desc || '');
+    setCatImageUrl(cat.imageUrl || '');
+    setCatImgUploadProgress(0);
+    setCatImgUploadError('');
+    setCatImgDomError(false);
+    setEntityModalError('');
+    setShowAddCategoryModal(true);
+  };
+
+  const closeCategoryModal = () => {
+    if (entitySaving || catImgUploading) return;
+    setEntityModalError('');
+    setCatImgUploadError('');
+    setCatImgDomError(false);
+    setEditingCategoryId(null);
+    setShowAddCategoryModal(false);
+  };
+
+  const handleCategoryImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setEntityModalError('');
+    setCatImgUploadError('');
+    setCatImgDomError(false);
+    setCatImgUploading(true);
+    setCatImgUploadProgress(2);
+
+    try {
+      const uploaded = await uploadProductImageToCloud(file, {
+        onProgress: (pct) => {
+          setCatImgUploadProgress(pct);
+        },
+      });
+      setCatImageUrl(uploaded.url);
+      setCatImgUploadProgress(100);
+    } catch (err: any) {
+      const msg = err?.message || 'فشل رفع صورة القسم إلى التخزين السحابي الدائم.';
+      setCatImgUploadProgress(0);
+      setCatImgUploadError(msg);
+    } finally {
+      setCatImgUploading(false);
+    }
+  };
+
   const handleSaveCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!catLabel.trim()) return;
+    if (catImgUploading) {
+      setEntityModalError('يرجى انتظار اكتمال رفع صورة القسم أولاً.');
+      return;
+    }
+
+    let cleanImageUrl = catImageUrl.trim();
+    if (cleanImageUrl) {
+      const norm = normalizeProductImageUrl(cleanImageUrl);
+      if (norm.issue) {
+        setEntityModalError(norm.reason || 'رابط صورة القسم غير صالح. يرجى استخدام رابط صورة مباشر أو زر الرفع.');
+        return;
+      }
+      if (catImgDomError) {
+        setEntityModalError('تعذر تحميل صورة القسم من الرابط المدخل. استخدم رابط صورة مباشر صالح أو ارفع الصورة من جهازك.');
+        return;
+      }
+      cleanImageUrl = norm.url || cleanImageUrl;
+    }
 
     setEntitySaving(true);
     setEntityModalError('');
 
-    const autoId = catId.trim() ? catId.trim().toLowerCase().replace(/\s+/g, '_') : `cat_${Date.now()}`;
-    const res = await addCategory({
-      id: autoId,
+    const payload = {
       label: catLabel.trim(),
       icon: catIcon.trim() || '📦',
-      desc: catDesc.trim() || 'تصنيف معتمد في المتجر'
-    });
+      desc: catDesc.trim() || 'تصنيف معتمد في المتجر',
+      imageUrl: cleanImageUrl || undefined,
+    };
+
+    const res = editingCategoryId
+      ? await updateCategory(editingCategoryId, payload)
+      : await addCategory({
+          id: catId.trim() ? catId.trim().toLowerCase().replace(/\s+/g, '_') : `cat_${Date.now()}`,
+          ...payload,
+        });
 
     setEntitySaving(false);
     if (!res.ok) {
@@ -1229,10 +1325,15 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
 
     setShowAddCategoryModal(false);
+    setEditingCategoryId(null);
     setCatId('');
     setCatLabel('');
     setCatIcon('📦');
     setCatDesc('');
+    setCatImageUrl('');
+    setCatImgUploadProgress(0);
+    setCatImgUploadError('');
+    setCatImgDomError(false);
   };
 
   // Handlers for Partners
@@ -1916,7 +2017,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
               <button
                 type="button"
-                onClick={() => setShowAddCategoryModal(true)}
+                onClick={openAddCategoryModal}
                 className="p-3 bg-white dark:bg-[#141418] rounded-2xl border border-[#E6E2D8] dark:border-[#32323C] hover:border-[#FF6B00] text-start transition-all cursor-pointer"
               >
                 <Tag className="w-5 h-5 text-blue-500 mb-1.5" />
@@ -3736,7 +3837,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
             </div>
             <button
               type="button"
-              onClick={() => setShowAddCategoryModal(true)}
+              onClick={openAddCategoryModal}
               className="px-3.5 py-2 rounded-2xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer active:scale-95"
             >
               <Plus className="w-4 h-4" />
@@ -3756,9 +3857,18 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   className="p-3 rounded-2xl bg-[#F3F1EC] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] flex items-center justify-between gap-2"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-xl w-8 h-8 rounded-xl bg-white dark:bg-[#141418] flex items-center justify-center border border-[#E6E2D8] dark:border-[#23232A] shrink-0">
-                      {c.icon || '📦'}
-                    </span>
+                    {c.imageUrl ? (
+                      <img
+                        src={c.imageUrl}
+                        alt={c.label}
+                        referrerPolicy="no-referrer"
+                        className="w-9 h-9 rounded-xl object-cover border border-[#E6E2D8] dark:border-[#23232A] bg-[#131317] shrink-0"
+                      />
+                    ) : (
+                      <span className="text-xl w-9 h-9 rounded-xl bg-white dark:bg-[#141418] flex items-center justify-center border border-[#E6E2D8] dark:border-[#23232A] shrink-0">
+                        {c.icon || '📦'}
+                      </span>
+                    )}
                     <div className="min-w-0">
                       <span className="text-xs font-black block truncate">{c.label}</span>
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block truncate">
@@ -3768,23 +3878,33 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   </div>
 
                   {c.id !== 'all' && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setDeleteError('');
-                        setDeleteConfirmModal({
-                          isOpen: true,
-                          step: 1,
-                          type: 'category',
-                          id: c.id,
-                          title: c.label,
-                        });
-                      }}
-                      className="p-1.5 rounded-lg text-[#7A756D] dark:text-[#8E8980] hover:text-red-600 hover:bg-red-500/10 cursor-pointer transition-colors"
-                      title="حذف هذا القسم نهائياً"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditCategoryModal(c)}
+                        className="p-1.5 rounded-lg text-[#7A756D] dark:text-[#8E8980] hover:text-[#FF6B00] hover:bg-[#FF6B00]/10 cursor-pointer transition-colors"
+                        title="تعديل القسم"
+                      >
+                        <Edit className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDeleteError('');
+                          setDeleteConfirmModal({
+                            isOpen: true,
+                            step: 1,
+                            type: 'category',
+                            id: c.id,
+                            title: c.label,
+                          });
+                        }}
+                        className="p-1.5 rounded-lg text-[#7A756D] dark:text-[#8E8980] hover:text-red-600 hover:bg-red-500/10 cursor-pointer transition-colors"
+                        title="حذف هذا القسم نهائياً"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   )}
                 </div>
               );
@@ -4633,22 +4753,24 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         </div>
       )}
 
-      {/* Modal: Add Category */}
+      {/* Modal: Add / Edit Category */}
       {showAddCategoryModal && (
         <div
-          onClick={() => { if (!entitySaving) { setEntityModalError(''); setShowAddCategoryModal(false); } }}
+          onClick={closeCategoryModal}
           className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60 backdrop-blur-xs animate-fadeIn"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-[#141418] rounded-3xl p-5 border border-[#E6E2D8] dark:border-[#23232A] shadow-2xl space-y-4"
+            className="w-full max-w-sm bg-white dark:bg-[#141418] rounded-3xl p-5 border border-[#E6E2D8] dark:border-[#23232A] shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between pb-2 border-b border-[#E6E2D8] dark:border-[#23232A]">
-              <h3 className="text-sm font-black">+ إضافة قسم جديد</h3>
+              <h3 className="text-sm font-black">
+                {editingCategoryId ? 'تعديل القسم' : '+ إضافة قسم جديد'}
+              </h3>
               <button
                 type="button"
-                disabled={entitySaving}
-                onClick={() => { setEntityModalError(''); setShowAddCategoryModal(false); }}
+                disabled={entitySaving || catImgUploading}
+                onClick={closeCategoryModal}
                 className="p-1 rounded-full text-[#7A756D] dark:text-[#8E8980] hover:text-[#111113] dark:hover:text-[#F7F6F3] cursor-pointer disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
@@ -4679,6 +4801,89 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 />
               </div>
 
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold block">صورة القسم (Image URL or Upload)</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={catImageUrl}
+                    onChange={e => {
+                      setCatImageUrl(e.target.value);
+                      setCatImgUploadError('');
+                      setCatImgDomError(false);
+                    }}
+                    placeholder="https://example.com/category.jpg"
+                    className="flex-1 min-w-0 text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
+                  />
+                  <label className={`px-3 py-2.5 rounded-xl border border-[#FF6B00]/40 bg-[#FF6B00]/10 hover:bg-[#FF6B00]/20 text-[#FF6B00] text-[11px] font-bold shrink-0 transition-colors ${catImgUploading ? 'opacity-60 pointer-events-none' : 'cursor-pointer'}`}>
+                    <span>{catImgUploading ? `${catImgUploadProgress}%` : 'رفع صورة'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp,image/gif,image/avif"
+                      disabled={catImgUploading || entitySaving}
+                      onChange={handleCategoryImageUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+
+                {catImgUploadError && (
+                  <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                    {catImgUploadError}
+                  </p>
+                )}
+
+                {catImageUrl.trim() && (
+                  <div className="space-y-1">
+                    <div className="relative w-full aspect-[16/10] rounded-2xl overflow-hidden bg-[#131317] border border-[#E6E2D8] dark:border-[#23232C]">
+                      {!catImgDomError ? (
+                        <>
+                          <img
+                            key={catImageUrl.trim()}
+                            src={catImageUrl.trim()}
+                            alt={catLabel || 'معاينة صورة القسم'}
+                            referrerPolicy="no-referrer"
+                            onLoad={(e) => {
+                              const img = e.currentTarget;
+                              if (img.naturalWidth === 0) setCatImgDomError(true);
+                            }}
+                            onError={() => setCatImgDomError(true)}
+                            className="absolute inset-0 w-full h-full object-cover"
+                          />
+                          <div
+                            aria-hidden="true"
+                            className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/95 via-[#0B0B0D]/40 to-transparent"
+                          />
+                          <div className="relative z-10 h-full w-full px-3 pb-2.5 flex items-end justify-center text-center">
+                            <span className="text-xs font-black text-white line-clamp-1">
+                              {catLabel.trim() || 'اسم القسم'}
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <div className="h-full w-full flex flex-col items-center justify-center text-center p-3 text-[11px] text-red-400 font-semibold gap-1">
+                          <AlertTriangle className="w-4 h-4" />
+                          <span>تعذر تحميل الصورة — تأكد من أنه رابط مباشر (JPG/PNG/WebP) أو استخدم زر الرفع.</span>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={catImgUploading || entitySaving}
+                      onClick={() => {
+                        setCatImageUrl('');
+                        setCatImgDomError(false);
+                        setCatImgUploadError('');
+                      }}
+                      className="text-[11px] font-bold text-red-600 dark:text-red-400 hover:underline cursor-pointer"
+                    >
+                      إزالة الصورة (العودة للأيقونة)
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <div className="space-y-1">
                 <label className="text-xs font-bold block">وصف القسم (اختياري)</label>
                 <input
@@ -4700,18 +4905,18 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  disabled={entitySaving}
-                  onClick={() => { setEntityModalError(''); setShowAddCategoryModal(false); }}
+                  disabled={entitySaving || catImgUploading}
+                  onClick={closeCategoryModal}
                   className="px-3 py-2 text-xs font-bold text-[#7A756D] dark:text-[#8E8980] hover:text-[#111113] dark:hover:text-[#F7F6F3] disabled:opacity-50 cursor-pointer"
                 >
                   إلغاء
                 </button>
                 <button
                   type="submit"
-                  disabled={entitySaving}
+                  disabled={entitySaving || catImgUploading}
                   className="px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60 active:scale-95"
                 >
-                  {entitySaving ? 'جارٍ الحفظ...' : 'حفظ القسم'}
+                  {entitySaving ? 'جارٍ الحفظ...' : editingCategoryId ? 'حفظ التعديلات' : 'حفظ القسم'}
                 </button>
               </div>
             </form>

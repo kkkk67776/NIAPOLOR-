@@ -256,7 +256,7 @@ export default function Header(_props: HeaderProps) {
           <button
             type="button"
             onClick={toggleDarkMode}
-            className="p-2 rounded-xl hover:bg-[#F3F1EC] dark:hover:bg-[#18181E] text-[#111113] dark:text-[#C8A25A] transition-colors cursor-pointer"
+            className="p-2 inline-flex items-center justify-center leading-none rounded-xl hover:bg-[#F3F1EC] dark:hover:bg-[#18181E] text-[#111113] dark:text-[#C8A25A] transition-colors cursor-pointer"
             title={isDarkMode ? t.header.lightMode : t.header.darkMode}
             aria-label="Toggle Theme"
           >
@@ -267,7 +267,7 @@ export default function Header(_props: HeaderProps) {
           <button
             type="button"
             onClick={cycleLanguage}
-            className="px-2.5 py-1 rounded-full border border-[#E6E2D8] dark:border-[#23232C] bg-[#FAF9F7] dark:bg-[#131317] text-[11px] font-extrabold text-[#111113] dark:text-[#F7F6F3] hover:border-[#FF6B00] transition-colors cursor-pointer uppercase leading-tight"
+            className="px-2.5 py-1 inline-flex items-center justify-center rounded-full border border-[#E6E2D8] dark:border-[#23232C] bg-[#FAF9F7] dark:bg-[#131317] text-[11px] font-extrabold text-[#111113] dark:text-[#F7F6F3] hover:border-[#FF6B00] transition-colors cursor-pointer uppercase leading-none"
             title={t.header.language}
             aria-label={t.header.language}
           >
@@ -280,7 +280,7 @@ export default function Header(_props: HeaderProps) {
             onClick={() => toggleFloatingPanel('notifications')}
             aria-expanded={isNotificationsOpen}
             aria-haspopup="dialog"
-            className={`relative p-2 rounded-xl transition-colors cursor-pointer ${
+            className={`relative p-2 inline-flex items-center justify-center leading-none rounded-xl transition-colors cursor-pointer ${
               isNotificationsOpen
                 ? 'bg-[#FF6B00]/12 text-[#FF6B00]'
                 : 'hover:bg-[#F3F1EC] dark:hover:bg-[#18181E] text-[#111113] dark:text-[#F7F6F3]'
@@ -288,9 +288,9 @@ export default function Header(_props: HeaderProps) {
             title={t.header.notifications}
             aria-label={t.header.notifications}
           >
-            <span className="relative inline-flex items-center justify-center">
+            <span className="relative inline-flex items-center justify-center leading-none">
               <Bell className="w-[18px] h-[18px]" />
-              <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#FF6B00]" />
+              <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-[#FF6B00] pointer-events-none" />
             </span>
           </button>
 

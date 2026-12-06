@@ -191,6 +191,7 @@ interface StoreContextType {
   // Categories & Chips
   categories: CategoryItem[];
   addCategory: (category: CategoryItem) => Promise<{ ok: boolean; error?: string }>;
+  updateCategory: (id: string, updates: Partial<Omit<CategoryItem, 'id'>>) => Promise<{ ok: boolean; error?: string }>;
   deleteCategory: (id: string) => Promise<DeleteActionResult>;
   
   // Banners & Promos
@@ -673,6 +674,29 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       return { ok: false, error: 'معرف التصنيف موجود مسبقاً.' };
     }
     const next = [...categories, category];
+    const res = await pushAdminStoreState({ categories: next });
+    if (!res.ok) return { ok: false, error: res.error };
+    setCategories(Array.isArray(res.data?.categories) ? res.data.categories : next);
+    return { ok: true };
+  };
+
+  const updateCategory = async (
+    id: string,
+    updates: Partial<Omit<CategoryItem, 'id'>>
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!categories.some((c) => c.id === id)) {
+      return { ok: false, error: 'التصنيف غير موجود.' };
+    }
+    const next = categories.map((c) => {
+      if (c.id !== id) return c;
+      const merged: CategoryItem = { ...c, ...updates, id: c.id };
+      if (!merged.imageUrl?.trim()) {
+        delete merged.imageUrl;
+      } else {
+        merged.imageUrl = merged.imageUrl.trim();
+      }
+      return merged;
+    });
     const res = await pushAdminStoreState({ categories: next });
     if (!res.ok) return { ok: false, error: res.error };
     setCategories(Array.isArray(res.data?.categories) ? res.data.categories : next);
@@ -2483,6 +2507,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       
       categories,
       addCategory,
+      updateCategory,
       deleteCategory,
       
       banners,

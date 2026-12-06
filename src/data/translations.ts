@@ -85,7 +85,7 @@ export const translations = {
 
     storefront: {
       categoriesTitle: 'تسوّق حسب الفئة',
-      categoriesSubtitle: 'استكشف أقسامنا المختارة بعناية لتجد كل ما يناسبك بسهولة',
+      categoriesSubtitle: 'اكتشف أقسامنا المختارة بعناية لتجد ما يناسبك بسهولة.',
       featuredTitle: 'منتجات مميزة وعروض حصرية',
       featuredDesc: 'مختارات رائدة وباقات ترويجية من مختلف أقسام المتجر',
       suggestedForYou: 'مقترحة لك',
@@ -117,14 +117,14 @@ export const translations = {
       trustDirectSupport: 'مساحة للشركات والبائعين',
       trustDirectSupportDesc: 'اعرض منتجاتك ووسّع حضورك',
       defaultBannerTag: 'عروض حصرية',
-      defaultBannerTitle: 'عروض وتخفيضات اليوم عبر كافة تشكيلات NIAPOLOR',
+      defaultBannerTitle: 'تخفيضات كبرى عبر كافة التشكيلات',
       defaultBannerSubtitle: 'اكتشف أحدث التشكيلات المختارة مع خيارات شحن ودفع مرنة',
     },
 
     hero: {
-      badge: 'عالمك، متجر واحد.',
-      title: 'عالمك، متجر واحد.',
-      subtitle: 'وجهتك المتكاملة لكل ما تحتاجه؛ تشكيلة واسعة تجمع بين أحدث التقنيات، المستلزمات العصرية، وأرقى المنتجات بجودة مضمونة وتجربة تسوق استثنائية.',
+      badge: 'عالمك، متجر واحد',
+      title: 'عالمك.. متجر واحد',
+      subtitle: 'اكتشف أحدث التقنيات، المستلزمات العصرية، وأرقى المنتجات. تجربة تسوق استثنائية بجودة مضمونة.',
       shopNow: 'تسوّق الآن',
       exploreSellers: 'بوابة البائعين والشركات',
       learnPromise: 'ميثاق الجودة',

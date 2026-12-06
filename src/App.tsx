@@ -42,6 +42,8 @@ const SupportEchoxModal = lazyWithRetry(() => import('./components/SupportEchoxM
 const OrderTrackingView = lazy(() => import('./components/OrderTrackingView').then(m => ({ default: m.OrderTrackingView })));
 const CustomerPortal = lazy(() => import('./components/CustomerPortal').then(m => ({ default: m.CustomerPortal })));
 const OwnerDashboard = lazy(() => import('./components/OwnerDashboard').then(m => ({ default: m.OwnerDashboard })));
+const AllCategoriesView = lazy(() => import('./components/AllCategoriesView').then(m => ({ default: m.AllCategoriesView })));
+const ProductCollectionView = lazy(() => import('./components/ProductCollectionView').then(m => ({ default: m.ProductCollectionView })));
 const PromiseView = lazy(() => import('./components/StaticPages').then(m => ({ default: m.PromiseView })));
 const CompaniesView = lazy(() => import('./components/StaticPages').then(m => ({ default: m.CompaniesView })));
 const ContactView = lazy(() => import('./components/StaticPages').then(m => ({ default: m.ContactView })));
@@ -307,6 +309,14 @@ const AppContent: React.FC = () => {
       } else if (path === '/owner/login' || path === '/owner/lock' || path === '/owner/security-code' || path === '/owner') {
         window.history.replaceState({}, '', '/');
         setCurrentView('store');
+      } else if (path === '/categories' || path === '/all-categories') {
+        setCurrentView('categories');
+      } else if (path === '/exclusive-offers') {
+        setCurrentView('exclusive-offers');
+      } else if (path === '/best-sellers') {
+        setCurrentView('best-sellers');
+      } else if (path === '/suggested') {
+        setCurrentView('suggested');
       } else if (path === '/promise') {
         setCurrentView('promise');
       } else if (path === '/companies') {
@@ -430,6 +440,10 @@ const AppContent: React.FC = () => {
             {!isOwnerRoute && (
               <>
                 {(currentView === 'store' || currentView === '/') && <StorefrontView />}
+                {currentView === 'categories' && <AllCategoriesView />}
+                {currentView === 'exclusive-offers' && <ProductCollectionView section="exclusive-offers" />}
+                {currentView === 'best-sellers' && <ProductCollectionView section="best-sellers" />}
+                {currentView === 'suggested' && <ProductCollectionView section="suggested" />}
                 {currentView === 'promise' && <PromiseView />}
                 {currentView === 'companies' && <CompaniesView />}
                 {currentView === 'my_orders' && <OrderTrackingView />}

@@ -215,6 +215,81 @@ const PAGES: Record<string, PageMeta> = {
       },
     },
   },
+  categories: {
+    path: '/categories',
+    index: true,
+    meta: {
+      ar: {
+        title: 'جميع الأقسام | NIAPOLOR',
+        description:
+          'تصفح جميع أقسام وتصنيفات متجر NIAPOLOR في صفحة واحدة واكتشف المنتجات المعتمدة بسهولة.',
+      },
+      fr: {
+        title: 'Toutes les catégories | NIAPOLOR',
+        description:
+          'Parcourez toutes les catégories de la boutique NIAPOLOR et découvrez nos produits vérifiés.',
+      },
+      en: {
+        title: 'All Categories | NIAPOLOR',
+        description:
+          'Browse all NIAPOLOR store categories in one place and explore verified products easily.',
+      },
+    },
+  },
+  'exclusive-offers': {
+    path: '/exclusive-offers',
+    index: true,
+    meta: {
+      ar: {
+        title: 'منتجات مميزة وعروض حصرية | NIAPOLOR',
+        description: 'تصفح أحدث المنتجات المميزة والعروض الحصرية والتخفيضات في متجر NIAPOLOR.',
+      },
+      fr: {
+        title: 'Produits vedettes & Offres exclusives | NIAPOLOR',
+        description: 'Découvrez nos produits vedettes et offres exclusives sur NIAPOLOR.',
+      },
+      en: {
+        title: 'Featured & Exclusive Offers | NIAPOLOR',
+        description: 'Browse featured products and exclusive promotional offers on NIAPOLOR.',
+      },
+    },
+  },
+  'best-sellers': {
+    path: '/best-sellers',
+    index: true,
+    meta: {
+      ar: {
+        title: 'الأكثر مبيعاً | NIAPOLOR',
+        description: 'اكتشف المنتجات الأكثر مبيعاً والأعلى تقييماً في متجر NIAPOLOR.',
+      },
+      fr: {
+        title: 'Meilleures ventes | NIAPOLOR',
+        description: 'Découvrez les produits les plus vendus et les mieux notés sur NIAPOLOR.',
+      },
+      en: {
+        title: 'Best Sellers | NIAPOLOR',
+        description: 'Discover the best-selling and top-rated products on NIAPOLOR.',
+      },
+    },
+  },
+  suggested: {
+    path: '/suggested',
+    index: true,
+    meta: {
+      ar: {
+        title: 'مقترحة لك | NIAPOLOR',
+        description: 'تشكيلة مختارة من المنتجات المقترحة لك عبر كافة أقسام متجر NIAPOLOR.',
+      },
+      fr: {
+        title: 'Suggérés pour vous | NIAPOLOR',
+        description: 'Une sélection de produits recommandés pour vous sur NIAPOLOR.',
+      },
+      en: {
+        title: 'Suggested for You | NIAPOLOR',
+        description: 'A curated selection of recommended products across NIAPOLOR.',
+      },
+    },
+  },
   promise: {
     path: '/promise',
     index: true,

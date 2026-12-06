@@ -3,7 +3,6 @@ import { useStore } from '../context/StoreContext';
 import { ProductCard } from './ProductCard';
 import {
   ArrowLeft,
-  ArrowUpRight,
   Star,
   MapPin,
   Sparkles,
@@ -18,18 +17,6 @@ import {
 import { TUNISIAN_GOVERNORATES } from '../data/governorates';
 import { Product } from '../types';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
-import catElectronicsImg from '../assets/images/cat_electronics_tech_1795344146522.jpg';
-import catAutomotiveImg from '../assets/images/cat_automotive_mobility_1795344145510.jpg';
-import catEquipmentImg from '../assets/images/cat_pro_equipment_1795344145754.jpg';
-import catSmartLivingImg from '../assets/images/cat_smart_living_1795344145470.jpg';
-
-const CATEGORY_SHOWCASE_IMAGES: Record<string, string> = {
-  electronics: catElectronicsImg,
-  auto_parts: catAutomotiveImg,
-  power_tools: catEquipmentImg,
-  smart_home: catSmartLivingImg,
-  industrial: catEquipmentImg,
-};
 
 export const StorefrontView: React.FC = () => {
   const {
@@ -48,6 +35,7 @@ export const StorefrontView: React.FC = () => {
 
   const [selectedGovFilter, setSelectedGovFilter] = useState<string>('all');
   const [addedItemIds, setAddedItemIds] = useState<Record<string, boolean>>({});
+  const [failedCatImages, setFailedCatImages] = useState<Record<string, boolean>>({});
 
   const handleQuickAdd = (e: React.MouseEvent, product: Product) => {
     e.stopPropagation();
@@ -116,31 +104,32 @@ export const StorefrontView: React.FC = () => {
     categories && categories.length > 0
       ? categories
       : [
-          { id: 'all', label: t.categories.all },
-          { id: 'electronics', label: t.categories.electronics },
-          { id: 'auto_parts', label: t.categories.auto_parts },
-          { id: 'power_tools', label: t.categories.power_tools },
-          { id: 'smart_home', label: t.categories.smart_home },
-          { id: 'industrial', label: t.categories.industrial },
+          { id: 'all', label: t.categories.all, icon: '⚡' },
+          { id: 'electronics', label: t.categories.electronics, icon: '📱' },
+          { id: 'auto_parts', label: t.categories.auto_parts, icon: '🚗' },
+          { id: 'power_tools', label: t.categories.power_tools, icon: '🔧' },
+          { id: 'smart_home', label: t.categories.smart_home, icon: '🏠' },
+          { id: 'industrial', label: t.categories.industrial, icon: '⚙️' },
         ]
   ).map((c) => ({
     ...c,
     label: (t.categories as Record<string, string>)[c.id] || c.label,
   }));
 
-  // Curated visual category cards (exclude 'all'; prioritize up to 4 main visual categories + any extra custom ones)
+  // Visual category cards from database categories (exclude 'all' and auto-hide 0-product categories)
   const visualCategories = categoryList
     .filter((c) => c.id !== 'all')
-    .slice(0, 4)
-    .map((c, idx) => {
+    .map((c) => {
       const count = activeProducts.filter((p) => p.category === c.id).length;
-      const fallbackPool = [catElectronicsImg, catAutomotiveImg, catEquipmentImg, catSmartLivingImg];
+      const imageUrl = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
       return {
         ...c,
         count,
-        image: CATEGORY_SHOWCASE_IMAGES[c.id] || fallbackPool[idx % fallbackPool.length],
+        icon: c.icon || '📦',
+        imageUrl,
       };
-    });
+    })
+    .filter((c) => c.count > 0);
 
   const scrollToCatalog = () => {
     const el = document.getElementById('niapolor-catalog');
@@ -188,13 +177,13 @@ export const StorefrontView: React.FC = () => {
           />
 
           {/* Foreground Editorial Copy & Dual Action Architecture */}
-          <div className="relative z-10 w-full max-w-7xl mx-auto px-4 sm:px-6 py-10 sm:py-14 lg:py-20">
+          <div className="relative z-10 w-full max-w-7xl mx-auto px-5 sm:px-8 lg:px-10 py-10 sm:py-14 lg:py-20">
             <div
               dir={language === 'ar' ? 'rtl' : 'ltr'}
-              className="max-w-[82%] sm:max-w-lg lg:max-w-xl space-y-4 sm:space-y-5"
+              className="max-w-[78%] sm:max-w-lg lg:max-w-xl pr-4 sm:pr-8 lg:pr-12 space-y-4 sm:space-y-5"
             >
               {/* Brand Eyebrow Lockup */}
-              <div className="inline-flex items-center gap-2.5 text-[10px] sm:text-xs font-black uppercase tracking-[0.2em] text-[#FF6B00]">
+              <div className="inline-flex items-center gap-2.5 text-[10px] sm:text-xs font-extrabold text-[#FF6B00]">
                 <img
                   src="/assets/images/niapolor-emblem.webp"
                   alt=""
@@ -202,16 +191,15 @@ export const StorefrontView: React.FC = () => {
                   height={18}
                   className="w-4.5 h-4.5 object-contain shrink-0"
                 />
-                <span>NIAPOLOR</span>
-                <span aria-hidden="true" className="text-[#8E8980]">·</span>
-                <span className="text-[#4F4D49] dark:text-[#C8A25A]">{t.hero.badge}</span>
+                <span className="uppercase tracking-[0.18em]">NIAPOLOR</span>
+                <span className="text-[#4F4D49] dark:text-[#C8A25A] font-bold">{t.hero.badge}</span>
               </div>
 
-              <h1 className="font-editorial text-2xl sm:text-4xl lg:text-[3.1rem] font-black leading-[1.08] tracking-tight text-[#111113] dark:text-[#FFFFFF] text-balance">
+              <h1 className="font-editorial text-3xl sm:text-5xl lg:text-[3.4rem] font-extrabold leading-[1.18] tracking-tight text-[#111113] dark:text-[#FFFFFF] text-balance">
                 {t.hero.title}
               </h1>
 
-              <p className="text-xs sm:text-sm lg:text-[15px] text-[#4F4D49] dark:text-[#B5B0A8] leading-relaxed max-w-lg font-medium line-clamp-3 sm:line-clamp-none">
+              <p className="text-xs sm:text-sm lg:text-[15px] text-[#4F4D49] dark:text-[#B5B0A8] leading-relaxed sm:leading-loose max-w-lg font-normal sm:font-medium line-clamp-3 sm:line-clamp-none">
                 {t.hero.subtitle}
               </p>
 
@@ -245,7 +233,7 @@ export const StorefrontView: React.FC = () => {
 
       {/* Optional Admin Promotional Banners */}
       {banners && banners.filter((b) => b.active).length > 0 && (
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 -mt-4 sm:-mt-6">
+        <div className="w-full max-w-7xl mx-auto px-5 sm:px-6 -mt-4 sm:-mt-6 relative z-20">
           <div className="space-y-2.5">
             {banners
               .filter((b) => b.active)
@@ -255,7 +243,9 @@ export const StorefrontView: React.FC = () => {
                     ? t.storefront?.defaultBannerTag || b.tag
                     : b.tag || t.storefront?.defaultBannerTag;
                 const displayTitle =
-                  b.id === 'banner_1' || b.title === 'عروض وتخفيضات اليوم على كافة المعدات وقطع الغيار'
+                  b.id === 'banner_1' ||
+                  b.title === 'عروض وتخفيضات اليوم على كافة المعدات وقطع الغيار' ||
+                  b.title === 'عروض وتخفيضات اليوم عبر كافة تشكيلات NIAPOLOR'
                     ? t.storefront?.defaultBannerTitle || b.title
                     : b.title;
                 const displaySubtitle =
@@ -265,24 +255,25 @@ export const StorefrontView: React.FC = () => {
                 return (
                   <div
                     key={b.id}
-                    className={`rounded-2xl bg-gradient-to-r ${b.bgGradient || 'from-[#131317] via-[#1A1412] to-[#FF6B00]/90'} text-white px-4 sm:px-6 py-3.5 flex items-center justify-between gap-3 overflow-hidden relative border border-[#2C2C36]`}
+                    className={`rounded-2xl bg-gradient-to-r ${b.bgGradient || 'from-[#131317] via-[#1A1412] to-[#FF6B00]/90'} text-white px-6 sm:px-8 py-4 flex items-center justify-center overflow-hidden relative border border-[#2C2C36]`}
                   >
-                    <div className="flex items-center gap-3 z-10">
-                      <span className="w-8 h-8 rounded-xl bg-[#FF6B00] flex items-center justify-center shrink-0">
+                    <div className="flex items-center justify-center gap-3 z-10 min-w-0 w-full">
+                      <span className="w-8 h-8 rounded-xl bg-white/20 border border-white/25 flex items-center justify-center shrink-0">
                         <Sparkles className="w-4 h-4 text-white" />
                       </span>
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-[10px] font-black uppercase tracking-wider text-[#FF8A33]">
+                      <div className="min-w-0 flex-1 text-center">
+                        <div className="flex items-center justify-center gap-2 flex-wrap leading-relaxed">
+                          <span className="text-xs sm:text-sm font-extrabold text-white">
                             {displayTag}
                           </span>
-                          <span aria-hidden="true" className="text-white/40">·</span>
-                          <span className="text-xs sm:text-sm font-black text-white">{displayTitle}</span>
+                          <span aria-hidden="true" className="text-white/80 font-normal">|</span>
+                          <span className="text-xs sm:text-sm font-bold text-white">{displayTitle}</span>
                         </div>
                         {displaySubtitle && (
-                          <p className="text-[11px] text-white/80 hidden sm:block mt-0.5">{displaySubtitle}</p>
+                          <p className="text-[11px] text-white/90 font-normal leading-relaxed hidden sm:block mt-0.5 text-center">{displaySubtitle}</p>
                         )}
                       </div>
+                      <span aria-hidden="true" className="w-8 shrink-0 hidden sm:block" />
                     </div>
                   </div>
                 );
@@ -292,66 +283,81 @@ export const StorefrontView: React.FC = () => {
       )}
 
       {/* 2. ORGANIZED VISUAL MULTI-CATEGORY SHOWCASE */}
-      {isBrowsingAll && (
-        <section className="max-w-7xl mx-auto px-3 sm:px-6 space-y-5 w-full">
+      {isBrowsingAll && visualCategories.length > 0 && (
+        <section className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full overflow-hidden">
           <div className="flex items-end justify-between gap-4">
             <div>
-              <h2 className="text-base sm:text-xl font-black tracking-tight text-[#111113] dark:text-[#F7F6F3]">
+              <h2 className="text-base sm:text-xl font-extrabold tracking-tight text-[#111113] dark:text-[#F7F6F3]">
                 {t.storefront?.categoriesTitle}
               </h2>
-              <p className="text-xs text-[#6B665F] dark:text-[#9A958E] font-medium mt-0.5">
+              <p className="text-xs text-[#6B665F] dark:text-[#9A958E] font-normal leading-relaxed mt-1">
                 {t.storefront?.categoriesSubtitle}
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={scrollToCatalog}
+            <a
+              href="/categories"
+              onClick={(e) => {
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                setCurrentView('categories');
+              }}
               className="inline-flex items-center gap-1 min-h-[44px] px-1 text-xs font-extrabold text-[#FF6B00] hover:text-[#E05E00] transition-colors cursor-pointer shrink-0"
             >
               <span>{t.storefront?.more}</span>
               <ArrowLeft className={`w-3.5 h-3.5 ${language !== 'ar' ? 'rotate-180' : ''}`} />
-            </button>
+            </a>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            {visualCategories.map((cat) => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => handleSelectShowcaseCategory(cat.id)}
-                className="group relative aspect-[4/3] rounded-2xl overflow-hidden bg-[#131317] border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/75 text-start transition-all duration-200 hover:shadow-[0_16px_36px_-12px_rgba(255,107,0,0.22)] cursor-pointer"
-              >
-                <img
-                  src={cat.image}
-                  alt={cat.label}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ease-out"
-                />
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/95 via-[#0B0B0D]/40 to-transparent"
-                />
-
-                <div className="relative z-10 h-full p-3.5 sm:p-4 flex flex-col justify-between">
-                  <div className="flex items-center justify-end">
-                    <span className="w-7 h-7 rounded-lg bg-white/10 backdrop-blur-xs border border-white/15 text-white flex items-center justify-center group-hover:bg-[#FF6B00] group-hover:border-[#FF6B00] transition-colors">
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                    </span>
-                  </div>
-
-                  <div>
-                    <h3 className="text-xs sm:text-sm font-black text-white leading-snug group-hover:text-[#FF8A33] transition-colors">
-                      {cat.label}
-                    </h3>
-                    <span className="text-[10px] font-semibold text-[#B5B0A8] tabular-nums mt-0.5 block">
-                      {cat.count} {t.bottomNav?.itemsCountSuffix}
-                    </span>
-                  </div>
-                </div>
-              </button>
-            ))}
+          <div
+            dir={language === 'ar' ? 'rtl' : 'ltr'}
+            className="flex flex-row flex-nowrap overflow-x-auto overflow-y-hidden gap-3 sm:gap-4 pb-1 scrollbar-none snap-x snap-mandatory w-full"
+          >
+            {visualCategories.map((cat) => {
+              const hasImage = Boolean(cat.imageUrl && !failedCatImages[cat.id]);
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  title={cat.label}
+                  onClick={() => handleSelectShowcaseCategory(cat.id)}
+                  className="group relative min-w-[140px] w-[140px] sm:min-w-[176px] sm:w-[176px] aspect-[16/10] shrink-0 snap-start rounded-2xl overflow-hidden bg-[#131317] border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/75 hover:scale-[1.02] active:scale-95 transition-transform duration-200 cursor-pointer"
+                >
+                  {hasImage ? (
+                    <>
+                      <img
+                        src={cat.imageUrl}
+                        alt={cat.label}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={() =>
+                          setFailedCatImages((prev) => ({ ...prev, [cat.id]: true }))
+                        }
+                        className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ease-out"
+                      />
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/95 via-[#0B0B0D]/40 to-transparent"
+                      />
+                      <div className="relative z-10 h-full w-full px-2.5 pb-2.5 pt-4 flex flex-col items-center justify-end text-center">
+                        <h3 className="text-xs sm:text-sm font-black text-white leading-tight line-clamp-2 group-hover:text-[#FF8A33] transition-colors">
+                          {cat.label}
+                        </h3>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="relative z-10 h-full w-full px-2.5 py-2.5 flex flex-col items-center justify-center gap-1.5 text-center bg-[#131317]">
+                      <span className="text-2xl sm:text-3xl leading-none" aria-hidden="true">
+                        {cat.icon}
+                      </span>
+                      <h3 className="text-xs sm:text-sm font-black text-white leading-tight line-clamp-2 group-hover:text-[#FF8A33] transition-colors">
+                        {cat.label}
+                      </h3>
+                    </div>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
@@ -363,22 +369,26 @@ export const StorefrontView: React.FC = () => {
           <section className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full overflow-hidden">
             <div className="flex items-end justify-between gap-4">
               <div>
-                <h2 className="text-base sm:text-xl font-black tracking-tight text-[#111113] dark:text-[#F7F6F3]">
+                <h2 className="text-base sm:text-xl font-extrabold tracking-tight text-[#111113] dark:text-[#F7F6F3]">
                   {t.storefront?.featuredTitle}
                 </h2>
-                <p className="text-xs text-[#6B665F] dark:text-[#9A958E] font-medium mt-0.5">
+                <p className="text-xs text-[#6B665F] dark:text-[#9A958E] font-normal leading-relaxed mt-1">
                   {t.storefront?.featuredDesc}
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={scrollToCatalog}
+              <a
+                href="/exclusive-offers"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  setCurrentView('exclusive-offers');
+                }}
                 className="inline-flex items-center gap-1 min-h-[44px] px-1 text-xs font-extrabold text-[#FF6B00] hover:text-[#E05E00] transition-colors cursor-pointer shrink-0"
               >
                 <span>{t.storefront?.more}</span>
                 <ArrowLeft className={`w-3.5 h-3.5 ${language !== 'ar' ? 'rotate-180' : ''}`} />
-              </button>
+              </a>
             </div>
 
             <div className="w-full overflow-hidden">
@@ -410,7 +420,8 @@ export const StorefrontView: React.FC = () => {
                           />
                           {discountPct > 0 && (
                             <span
-                              className={`absolute top-2.5 ${language === 'ar' ? 'right-2.5' : 'left-2.5'} bg-[#FF6B00] text-white text-[10px] font-black px-2 py-0.5 rounded-md tabular-nums`}
+                              dir="ltr"
+                              className={`absolute top-2.5 ${language === 'ar' ? 'right-2.5' : 'left-2.5'} bg-[#FF6B00] text-white text-[10px] font-black px-2 py-0.5 rounded-md tabular-nums inline-block`}
                             >
                               -{discountPct}%
                             </span>
@@ -418,10 +429,16 @@ export const StorefrontView: React.FC = () => {
                         </div>
 
                         <div className="p-3 pb-1 space-y-1">
-                          <span className="text-[10px] font-semibold text-[#FF6B00] block truncate">
+                          <span
+                            className="text-[10px] font-semibold text-[#FF6B00] block truncate"
+                            title={product.companyName}
+                          >
                             {product.companyName}
                           </span>
-                          <h3 className="text-xs sm:text-sm font-bold text-[#111113] dark:text-[#F7F6F3] line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors min-h-[2.2rem]">
+                          <h3
+                            title={prodName}
+                            className="text-xs sm:text-sm font-bold text-[#111113] dark:text-[#F7F6F3] line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors min-h-[2.2rem]"
+                          >
                             {prodName}
                           </h3>
                           <div className="flex items-baseline gap-1.5 pt-0.5 flex-wrap">
@@ -473,23 +490,27 @@ export const StorefrontView: React.FC = () => {
                   <TrendingUp className="w-4 h-4" />
                 </span>
                 <div>
-                  <h2 className="text-base sm:text-xl font-black tracking-tight text-[#111113] dark:text-[#F7F6F3]">
+                  <h2 className="text-base sm:text-xl font-extrabold tracking-tight text-[#111113] dark:text-[#F7F6F3]">
                     {t.storefront?.topTrending}
                   </h2>
-                  <p className="text-xs text-[#6B665F] dark:text-[#9A958E] font-medium mt-0.5">
+                  <p className="text-xs text-[#6B665F] dark:text-[#9A958E] font-normal leading-relaxed mt-1">
                     {t.storefront?.topTrendingDesc}
                   </p>
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={scrollToCatalog}
+              <a
+                href="/best-sellers"
+                onClick={(e) => {
+                  if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                  e.preventDefault();
+                  setCurrentView('best-sellers');
+                }}
                 className="inline-flex items-center gap-1 min-h-[44px] px-1 text-xs font-extrabold text-[#FF6B00] hover:text-[#E05E00] transition-colors cursor-pointer shrink-0"
               >
                 <span>{t.storefront?.all}</span>
                 <ArrowLeft className={`w-3.5 h-3.5 ${language !== 'ar' ? 'rotate-180' : ''}`} />
-              </button>
+              </a>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -502,7 +523,7 @@ export const StorefrontView: React.FC = () => {
                     onClick={() => setSelectedProductId(product.id)}
                     className="p-3 rounded-2xl bg-white dark:bg-[#131317] border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/55 flex items-center justify-between gap-3 cursor-pointer group transition-all hover:shadow-md"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <div className="flex items-center gap-3 min-w-0 flex-1">
                       <span className="w-6 text-xs font-black text-[#C8A25A] tabular-nums text-center shrink-0">
                         0{index + 1}
                       </span>
@@ -519,13 +540,18 @@ export const StorefrontView: React.FC = () => {
                         />
                       </div>
 
-                      <div className="min-w-0">
-                        <h4 className="text-xs sm:text-sm font-bold text-[#111113] dark:text-[#F7F6F3] truncate group-hover:text-[#FF6B00] transition-colors">
+                      <div className="min-w-0 flex-1">
+                        <h4
+                          title={prodName}
+                          className="text-xs sm:text-sm font-bold text-[#111113] dark:text-[#F7F6F3] line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors"
+                        >
                           {prodName}
                         </h4>
-                        <div className="flex items-center gap-1.5 text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold truncate mt-0.5">
-                          <span className="text-[#FF6B00] truncate">{product.companyName}</span>
-                          <span aria-hidden="true">·</span>
+                        <div className="flex items-center gap-1.5 text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold min-w-0 mt-0.5">
+                          <span className="text-[#FF6B00] truncate" title={product.companyName}>
+                            {product.companyName}
+                          </span>
+                          <span aria-hidden="true" className="shrink-0">·</span>
                           <span className="flex items-center gap-0.5 shrink-0">
                             <Star className="w-3 h-3 fill-[#FF6B00] text-[#FF6B00]" />
                             <span className="text-[#111113] dark:text-[#F7F6F3] tabular-nums">{product.rating || '4.9'}</span>
@@ -564,22 +590,26 @@ export const StorefrontView: React.FC = () => {
             <section className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full overflow-hidden">
               <div className="flex items-end justify-between gap-4">
                 <div>
-                  <h2 className="text-base sm:text-xl font-black tracking-tight text-[#111113] dark:text-[#F7F6F3]">
+                  <h2 className="text-base sm:text-xl font-extrabold tracking-tight text-[#111113] dark:text-[#F7F6F3]">
                     {t.storefront?.suggestedForYou}
                   </h2>
-                  <p className="text-xs text-[#6B665F] dark:text-[#9A958E] font-medium mt-0.5">
+                  <p className="text-xs text-[#6B665F] dark:text-[#9A958E] font-normal leading-relaxed mt-1">
                     {t.storefront?.suggestedDesc}
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={scrollToCatalog}
+                <a
+                  href="/suggested"
+                  onClick={(e) => {
+                    if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                    e.preventDefault();
+                    setCurrentView('suggested');
+                  }}
                   className="inline-flex items-center gap-1 min-h-[44px] px-1 text-xs font-extrabold text-[#FF6B00] hover:text-[#E05E00] transition-colors cursor-pointer shrink-0"
                 >
                   <span>{t.storefront?.more}</span>
                   <ArrowLeft className={`w-3.5 h-3.5 ${language !== 'ar' ? 'rotate-180' : ''}`} />
-                </button>
+                </a>
               </div>
 
               <div className="w-full overflow-hidden">
@@ -611,7 +641,10 @@ export const StorefrontView: React.FC = () => {
                             <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold block truncate">
                               {catLabel}
                             </span>
-                            <h3 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors min-h-[2rem]">
+                            <h3
+                              title={prodName}
+                              className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors min-h-[2rem]"
+                            >
                               {prodName}
                             </h3>
                           </div>

@@ -149,8 +149,8 @@ export const ProductDetailModal: React.FC = () => {
                 />
 
                 {discountPercent > 0 && (
-                  <span className={`absolute top-4 ${language === 'ar' ? 'right-4' : 'left-4'} bg-[#FF6B00] text-white text-xs font-black px-3 py-1.5 rounded-lg shadow-sm`}>
-                    -{discountPercent}% {t.product.discountOff}
+                  <span className={`absolute top-4 ${language === 'ar' ? 'right-4' : 'left-4'} bg-[#FF6B00] text-white text-xs font-black px-3 py-1.5 rounded-lg shadow-sm tabular-nums`}>
+                    <span dir="ltr" className="inline-block">-{discountPercent}%</span> {t.product.discountOff}
                   </span>
                 )}
               </div>

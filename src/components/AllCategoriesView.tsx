@@ -1,0 +1,178 @@
+import React, { useState } from 'react';
+import { ArrowRight } from 'lucide-react';
+import { useStore } from '../context/StoreContext';
+
+export const AllCategoriesView: React.FC = () => {
+  const {
+    categories,
+    products,
+    language,
+    t,
+    setSelectedCategory,
+    setCurrentView,
+  } = useStore();
+
+  const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
+
+  const activeProducts = products.filter((p) => p.active);
+
+  const categoryList = (
+    categories && categories.length > 0
+      ? categories
+      : [
+          { id: 'all', label: t.categories.all, icon: '⚡' },
+          { id: 'electronics', label: t.categories.electronics, icon: '📱' },
+          { id: 'auto_parts', label: t.categories.auto_parts, icon: '🚗' },
+          { id: 'power_tools', label: t.categories.power_tools, icon: '🔧' },
+          { id: 'smart_home', label: t.categories.smart_home, icon: '🏠' },
+          { id: 'industrial', label: t.categories.industrial, icon: '⚙️' },
+        ]
+  )
+    .filter((c) => c.id !== 'all')
+    .map((c) => {
+      const count = activeProducts.filter((p) => p.category === c.id).length;
+      const imageUrl = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
+      return {
+        ...c,
+        label: (t.categories as Record<string, string>)[c.id] || c.label,
+        icon: c.icon || '📦',
+        imageUrl,
+        count,
+      };
+    });
+
+  const formatProductCount = (count: number) => {
+    if (language === 'ar') {
+      if (count === 2) return '2 منتجان';
+      if (count >= 3 && count <= 10) return `${count} منتجات`;
+      return `${count} منتج`;
+    }
+    if (language === 'fr') {
+      return `${count} ${count <= 1 ? 'produit' : 'produits'}`;
+    }
+    return `${count} ${count === 1 ? 'product' : 'products'}`;
+  };
+
+  const handleBackHome = () => {
+    setCurrentView('store');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSelectCategory = (catId: string) => {
+    setSelectedCategory(catId);
+    setCurrentView('store');
+    setTimeout(() => {
+      const el = document.getElementById('niapolor-catalog');
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    }, 80);
+  };
+
+  const pageTitle =
+    language === 'ar'
+      ? 'جميع الأقسام'
+      : language === 'fr'
+      ? 'Toutes les catégories'
+      : 'All Categories';
+
+  const backLabel =
+    language === 'ar'
+      ? 'العودة للرئيسية'
+      : language === 'fr'
+      ? "Retour à l'accueil"
+      : 'Back to Home';
+
+  return (
+    <div
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+      className="min-h-[70vh] pb-24 bg-[#FAF9F7] dark:bg-[#0B0B0D] transition-colors"
+    >
+      {/* Simple Page Header */}
+      <div className="max-w-7xl mx-auto px-4 pt-5 pb-2 border-b border-[#E6E2D8] dark:border-[#23232C]">
+        <div className="flex items-center justify-between gap-3">
+          <a
+            href="/"
+            onClick={(e) => {
+              if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+              e.preventDefault();
+              handleBackHome();
+            }}
+            className="inline-flex items-center gap-1.5 min-h-[40px] px-2.5 py-1.5 rounded-xl text-xs font-extrabold text-[#FF6B00] hover:bg-[#FF6B00]/10 active:scale-95 transition-all cursor-pointer shrink-0"
+          >
+            <ArrowRight className={`w-4 h-4 ${language !== 'ar' ? 'rotate-180' : ''}`} />
+            <span>{backLabel}</span>
+          </a>
+
+          <h1 className="text-base sm:text-xl font-black tracking-tight text-[#111113] dark:text-[#F7F6F3] truncate">
+            {pageTitle}
+          </h1>
+
+          <span className="text-[11px] font-bold text-[#6B665F] dark:text-[#9A958E] tabular-nums shrink-0">
+            {categoryList.length}
+          </span>
+        </div>
+      </div>
+
+      {/* 2-Column Vertical Scrollable Grid */}
+      <div className="max-w-7xl mx-auto">
+        <div className="grid grid-cols-2 gap-4 p-4">
+          {categoryList.map((cat) => {
+            const hasImage = Boolean(cat.imageUrl && !failedImages[`${cat.id}:${cat.imageUrl}`]);
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                title={cat.label}
+                onClick={() => handleSelectCategory(cat.id)}
+                className="group relative aspect-[4/3] rounded-2xl overflow-hidden bg-[#131317] border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/75 shadow-sm hover:shadow-[0_16px_36px_-12px_rgba(255,107,0,0.22)] hover:scale-[1.02] active:scale-95 transition-all duration-200 cursor-pointer"
+              >
+                {hasImage ? (
+                  <>
+                    <img
+                      src={cat.imageUrl}
+                      alt={cat.label}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      onError={() =>
+                        setFailedImages((prev) => ({
+                          ...prev,
+                          [`${cat.id}:${cat.imageUrl}`]: true,
+                        }))
+                      }
+                      className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ease-out"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 bg-gradient-to-t from-[#0B0B0D]/95 via-[#0B0B0D]/40 to-transparent"
+                    />
+                    <div className="relative z-10 h-full w-full p-3.5 flex flex-col items-center justify-end text-center">
+                      <h2 className="text-xs sm:text-sm font-black text-white leading-snug line-clamp-2 group-hover:text-[#FF8A33] transition-colors">
+                        {cat.label}
+                      </h2>
+                      <span className="text-[10px] sm:text-[11px] font-semibold text-[#B5B0A8] tabular-nums mt-0.5 block">
+                        {formatProductCount(cat.count)}
+                      </span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="relative z-10 h-full w-full p-3.5 flex flex-col items-center justify-center gap-1.5 text-center bg-[#131317]">
+                    <span className="text-3xl sm:text-4xl leading-none" aria-hidden="true">
+                      {cat.icon}
+                    </span>
+                    <h2 className="text-xs sm:text-sm font-black text-white leading-snug line-clamp-2 group-hover:text-[#FF8A33] transition-colors mt-1">
+                      {cat.label}
+                    </h2>
+                    <span className="text-[10px] sm:text-[11px] font-semibold text-[#B5B0A8] tabular-nums block">
+                      {formatProductCount(cat.count)}
+                    </span>
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+};

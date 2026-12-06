@@ -57,7 +57,8 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           {/* Single Clean Corner Highlight (Discount OR Featured, never stacked) */}
           {discountPercent > 0 ? (
             <span
-              className={`absolute top-2.5 ${language === 'ar' ? 'right-2.5' : 'left-2.5'} bg-[#FF6B00] text-white text-[10px] font-black tracking-wide px-2 py-0.5 rounded-md tabular-nums`}
+              dir="ltr"
+              className={`absolute top-2.5 ${language === 'ar' ? 'right-2.5' : 'left-2.5'} bg-[#FF6B00] text-white text-[10px] font-black tracking-wide px-2 py-0.5 rounded-md tabular-nums inline-block`}
             >
               -{discountPercent}%
             </span>
@@ -87,10 +88,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
 
         {/* Clean Unboxed Product Info */}
         <div className="p-3 sm:p-4 pb-2 space-y-1.5">
-          <div className="flex items-center gap-1.5 text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold truncate">
-            <span className="text-[#FF6B00] truncate">{product.companyName}</span>
-            <span aria-hidden="true">·</span>
-            <span className="truncate">{getGovernorateName(product.governorate, language)}</span>
+          <div className="flex items-center gap-1.5 text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold min-w-0">
+            <span className="text-[#FF6B00] truncate" title={product.companyName}>
+              {product.companyName}
+            </span>
+            <span aria-hidden="true" className="shrink-0">·</span>
+            <span className="shrink-0" title={getGovernorateName(product.governorate, language)}>
+              {getGovernorateName(product.governorate, language)}
+            </span>
           </div>
 
           <h3
