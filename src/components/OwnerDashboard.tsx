@@ -44,9 +44,18 @@ import {
   BellRing,
   Database,
   Scale,
+  ArrowUp,
+  ArrowDown,
+  FolderTree,
 } from 'lucide-react';
 import { Product, Company, Order, OrderStatus, CategoryItem, PromoBanner, SiteSettings, LegalConsentAuditEntry } from '../types';
 import { INITIAL_SITE_SETTINGS } from '../data/initialData';
+import {
+  getCategoryDescendantIds,
+  mergeMissingMarketplaceCategories,
+  resolveCategoryLabel,
+  sortCategories,
+} from '../data/marketplaceCategories';
 import { PaymentManagementTab } from './PaymentManagementTab';
 import { SupportChatTab } from './SupportChatTab';
 import { NotificationsCenterTab } from './NotificationsCenterTab';
@@ -145,6 +154,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     categories,
     addCategory,
     updateCategory,
+    saveCategories,
+    syncMarketplaceCategories,
     deleteCategory,
     banners,
     addBanner,
@@ -381,6 +392,11 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [editingCategoryId, setEditingCategoryId] = useState<string | null>(null);
   const [catId, setCatId] = useState('');
   const [catLabel, setCatLabel] = useState('');
+  const [catLabelFr, setCatLabelFr] = useState('');
+  const [catLabelEn, setCatLabelEn] = useState('');
+  const [catParentId, setCatParentId] = useState('');
+  const [catOrder, setCatOrder] = useState('');
+  const [catVisible, setCatVisible] = useState(true);
   const [catIcon, setCatIcon] = useState('📦');
   const [catDesc, setCatDesc] = useState('');
   const [catImageUrl, setCatImageUrl] = useState('');
@@ -388,6 +404,9 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [catImgUploadProgress, setCatImgUploadProgress] = useState(0);
   const [catImgUploadError, setCatImgUploadError] = useState('');
   const [catImgDomError, setCatImgDomError] = useState(false);
+  const [catSyncing, setCatSyncing] = useState(false);
+  const [catActionNotice, setCatActionNotice] = useState('');
+  const [expandedCatIds, setExpandedCatIds] = useState<Record<string, boolean>>({});
 
   // 4. Partner / Company Form States
   const [showAddPartnerModal, setShowAddPartnerModal] = useState(false);
@@ -1214,10 +1233,18 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   };
 
   // Handlers for Categories
-  const openAddCategoryModal = () => {
+  const openAddCategoryModal = (defaultParentId = '') => {
     setEditingCategoryId(null);
     setCatId('');
     setCatLabel('');
+    setCatLabelFr('');
+    setCatLabelEn('');
+    setCatParentId(defaultParentId);
+    const siblings = categories.filter(
+      (c) => c.id !== 'all' && (c.parentId || '') === defaultParentId
+    );
+    setCatOrder(String(siblings.length + 1));
+    setCatVisible(true);
     setCatIcon('📦');
     setCatDesc('');
     setCatImageUrl('');
@@ -1231,7 +1258,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const openEditCategoryModal = (cat: CategoryItem) => {
     setEditingCategoryId(cat.id);
     setCatId(cat.id);
-    setCatLabel(cat.label);
+    setCatLabel(cat.labels?.ar || cat.label);
+    setCatLabelFr(cat.labels?.fr || resolveCategoryLabel(cat, 'fr'));
+    setCatLabelEn(cat.labels?.en || resolveCategoryLabel(cat, 'en'));
+    setCatParentId(cat.parentId || '');
+    setCatOrder(typeof cat.order === 'number' ? String(cat.order) : '');
+    setCatVisible(cat.visible !== false);
     setCatIcon(cat.icon || '📦');
     setCatDesc(cat.desc || '');
     setCatImageUrl(cat.imageUrl || '');
@@ -1240,6 +1272,57 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     setCatImgDomError(false);
     setEntityModalError('');
     setShowAddCategoryModal(true);
+  };
+
+  const handleToggleCategoryVisible = async (cat: CategoryItem) => {
+    setCatActionNotice('');
+    const nextVisible = cat.visible === false ? true : false;
+    const res = await updateCategory(cat.id, { visible: nextVisible });
+    if (!res.ok) {
+      setCatActionNotice(res.error || 'تعذر تحديث حالة إظهار القسم.');
+    }
+  };
+
+  const handleMoveCategoryOrder = async (cat: CategoryItem, direction: -1 | 1) => {
+    setCatActionNotice('');
+    const parentKey = cat.parentId || '';
+    const siblings = sortCategories(
+      categories.filter((c) => c.id !== 'all' && (c.parentId || '') === parentKey)
+    );
+    const idx = siblings.findIndex((s) => s.id === cat.id);
+    const swapIdx = idx + direction;
+    if (idx < 0 || swapIdx < 0 || swapIdx >= siblings.length) return;
+    const reordered = siblings.slice();
+    const [moved] = reordered.splice(idx, 1);
+    reordered.splice(swapIdx, 0, moved);
+    const orderMap = new Map<string, number>();
+    reordered.forEach((item, i) => orderMap.set(item.id, i + 1));
+    const nextAll = categories.map((c) =>
+      orderMap.has(c.id) ? { ...c, order: orderMap.get(c.id)! } : c
+    );
+    const res = await saveCategories(nextAll);
+    if (!res.ok) {
+      setCatActionNotice(res.error || 'تعذر حفظ الترتيب الجديد للأقسام.');
+    }
+  };
+
+  const handleSyncMarketplaceCategories = async () => {
+    if (catSyncing) return;
+    setCatSyncing(true);
+    setCatActionNotice('');
+    const res = await syncMarketplaceCategories();
+    setCatSyncing(false);
+    if (!res.ok) {
+      setCatActionNotice(res.error || 'تعذر إضافة الأقسام القياسية إلى قاعدة البيانات.');
+      return;
+    }
+    if (res.addedCount === 0) {
+      setCatActionNotice('جميع الأقسام الرئيسية والفرعية القياسية موجودة مسبقاً دون أي تكرار.');
+    } else {
+      setCatActionNotice(
+        `تمت إضافة ${res.addedMainCount} قسم رئيسي و${res.addedSubCount} قسم فرعي بنجاح مع الحفاظ على جميع بياناتك الحالية.`
+      );
+    }
   };
 
   const closeCategoryModal = () => {
@@ -1304,17 +1387,36 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     setEntitySaving(true);
     setEntityModalError('');
 
-    const payload = {
-      label: catLabel.trim(),
+    const parsedOrder = catOrder.trim() !== '' ? Number(catOrder.trim()) : NaN;
+    const cleanAr = catLabel.trim();
+    const cleanFr = catLabelFr.trim();
+    const cleanEn = catLabelEn.trim();
+    const cleanParent =
+      catParentId.trim() && catParentId.trim() !== editingCategoryId
+        ? catParentId.trim()
+        : undefined;
+
+    const payload: Partial<Omit<CategoryItem, 'id'>> & { label: string } = {
+      label: cleanAr,
+      labels: {
+        ar: cleanAr,
+        fr: cleanFr || cleanAr,
+        en: cleanEn || cleanAr,
+      },
       icon: catIcon.trim() || '📦',
-      desc: catDesc.trim() || 'تصنيف معتمد في المتجر',
+      desc: catDesc.trim() || undefined,
       imageUrl: cleanImageUrl || undefined,
+      parentId: cleanParent,
+      order: Number.isFinite(parsedOrder) ? Math.round(parsedOrder) : undefined,
+      visible: catVisible,
     };
 
     const res = editingCategoryId
       ? await updateCategory(editingCategoryId, payload)
       : await addCategory({
-          id: catId.trim() ? catId.trim().toLowerCase().replace(/\s+/g, '_') : `cat_${Date.now()}`,
+          id: catId.trim()
+            ? catId.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '_')
+            : `cat_${Date.now()}`,
           ...payload,
         });
 
@@ -1328,6 +1430,11 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     setEditingCategoryId(null);
     setCatId('');
     setCatLabel('');
+    setCatLabelFr('');
+    setCatLabelEn('');
+    setCatParentId('');
+    setCatOrder('');
+    setCatVisible(true);
     setCatIcon('📦');
     setCatDesc('');
     setCatImageUrl('');
@@ -2017,7 +2124,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
               <button
                 type="button"
-                onClick={openAddCategoryModal}
+                onClick={() => openAddCategoryModal('')}
                 className="p-3 bg-white dark:bg-[#141418] rounded-2xl border border-[#E6E2D8] dark:border-[#32323C] hover:border-[#FF6B00] text-start transition-all cursor-pointer"
               >
                 <Tag className="w-5 h-5 text-blue-500 mb-1.5" />
@@ -3827,91 +3934,323 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         </div>
       )}
 
-      {/* Tab 4: Categories & Chips */}
-      {activeTab === 'categories' && (
+      {/* Tab 4: Categories & Subcategories */}
+      {activeTab === 'categories' && (() => {
+        const missingPreview = mergeMissingMarketplaceCategories(categories);
+        const mainCategories = sortCategories(
+          categories.filter((c) => c.id !== 'all' && !c.parentId)
+        );
+        const mainIdsSet = new Set(mainCategories.map((m) => m.id));
+        const orphanSubcategories = sortCategories(
+          categories.filter((c) => c.id !== 'all' && c.parentId && !mainIdsSet.has(c.parentId))
+        );
+        return (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-sm font-black">أقسام وتصنيفات المتجر</h3>
-              <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980]">التعديلات هنا تحدث شريط التصنيفات العلوي والشاشة فوراُ</p>
+              <h3 className="text-sm font-black">أقسام وتصنيفات المتجر (متعددة اللغات)</h3>
+              <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980]">
+                إدارة الأقسام الرئيسية والفرعية، الترجمة (AR / FR / EN)، الترتيب، الإظهار/الإخفاء، ورفع الصور يدوياً دون حذف أي بيانات حالية.
+              </p>
             </div>
-            <button
-              type="button"
-              onClick={openAddCategoryModal}
-              className="px-3.5 py-2 rounded-2xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer active:scale-95"
-            >
-              <Plus className="w-4 h-4" />
-              <span>+ إضافة قسم</span>
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
-            {categories.map(c => {
-              const count = c.id === 'all' 
-                ? products.length 
-                : products.filter(p => p.category === c.id).length;
-
-              return (
-                <div
-                  key={c.id}
-                  className="p-3 rounded-2xl bg-[#F3F1EC] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] flex items-center justify-between gap-2"
+            <div className="flex flex-wrap items-center gap-2">
+              {missingPreview.addedCount > 0 && (
+                <button
+                  type="button"
+                  disabled={catSyncing}
+                  onClick={() => {
+                    void handleSyncMarketplaceCategories();
+                  }}
+                  className="px-3 py-2 rounded-2xl bg-[#111113] dark:bg-[#23232C] hover:bg-[#FF6B00] text-white text-[11px] font-bold flex items-center gap-1.5 shadow-xs cursor-pointer disabled:opacity-60 transition-colors"
+                  title="إضافة الأقسام الـ 10 الرئيسية وفروعها الناقصة فقط دون تعديل أو حذف الأقسام الحالية"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    {c.imageUrl ? (
-                      <img
-                        src={c.imageUrl}
-                        alt={c.label}
-                        referrerPolicy="no-referrer"
-                        className="w-9 h-9 rounded-xl object-cover border border-[#E6E2D8] dark:border-[#23232A] bg-[#131317] shrink-0"
-                      />
-                    ) : (
-                      <span className="text-xl w-9 h-9 rounded-xl bg-white dark:bg-[#141418] flex items-center justify-center border border-[#E6E2D8] dark:border-[#23232A] shrink-0">
-                        {c.icon || '📦'}
-                      </span>
-                    )}
-                    <div className="min-w-0">
-                      <span className="text-xs font-black block truncate">{c.label}</span>
-                      <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block truncate">
-                        {count} منتج مسجل
-                      </span>
-                    </div>
-                  </div>
-
-                  {c.id !== 'all' && (
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditCategoryModal(c)}
-                        className="p-1.5 rounded-lg text-[#7A756D] dark:text-[#8E8980] hover:text-[#FF6B00] hover:bg-[#FF6B00]/10 cursor-pointer transition-colors"
-                        title="تعديل القسم"
-                      >
-                        <Edit className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDeleteError('');
-                          setDeleteConfirmModal({
-                            isOpen: true,
-                            step: 1,
-                            type: 'category',
-                            id: c.id,
-                            title: c.label,
-                          });
-                        }}
-                        className="p-1.5 rounded-lg text-[#7A756D] dark:text-[#8E8980] hover:text-red-600 hover:bg-red-500/10 cursor-pointer transition-colors"
-                        title="حذف هذا القسم نهائياً"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+                  <FolderTree className="w-3.5 h-3.5" />
+                  <span>
+                    {catSyncing
+                      ? 'جارٍ الإضافة...'
+                      : `استيراد الأقسام القياسية (+${missingPreview.addedCount})`}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openAddCategoryModal('')}
+                className="px-3.5 py-2 rounded-2xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer active:scale-95"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة قسم</span>
+              </button>
+            </div>
           </div>
+
+          {catActionNotice && (
+            <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200 text-xs font-bold flex items-center justify-between gap-2">
+              <span>{catActionNotice}</span>
+              <button
+                type="button"
+                onClick={() => setCatActionNotice('')}
+                className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {mainCategories.length === 0 ? (
+            <div className="p-6 rounded-2xl bg-[#F3F1EC] dark:bg-[#18181D] border border-dashed border-[#D6D0C4] dark:border-[#32323C] text-center space-y-2">
+              <p className="text-xs font-bold text-[#5A5854] dark:text-[#B5B0A8]">
+                لا توجد أقسام محفوظة في قاعدة البيانات بعد. اضغط على &quot;استيراد الأقسام القياسية&quot; لإضافة 10 أقسام رئيسية و53 قسماً فرعياً بـ 3 لغات (بدون صور وهمية)، أو أضف قسماً يدوياً.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {mainCategories.map((c, idx) => {
+                const subcats = sortCategories(
+                  categories.filter((sub) => sub.parentId === c.id)
+                );
+                const descendantIds = getCategoryDescendantIds(categories, c.id);
+                const totalCount = products.filter((p) => descendantIds.has(p.category)).length;
+                const isHidden = c.visible === false;
+                const isExpanded = Boolean(expandedCatIds[c.id]);
+                const frName = resolveCategoryLabel(c, 'fr');
+                const enName = resolveCategoryLabel(c, 'en');
+
+                return (
+                  <div
+                    key={c.id}
+                    className={`rounded-2xl border transition-colors ${
+                      isHidden
+                        ? 'bg-[#F3F1EC]/50 dark:bg-[#141418]/60 border-[#E6E2D8] dark:border-[#23232A] opacity-75'
+                        : 'bg-[#F3F1EC] dark:bg-[#18181D] border-[#E6E2D8] dark:border-[#23232A]'
+                    }`}
+                  >
+                    <div className="p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {c.imageUrl ? (
+                          <img
+                            src={c.imageUrl}
+                            alt={c.label}
+                            referrerPolicy="no-referrer"
+                            className="w-10 h-10 rounded-xl object-cover border border-[#E6E2D8] dark:border-[#23232A] bg-[#131317] shrink-0"
+                          />
+                        ) : (
+                          <span className="text-xl w-10 h-10 rounded-xl bg-white dark:bg-[#141418] flex items-center justify-center border border-[#E6E2D8] dark:border-[#23232A] shrink-0">
+                            {c.icon || '📦'}
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-black truncate">{c.labels?.ar || c.label}</span>
+                            {isHidden && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                                مخفي
+                              </span>
+                            )}
+                          </div>
+                          <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block truncate" dir="ltr">
+                            {enName} · {frName}
+                          </span>
+                          <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">
+                            {totalCount} منتج · {subcats.length} قسم فرعي
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openAddCategoryModal(c.id)}
+                          className="px-2 py-1 rounded-lg text-[10px] font-bold text-[#FF6B00] bg-[#FF6B00]/10 hover:bg-[#FF6B00]/20 cursor-pointer transition-colors"
+                          title="إضافة قسم فرعي"
+                        >
+                          + فرعي
+                        </button>
+                        {subcats.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedCatIds((prev) => ({ ...prev, [c.id]: !prev[c.id] }))
+                            }
+                            className="px-2 py-1 rounded-lg text-[10px] font-bold text-[#5A5854] dark:text-[#B5B0A8] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                          >
+                            {isExpanded ? 'طيّ' : `الفروع (${subcats.length})`}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => void handleMoveCategoryOrder(c, -1)}
+                          className="p-1.5 rounded-lg text-[#7A756D] hover:text-[#111113] dark:hover:text-white disabled:opacity-30 cursor-pointer"
+                          title="تحريك للأعلى"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === mainCategories.length - 1}
+                          onClick={() => void handleMoveCategoryOrder(c, 1)}
+                          className="p-1.5 rounded-lg text-[#7A756D] hover:text-[#111113] dark:hover:text-white disabled:opacity-30 cursor-pointer"
+                          title="تحريك للأسفل"
+                        >
+                          <ArrowDown className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleCategoryVisible(c)}
+                          className="p-1.5 rounded-lg text-[#7A756D] hover:text-[#FF6B00] hover:bg-[#FF6B00]/10 cursor-pointer"
+                          title={isHidden ? 'إظهار في المتجر' : 'إخفاء من المتجر'}
+                        >
+                          {isHidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditCategoryModal(c)}
+                          className="p-1.5 rounded-lg text-[#7A756D] hover:text-[#FF6B00] hover:bg-[#FF6B00]/10 cursor-pointer transition-colors"
+                          title="تعديل القسم"
+                        >
+                          <Edit className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteError('');
+                            setDeleteConfirmModal({
+                              isOpen: true,
+                              step: 1,
+                              type: 'category',
+                              id: c.id,
+                              title: c.labels?.ar || c.label,
+                            });
+                          }}
+                          className="p-1.5 rounded-lg text-[#7A756D] hover:text-red-600 hover:bg-red-500/10 cursor-pointer transition-colors"
+                          title="حذف هذا القسم نهائياً"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {isExpanded && subcats.length > 0 && (
+                      <div className="px-3 pb-3 pt-1 border-t border-[#E6E2D8] dark:border-[#23232A] grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {subcats.map((sub, sIdx) => {
+                          const subCount = products.filter((p) => p.category === sub.id).length;
+                          const subHidden = sub.visible === false;
+                          return (
+                            <div
+                              key={sub.id}
+                              className={`px-2.5 py-2 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] flex items-center justify-between gap-2 ${
+                                subHidden ? 'opacity-65' : ''
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                {sub.imageUrl ? (
+                                  <img
+                                    src={sub.imageUrl}
+                                    alt={sub.label}
+                                    referrerPolicy="no-referrer"
+                                    className="w-7 h-7 rounded-lg object-cover shrink-0"
+                                  />
+                                ) : (
+                                  <span className="text-sm w-7 h-7 rounded-lg bg-[#F3F1EC] dark:bg-[#1C1C23] flex items-center justify-center shrink-0">
+                                    {sub.icon || '↳'}
+                                  </span>
+                                )}
+                                <div className="min-w-0">
+                                  <span className="text-[11px] font-bold block truncate">
+                                    {sub.labels?.ar || sub.label}
+                                    {subHidden ? ' (مخفي)' : ''}
+                                  </span>
+                                  <span className="text-[9px] text-[#7A756D] dark:text-[#8E8980] block truncate" dir="ltr">
+                                    {resolveCategoryLabel(sub, 'en')} · {resolveCategoryLabel(sub, 'fr')} ({subCount})
+                                  </span>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-0.5 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={sIdx === 0}
+                                  onClick={() => void handleMoveCategoryOrder(sub, -1)}
+                                  className="p-1 rounded text-[#7A756D] hover:text-[#111113] dark:hover:text-white disabled:opacity-30 cursor-pointer"
+                                  title="تحريك للأعلى"
+                                >
+                                  <ArrowUp className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={sIdx === subcats.length - 1}
+                                  onClick={() => void handleMoveCategoryOrder(sub, 1)}
+                                  className="p-1 rounded text-[#7A756D] hover:text-[#111113] dark:hover:text-white disabled:opacity-30 cursor-pointer"
+                                  title="تحريك للأسفل"
+                                >
+                                  <ArrowDown className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void handleToggleCategoryVisible(sub)}
+                                  className="p-1 rounded text-[#7A756D] hover:text-[#FF6B00] cursor-pointer"
+                                  title={subHidden ? 'إظهار' : 'إخفاء'}
+                                >
+                                  {subHidden ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openEditCategoryModal(sub)}
+                                  className="p-1 rounded text-[#7A756D] hover:text-[#FF6B00] cursor-pointer"
+                                  title="تعديل القسم الفرعي"
+                                >
+                                  <Edit className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDeleteError('');
+                                    setDeleteConfirmModal({
+                                      isOpen: true,
+                                      step: 1,
+                                      type: 'category',
+                                      id: sub.id,
+                                      title: sub.labels?.ar || sub.label,
+                                    });
+                                  }}
+                                  className="p-1 rounded text-[#7A756D] hover:text-red-600 cursor-pointer"
+                                  title="حذف"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {orphanSubcategories.length > 0 && (
+                <div className="p-3 rounded-2xl border border-amber-300/60 dark:border-amber-700/50 bg-amber-50/40 dark:bg-amber-950/15 space-y-2">
+                  <span className="text-[11px] font-bold text-amber-800 dark:text-amber-300 block">
+                    أقسام فرعية بدون قسم رئيسي مرتبط ({orphanSubcategories.length})
+                  </span>
+                  <div className="flex flex-wrap gap-2">
+                    {orphanSubcategories.map((sub) => (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => openEditCategoryModal(sub)}
+                        className="px-2.5 py-1 rounded-lg bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] text-[11px] font-bold cursor-pointer hover:border-[#FF6B00]"
+                      >
+                        {sub.icon || '📦'} {sub.labels?.ar || sub.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Tab 5: Partners & Brands */}
       {activeTab === 'partners' && (
@@ -4502,9 +4841,39 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     onChange={e => setProdCategory(e.target.value)}
                     className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
                   >
-                    {categories.filter(c => c.id !== 'all').map(c => (
-                      <option key={c.id} value={c.id} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">{c.label}</option>
-                    ))}
+                    {(() => {
+                      const mains = sortCategories(categories.filter((c) => c.id !== 'all' && !c.parentId));
+                      const hasCurrent = categories.some((c) => c.id === prodCategory);
+                      return (
+                        <>
+                          {!hasCurrent && prodCategory && (
+                            <option value={prodCategory}>{prodCategory}</option>
+                          )}
+                          {mains.map((main) => {
+                            const subs = sortCategories(categories.filter((s) => s.parentId === main.id));
+                            return (
+                              <React.Fragment key={main.id}>
+                                <option
+                                  value={main.id}
+                                  className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold"
+                                >
+                                  {main.icon ? `${main.icon} ` : ''}{main.labels?.ar || main.label}
+                                </option>
+                                {subs.map((sub) => (
+                                  <option
+                                    key={sub.id}
+                                    value={sub.id}
+                                    className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]"
+                                  >
+                                    {'\u00A0\u00A0↳ '} {sub.labels?.ar || sub.label}
+                                  </option>
+                                ))}
+                              </React.Fragment>
+                            );
+                          })}
+                        </>
+                      );
+                    })()}
                   </select>
                 </div>
 
@@ -4779,27 +5148,95 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
             <form onSubmit={handleSaveCategory} className="space-y-3">
               <div className="space-y-1">
-                <label className="text-xs font-bold block">اسم القسم بالعربية *</label>
+                <label className="text-xs font-bold block">اسم القسم بالعربية (AR) *</label>
                 <input
                   type="text"
                   required
                   value={catLabel}
                   onChange={e => setCatLabel(e.target.value)}
-                  placeholder="مثال: مضخات ومحركات هيدروليكية..."
+                  placeholder="مثال: الأزياء والملابس..."
                   className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
                 />
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold block">رمز الأيقونة (Emoji) *</label>
-                <input
-                  type="text"
-                  value={catIcon}
-                  onChange={e => setCatIcon(e.target.value)}
-                  placeholder="🔧"
-                  className="w-full text-sm p-2 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent text-center outline-none focus:border-[#FF6B00]"
-                />
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold block">بالفرنسية (FR)</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={catLabelFr}
+                    onChange={e => setCatLabelFr(e.target.value)}
+                    placeholder="Mode & Vêtements"
+                    className="w-full text-xs p-2 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold block">بالإنجليزية (EN)</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={catLabelEn}
+                    onChange={e => setCatLabelEn(e.target.value)}
+                    placeholder="Fashion & Apparel"
+                    className="w-full text-xs p-2 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
               </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold block">القسم الرئيسي (اتركه فارغاً لقسم رئيسي)</label>
+                <select
+                  value={catParentId}
+                  onChange={e => setCatParentId(e.target.value)}
+                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] outline-none focus:border-[#FF6B00]"
+                >
+                  <option value="">— قسم رئيسي —</option>
+                  {sortCategories(
+                    categories.filter(
+                      (c) => c.id !== 'all' && !c.parentId && c.id !== editingCategoryId
+                    )
+                  ).map((main) => (
+                    <option key={main.id} value={main.id}>
+                      {main.icon ? `${main.icon} ` : ''}{main.labels?.ar || main.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">رمز الأيقونة (Emoji)</label>
+                  <input
+                    type="text"
+                    value={catIcon}
+                    onChange={e => setCatIcon(e.target.value)}
+                    placeholder="🔧"
+                    className="w-full text-sm p-2 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent text-center outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">ترتيب العرض</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={catOrder}
+                    onChange={e => setCatOrder(e.target.value)}
+                    placeholder="1"
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent text-center font-mono outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs font-bold cursor-pointer select-none py-1">
+                <input
+                  type="checkbox"
+                  checked={catVisible}
+                  onChange={e => setCatVisible(e.target.checked)}
+                  className="accent-[#FF6B00] w-4 h-4 rounded"
+                />
+                <span>إظهار القسم في المتجر</span>
+              </label>
 
               <div className="space-y-1.5">
                 <label className="text-xs font-bold block">صورة القسم (Image URL or Upload)</label>

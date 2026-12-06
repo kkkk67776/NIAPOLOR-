@@ -17,8 +17,16 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { TUNISIAN_GOVERNORATES } from '../data/governorates';
-import { Product } from '../types';
+import { CategoryItem, Product } from '../types';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
+import {
+  MARKETPLACE_MAIN_CATEGORIES,
+  MARKETPLACE_TEMPLATE_MAP,
+  templateToCategoryItem,
+  resolveCategoryLabel,
+  sortCategories,
+  getCategoryDescendantIds,
+} from '../data/marketplaceCategories';
 
 export const StorefrontView: React.FC = () => {
   const {
@@ -68,8 +76,11 @@ export const StorefrontView: React.FC = () => {
       if (!matchName && !matchComp && !matchDesc) return false;
     }
 
-    if (selectedCategory !== 'all' && product.category !== selectedCategory) {
-      return false;
+    if (selectedCategory !== 'all') {
+      const allowedCategoryIds = getCategoryDescendantIds(categories || [], selectedCategory);
+      if (!allowedCategoryIds.has(product.category)) {
+        return false;
+      }
     }
 
     if (selectedGovFilter !== 'all' && product.governorate !== selectedGovFilter) {
@@ -106,75 +117,104 @@ export const StorefrontView: React.FC = () => {
   const isBrowsingAll =
     selectedCategory === 'all' && !searchQuery.trim() && selectedGovFilter === 'all';
 
-  const STRUCTURAL_NAV_CATEGORIES: Array<{ id: string; icon: string }> = [
-    { id: 'power_tools', icon: '🔧' },
-    { id: 'auto_parts', icon: '🚗' },
-    { id: 'electronics', icon: '🔌' },
-    { id: 'industrial', icon: '🏭' },
-    { id: 'smart_home', icon: '🏠' },
-  ];
+  const tCategoriesMap = t.categories as Record<string, string>;
 
   // Authoritative backend categories first (preserving all admin edits & custom categories)
   const rawCategories = Array.isArray(categories) ? categories : [];
   const seenCatIds = new Set<string>();
-  const mergedCategories: Array<{ id: string; label: string; icon: string; desc?: string; imageUrl?: string }> = [];
+  const allBackendCategories: CategoryItem[] = [];
 
   for (const c of rawCategories) {
     if (!c || typeof c.id !== 'string' || !c.id.trim()) continue;
     const id = c.id.trim();
     if (seenCatIds.has(id)) continue;
     seenCatIds.add(id);
-    mergedCategories.push({
+    allBackendCategories.push({
       ...c,
       id,
-      label: (t.categories as Record<string, string>)[id] || c.label || id,
-      icon: c.icon || '📦',
+      icon: c.icon || MARKETPLACE_TEMPLATE_MAP[id]?.icon || '📦',
     });
   }
 
-  // Ensure any category referenced by live active products is always browsable
+  // Ensure any category referenced by live active products stays browsable (without duplicating)
   for (const p of activeProducts) {
     const id = typeof p.category === 'string' ? p.category.trim() : '';
     if (!id || id === 'all' || seenCatIds.has(id)) continue;
     seenCatIds.add(id);
-    const known = STRUCTURAL_NAV_CATEGORIES.find((sc) => sc.id === id);
-    mergedCategories.push({
+    const tpl = MARKETPLACE_TEMPLATE_MAP[id];
+    allBackendCategories.push({
       id,
-      label: (t.categories as Record<string, string>)[id] || id,
-      icon: known?.icon || '📦',
+      label: tpl?.labels.ar || tCategoriesMap[id] || id,
+      ...(tpl?.labels ? { labels: { ...tpl.labels } } : {}),
+      ...(tpl?.parentId ? { parentId: tpl.parentId } : {}),
+      icon: tpl?.icon || '📦',
+      visible: true,
     });
   }
 
-  // Read-only UI navigation fallback ONLY if Firestore returned zero categories (never written to DB)
-  const nonAllMerged = mergedCategories.filter((c) => c.id !== 'all');
-  const displayNonAllCategories =
-    nonAllMerged.length > 0
-      ? nonAllMerged
-      : STRUCTURAL_NAV_CATEGORIES.map((sc) => ({
-          id: sc.id,
-          label: (t.categories as Record<string, string>)[sc.id] || sc.id,
-          icon: sc.icon,
-          imageUrl: '',
-        }));
+  const visibleBackendCategories = allBackendCategories.filter(
+    (c) => c.id !== 'all' && c.visible !== false
+  );
+
+  // Read-only UI navigation fallback ONLY if Firestore returned zero categories (never written to DB, zero images)
+  const effectiveCategories: CategoryItem[] =
+    visibleBackendCategories.length > 0
+      ? visibleBackendCategories
+      : MARKETPLACE_MAIN_CATEGORIES.map((tpl) => templateToCategoryItem(tpl));
+
+  const visibleIdSet = new Set(effectiveCategories.map((c) => c.id));
+  // Show main categories (!parentId) sorted by admin order; also surface orphan subcategories whose parent is missing/hidden
+  const mainCategories = sortCategories(
+    effectiveCategories.filter((c) => !c.parentId || !visibleIdSet.has(c.parentId))
+  );
+
+  const displayMainCategories = mainCategories.map((c) => ({
+    ...c,
+    label: resolveCategoryLabel(c, language, tCategoriesMap),
+    icon: c.icon || '📦',
+    imageUrl: typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '',
+  }));
 
   const categoryList = [
     {
       id: 'all',
-      label: (t.categories as Record<string, string>).all || 'الكل',
+      label: tCategoriesMap.all || 'الكل',
       icon: '⚡',
     },
-    ...displayNonAllCategories,
+    ...displayMainCategories,
   ];
 
-  // Visual category cards for "تسوّق حسب الفئة" (show all authoritative categories, including newly created ones)
-  const visualCategories = displayNonAllCategories.map((c) => {
-    const count = activeProducts.filter((p) => p.category === c.id).length;
-    const imageUrl = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
+  // Determine active main category and its visible subcategories for subtle sub-filter inside #niapolor-catalog
+  const selectedCatObj =
+    selectedCategory !== 'all'
+      ? effectiveCategories.find((c) => c.id === selectedCategory)
+      : undefined;
+  const activeMainCategoryId =
+    selectedCategory === 'all'
+      ? 'all'
+      : selectedCatObj?.parentId && visibleIdSet.has(selectedCatObj.parentId)
+      ? selectedCatObj.parentId
+      : selectedCategory;
+
+  const activeSubcategories =
+    activeMainCategoryId !== 'all'
+      ? sortCategories(
+          effectiveCategories.filter((c) => c.parentId === activeMainCategoryId)
+        ).map((sub) => ({
+          ...sub,
+          label: resolveCategoryLabel(sub, language, tCategoriesMap),
+        }))
+      : [];
+
+  // Visual category cards for "تسوّق حسب الفئة" (main categories sorted by order, counts include subcategories)
+  const visualCategories = displayMainCategories.map((c) => {
+    const descendantIds = getCategoryDescendantIds(allBackendCategories, c.id);
+    const count = activeProducts.filter((p) => descendantIds.has(p.category)).length;
     return {
       ...c,
       count,
       icon: c.icon || '📦',
-      imageUrl,
+      imageUrl: c.imageUrl,
     };
   });
 
@@ -746,7 +786,10 @@ export const StorefrontView: React.FC = () => {
                   {recommendedProducts.map((product) => {
                     const prodName = product.name[language] || product.name.ar;
                     const isAdded = addedItemIds[product.id];
-                    const catLabel = (t.categories as Record<string, string>)[product.category] || product.category;
+                    const matchedCat = allBackendCategories.find((c) => c.id === product.category);
+                    const catLabel = matchedCat
+                      ? resolveCategoryLabel(matchedCat, language, tCategoriesMap)
+                      : tCategoriesMap[product.category] || product.category;
                     return (
                       <div
                         key={`rec-${product.id}`}
@@ -813,7 +856,7 @@ export const StorefrontView: React.FC = () => {
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-[#E6E2D8] dark:border-[#23232C]">
           <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1 md:pb-0">
             {categoryList.map((tab) => {
-              const active = selectedCategory === tab.id;
+              const active = activeMainCategoryId === tab.id;
               return (
                 <button
                   key={tab.id}
@@ -857,6 +900,39 @@ export const StorefrontView: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {activeSubcategories.length > 0 && (
+          <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1">
+            <button
+              type="button"
+              onClick={() => setSelectedCategory(activeMainCategoryId)}
+              className={`min-h-[36px] px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer ${
+                selectedCategory === activeMainCategoryId
+                  ? 'bg-[#FF6B00]/15 text-[#FF6B00] border border-[#FF6B00]/50'
+                  : 'bg-white dark:bg-[#131317] text-[#6B665F] dark:text-[#9A958E] border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/40'
+              }`}
+            >
+              {tCategoriesMap.all || 'الكل'}
+            </button>
+            {activeSubcategories.map((sub) => {
+              const subActive = selectedCategory === sub.id;
+              return (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setSelectedCategory(sub.id)}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap transition-all cursor-pointer ${
+                    subActive
+                      ? 'bg-[#FF6B00]/15 text-[#FF6B00] border border-[#FF6B00]/50'
+                      : 'bg-white dark:bg-[#131317] text-[#6B665F] dark:text-[#9A958E] border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/40'
+                  }`}
+                >
+                  {sub.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {filteredProducts.length === 0 ? (
           <div className="py-12 text-center bg-white dark:bg-[#131317] rounded-2xl border border-[#E6E2D8] dark:border-[#23232C] p-6 space-y-3">

@@ -99,7 +99,7 @@ export function mergeStoreState(raw: Partial<StorefrontDatabase> | null): Storef
       bio: mergeMultilingual(def.ownerSettings.bio, raw.ownerSettings?.bio),
     },
     inquiries: Array.isArray(raw.inquiries) ? raw.inquiries : def.inquiries,
-    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : new Date().toISOString(),
+    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : new Date(0).toISOString(),
   };
 }
 
@@ -274,7 +274,30 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
         };
         if (Array.isArray(patch.products)) next.products = patch.products;
         if (Array.isArray(patch.companies)) next.companies = patch.companies;
-        if (Array.isArray(patch.categories) && patch.categories.length > 0) next.categories = patch.categories;
+        if (Array.isArray(patch.categories) && patch.categories.length > 0) {
+          const seenCatIds = new Set<string>();
+          next.categories = patch.categories
+            .filter((c) => {
+              if (!c || typeof c.id !== 'string' || !c.id.trim()) return false;
+              const k = c.id.trim().toLowerCase();
+              if (seenCatIds.has(k)) return false;
+              seenCatIds.add(k);
+              return true;
+            })
+            .map((c) => {
+              const id = c.id.trim().slice(0, 80);
+              const parentId =
+                typeof c.parentId === 'string' && c.parentId.trim() && c.parentId.trim() !== id
+                  ? c.parentId.trim().slice(0, 80)
+                  : undefined;
+              return {
+                ...c,
+                id,
+                label: (typeof c.label === 'string' ? c.label.trim() : '') || c.labels?.ar || id,
+                ...(parentId ? { parentId } : { parentId: undefined }),
+              };
+            });
+        }
         if (Array.isArray(patch.banners)) next.banners = patch.banners;
         if (patch.siteSettings && typeof patch.siteSettings === 'object') {
           next.siteSettings = {

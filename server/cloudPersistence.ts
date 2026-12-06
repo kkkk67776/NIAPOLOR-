@@ -723,6 +723,14 @@ export function isRenderRuntime(): boolean {
     process.env.RENDER === 'true' ||
       process.env.RENDER_SERVICE_ID ||
       process.env.RENDER_INSTANCE_ID ||
+      process.env.RAILWAY_ENVIRONMENT ||
+      process.env.RAILWAY_ENVIRONMENT_NAME ||
+      process.env.RAILWAY_PROJECT_ID ||
+      process.env.RAILWAY_SERVICE_ID ||
+      process.env.RAILWAY_DEPLOYMENT_ID ||
+      process.env.RAILWAY_REPLICA_ID ||
+      process.env.RAILWAY_STATIC_URL ||
+      process.env.FLY_APP_NAME ||
       process.env.VERCEL === '1' ||
       process.env.AWS_LAMBDA_FUNCTION_NAME
   );
@@ -1276,7 +1284,7 @@ export async function savePersistentJson(
       durable: false,
       provider: status.provider,
       error:
-        'تعذر تأكيد الحفظ الدائم: خادم Render يعمل حالياً بقرص مؤقت بدون قاعدة بيانات سحابية مربوطة. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو قرصاً دائماً (DATA_DIR) في إعدادات Render.',
+        'تعذر تأكيد الحفظ الدائم: الخادم السحابي (Railway/Render) يعمل حالياً بقرص مؤقت بدون قاعدة بيانات سحابية مربوطة. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو قرصاً دائماً (DATA_DIR) في إعدادات الخادم.',
     };
   }
 

@@ -167,6 +167,58 @@ async function persistStoreState(state: StorefrontDatabase) {
   return savePersistentJson(CLOUD_STORE_KEY, STORE_DATA_FILE, state);
 }
 
+async function ensureCloudHydratedForMutation(): Promise<{ ok: boolean; error?: string }> {
+  if (!isCloudPersistenceEnabled()) return { ok: true };
+  const syncRes = await syncStoreStateIfStale(true).catch((err) => ({
+    ok: false,
+    error: (err as Error)?.message || 'Cloud sync failed',
+  }));
+  if (!syncRes.ok) {
+    return {
+      ok: false,
+      error:
+        syncRes.error ||
+        'تعذر التحقق من أحدث نسخة محفوظة في قاعدة البيانات؛ تم إيقاف التعديل لمنع استبدال البيانات الحقيقية.',
+    };
+  }
+  return { ok: true };
+}
+
+async function verifyPersistedStoreStateReadBack(
+  expectedUpdatedAt: string
+): Promise<{ ok: boolean; error?: string }> {
+  if (isCloudPersistenceEnabled()) {
+    const readBack = await loadCloudJsonWithMeta<Partial<StorefrontDatabase>>(CLOUD_STORE_KEY).catch(
+      (err) => ({
+        ok: false as const,
+        data: null,
+        error: (err as Error)?.message || 'Cloud read-back failed',
+      })
+    );
+    if (readBack.ok === false || !readBack.data || readBack.data.updatedAt !== expectedUpdatedAt) {
+      return {
+        ok: false,
+        error:
+          readBack.error ||
+          'تعذر تأكيد قراءة البيانات المحفوظة مجدداً من قاعدة البيانات السحابية.',
+      };
+    }
+    return { ok: true };
+  }
+  try {
+    if (!fs.existsSync(STORE_DATA_FILE)) {
+      return { ok: false, error: 'ملف التخزين غير موجود بعد الحفظ.' };
+    }
+    const raw = JSON.parse(fs.readFileSync(STORE_DATA_FILE, 'utf-8')) as Partial<StorefrontDatabase>;
+    if (!raw || raw.updatedAt !== expectedUpdatedAt) {
+      return { ok: false, error: 'تعذر مطابقة النسخة المقروءة من القرص بعد الحفظ.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: (err as Error)?.message || 'فشل التحقق من الحفظ على القرص.' };
+  }
+}
+
 let storeDb: StorefrontDatabase = loadStoreState();
 let lastStoreCloudSyncAt = 0;
 let storeCloudHydrated = false;
@@ -193,7 +245,10 @@ export async function adjustStoreProductsStockBatch(
     return { ok: true };
   }
   return withStoreMutationLock(async () => {
-    await syncStoreStateIfStale(true);
+    const hydrated = await ensureCloudHydratedForMutation();
+    if (!hydrated.ok) {
+      return { ok: false, error: hydrated.error };
+    }
     const prev = storeDb;
     const adjMap = new Map<string, number>();
     for (const adj of adjustments) {
@@ -434,9 +489,19 @@ export async function updateAdminStoreState(
   statusCode?: number;
   error?: string;
   quarantined?: boolean;
+  verifiedPersisted?: boolean;
   state: ReturnType<typeof getAdminStoreState>;
 }> {
-  await syncStoreStateIfStale(true);
+  return withStoreMutationLock(async () => {
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: hydrated.error,
+      state: getAdminStoreState(),
+    };
+  }
   if (!patch || typeof patch !== 'object') {
     return { ok: false, statusCode: 400, error: 'بيانات غير صالحة.', state: getAdminStoreState() };
   }
@@ -489,16 +554,63 @@ export async function updateAdminStoreState(
     });
   }
   if (Array.isArray(patch.categories) && patch.categories.length > 0) {
-    next.categories = patch.categories.map((cat) => {
+    const seenIds = new Set<string>();
+    const normalizedCats: CategoryItem[] = [];
+    for (const cat of patch.categories) {
+      if (!cat || typeof cat.id !== 'string' || !cat.id.trim()) continue;
+      const cleanId = cat.id.trim().slice(0, 80);
+      const idKey = cleanId.toLowerCase();
+      if (seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+
       const cleanImageUrl = typeof cat.imageUrl === 'string' ? cat.imageUrl.trim() : '';
-      return {
-        id: cat.id.trim(),
-        label: cat.label.trim(),
-        ...(typeof cat.icon === 'string' && cat.icon.trim() ? { icon: cat.icon.trim() } : {}),
-        ...(typeof cat.desc === 'string' && cat.desc.trim() ? { desc: cat.desc.trim() } : {}),
+      const cleanParentId =
+        typeof cat.parentId === 'string' && cat.parentId.trim() && cat.parentId.trim() !== cleanId
+          ? cat.parentId.trim().slice(0, 80)
+          : undefined;
+      const cleanLabels =
+        cat.labels && typeof cat.labels === 'object'
+          ? {
+              ar: typeof cat.labels.ar === 'string' ? cat.labels.ar.trim().slice(0, 120) : '',
+              fr: typeof cat.labels.fr === 'string' ? cat.labels.fr.trim().slice(0, 120) : '',
+              en: typeof cat.labels.en === 'string' ? cat.labels.en.trim().slice(0, 120) : '',
+            }
+          : undefined;
+      const hasAnyLabel = Boolean(cleanLabels && (cleanLabels.ar || cleanLabels.fr || cleanLabels.en));
+      const cleanDescriptions =
+        cat.descriptions && typeof cat.descriptions === 'object'
+          ? {
+              ar: typeof cat.descriptions.ar === 'string' ? cat.descriptions.ar.trim().slice(0, 260) : '',
+              fr: typeof cat.descriptions.fr === 'string' ? cat.descriptions.fr.trim().slice(0, 260) : '',
+              en: typeof cat.descriptions.en === 'string' ? cat.descriptions.en.trim().slice(0, 260) : '',
+            }
+          : undefined;
+      const hasAnyDesc = Boolean(cleanDescriptions && (cleanDescriptions.ar || cleanDescriptions.fr || cleanDescriptions.en));
+      const cleanOrder =
+        typeof cat.order === 'number' && Number.isFinite(cat.order) ? Math.round(cat.order) : undefined;
+      const cleanLabel =
+        (typeof cat.label === 'string' ? cat.label.trim().slice(0, 120) : '') ||
+        cleanLabels?.ar ||
+        cleanLabels?.en ||
+        cleanLabels?.fr ||
+        cleanId;
+
+      normalizedCats.push({
+        id: cleanId,
+        label: cleanLabel,
+        ...(hasAnyLabel ? { labels: cleanLabels } : {}),
+        ...(typeof cat.icon === 'string' && cat.icon.trim() ? { icon: cat.icon.trim().slice(0, 16) } : {}),
+        ...(typeof cat.desc === 'string' && cat.desc.trim() ? { desc: cat.desc.trim().slice(0, 260) } : {}),
+        ...(hasAnyDesc ? { descriptions: cleanDescriptions } : {}),
         ...(cleanImageUrl ? { imageUrl: cleanImageUrl } : {}),
-      };
-    });
+        ...(cleanParentId ? { parentId: cleanParentId } : {}),
+        ...(cleanOrder !== undefined ? { order: cleanOrder } : {}),
+        ...(typeof cat.visible === 'boolean' ? { visible: cat.visible } : {}),
+      });
+    }
+    if (normalizedCats.length > 0) {
+      next.categories = normalizedCats;
+    }
   }
   if (Array.isArray(patch.banners)) {
     next.banners = patch.banners;
@@ -580,13 +692,28 @@ export async function updateAdminStoreState(
     };
   }
 
+  const readBack = await verifyPersistedStoreStateReadBack(next.updatedAt);
+  if (!readBack.ok) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: readBack.error || 'تعذر تأكيد قراءة التحديث بعد الحفظ.',
+      state: getAdminStoreState(),
+    };
+  }
+
   storeDb = next;
   lastStoreCloudSyncAt = Date.now();
-  return { ok: true, state: getAdminStoreState() };
+  return { ok: true, verifiedPersisted: true, state: getAdminStoreState() };
+  });
 }
 
 export async function updateLockedOwnerLoginEmailInStore(newEmail: string): Promise<void> {
-  await syncStoreStateIfStale(true).catch(() => {});
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    console.error('[StoreEngine] Skipping owner email store sync because cloud state failed to hydrate:', hydrated.error);
+    return;
+  }
   const prev = storeDb;
   const next: StorefrontDatabase = {
     ...storeDb,
@@ -615,7 +742,10 @@ export async function addPublicProductReview(
     customerId?: string;
   }
 ): Promise<{ ok: boolean; statusCode?: number; error?: string; product?: Product }> {
-  await syncStoreStateIfStale(true);
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return { ok: false, statusCode: 503, error: hydrated.error };
+  }
   const prod = storeDb.products.find((p) => p.id === productId);
   if (!prod) {
     return { ok: false, statusCode: 404, error: 'المنتج غير موجود.' };
@@ -680,7 +810,10 @@ export async function addPublicInquiry(input: {
   subject: string;
   message: string;
 }): Promise<{ ok: boolean; statusCode?: number; error?: string; inquiry?: ContactInquiry }> {
-  await syncStoreStateIfStale(true);
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return { ok: false, statusCode: 503, error: hydrated.error };
+  }
   const senderName = (input.senderName || '').trim().slice(0, 120);
   const phone = (input.phone || '').trim().slice(0, 30);
   const email = (input.email || '').trim().slice(0, 120);
@@ -722,7 +855,10 @@ export async function adminReplyToInquiry(inquiryId: string, reply: string): Pro
   error?: string;
   inquiry?: ContactInquiry;
 }> {
-  await syncStoreStateIfStale(true);
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return { ok: false, statusCode: 503, error: hydrated.error };
+  }
   const cleanReply = (reply || '').trim().slice(0, 2000);
   if (!cleanReply) {
     return { ok: false, statusCode: 400, error: 'يرجى كتابة نص الرد.' };
@@ -758,7 +894,10 @@ export function getStoreRecoverySnapshot(): StorefrontDatabase {
 export async function restoreStoreRecoverySnapshot(
   incoming: Partial<StorefrontDatabase>
 ): Promise<{ ok: boolean; statusCode?: number; error?: string; state: ReturnType<typeof getAdminStoreState> }> {
-  await syncStoreStateIfStale(true);
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return { ok: false, statusCode: 503, error: hydrated.error, state: getAdminStoreState() };
+  }
   if (!incoming || typeof incoming !== 'object') {
     return { ok: false, statusCode: 400, error: 'بيانات المتجر المستعادة غير صالحة.', state: getAdminStoreState() };
   }
@@ -882,7 +1021,25 @@ function verifyEntityRemovedFromDisk(
 }
 
 export async function hardDeleteProduct(productId: string): Promise<HardDeleteEntityResult> {
-  await syncStoreStateIfStale(true);
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: hydrated.error || 'تعذر الاتصال بقاعدة البيانات قبل الحذف.',
+      entityType: 'product',
+      deletedId: (productId || '').trim(),
+      dbDeleted: false,
+      verifiedRemovedFromDb: false,
+      deletedMediaFiles: [],
+      skippedSharedMediaFiles: [],
+      failedMediaFiles: [],
+      cleanedDependencies: [],
+      retainedLegalRecordsNote: LEGAL_ORDER_RETENTION_NOTE,
+      backupRetentionNote: BACKUP_RETENTION_NOTE,
+      state: getAdminStoreState(),
+    };
+  }
   const cleanId = (productId || '').trim();
   const target = storeDb.products.find((p) => p.id === cleanId);
   if (!cleanId || !target) {
@@ -1045,7 +1202,25 @@ export async function hardDeleteProduct(productId: string): Promise<HardDeleteEn
 }
 
 export async function hardDeleteCategory(categoryId: string): Promise<HardDeleteEntityResult> {
-  await syncStoreStateIfStale(true);
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: hydrated.error || 'تعذر الاتصال بقاعدة البيانات قبل الحذف.',
+      entityType: 'category',
+      deletedId: (categoryId || '').trim(),
+      dbDeleted: false,
+      verifiedRemovedFromDb: false,
+      deletedMediaFiles: [],
+      skippedSharedMediaFiles: [],
+      failedMediaFiles: [],
+      cleanedDependencies: [],
+      retainedLegalRecordsNote: 'تبقى جميع المنتجات المرتبطة بهذا التصنيف محفوظة ولن تُحذف.',
+      backupRetentionNote: BACKUP_RETENTION_NOTE,
+      state: getAdminStoreState(),
+    };
+  }
   const cleanId = (categoryId || '').trim();
   if (!cleanId || cleanId === 'all') {
     return {
@@ -1137,7 +1312,25 @@ export async function hardDeleteCategory(categoryId: string): Promise<HardDelete
 }
 
 export async function hardDeleteCompany(companyId: string): Promise<HardDeleteEntityResult> {
-  await syncStoreStateIfStale(true);
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: hydrated.error || 'تعذر الاتصال بقاعدة البيانات قبل الحذف.',
+      entityType: 'company',
+      deletedId: (companyId || '').trim(),
+      dbDeleted: false,
+      verifiedRemovedFromDb: false,
+      deletedMediaFiles: [],
+      skippedSharedMediaFiles: [],
+      failedMediaFiles: [],
+      cleanedDependencies: [],
+      retainedLegalRecordsNote: LEGAL_ORDER_RETENTION_NOTE,
+      backupRetentionNote: BACKUP_RETENTION_NOTE,
+      state: getAdminStoreState(),
+    };
+  }
   const cleanId = (companyId || '').trim();
   const target = storeDb.companies.find((c) => c.id === cleanId);
   if (!cleanId || !target) {
@@ -1257,7 +1450,25 @@ export async function hardDeleteCompany(companyId: string): Promise<HardDeleteEn
 }
 
 export async function hardDeleteBanner(bannerId: string): Promise<HardDeleteEntityResult> {
-  await syncStoreStateIfStale(true);
+  const hydrated = await ensureCloudHydratedForMutation();
+  if (!hydrated.ok) {
+    return {
+      ok: false,
+      statusCode: 503,
+      error: hydrated.error || 'تعذر الاتصال بقاعدة البيانات قبل الحذف.',
+      entityType: 'banner',
+      deletedId: (bannerId || '').trim(),
+      dbDeleted: false,
+      verifiedRemovedFromDb: false,
+      deletedMediaFiles: [],
+      skippedSharedMediaFiles: [],
+      failedMediaFiles: [],
+      cleanedDependencies: [],
+      retainedLegalRecordsNote: 'لا تتأثر أي بيانات منتجات أو طلبات بحذف البانر.',
+      backupRetentionNote: BACKUP_RETENTION_NOTE,
+      state: getAdminStoreState(),
+    };
+  }
   const cleanId = (bannerId || '').trim();
   const target = storeDb.banners.find((b) => b.id === cleanId);
   if (!cleanId || !target) {

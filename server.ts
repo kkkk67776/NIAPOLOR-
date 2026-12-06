@@ -5359,7 +5359,17 @@ app.get('/api/store/state', async (_req: Request, res: Response) => {
 app.get('/api/admin/store/state', async (req: Request, res: Response) => {
   if (!requireAdminAuth(req, res)) return;
   res.setHeader('Cache-Control', 'no-store');
-  await syncStoreStateIfStale(true).catch(() => {});
+  const syncRes = await syncStoreStateIfStale(true).catch((err) => ({
+    ok: false,
+    error: (err as Error)?.message || 'Firestore read failed',
+  }));
+  if (!syncRes.ok) {
+    return res.status(503).json({
+      success: false,
+      error: 'تعذر تحميل أحدث بيانات المتجر من قاعدة البيانات. يرجى إعادة المحاولة لمنع فقدان البيانات.',
+      persistenceStatus: getPersistenceStatus(),
+    });
+  }
   return res.json({
     success: true,
     ...getAdminStoreState(),

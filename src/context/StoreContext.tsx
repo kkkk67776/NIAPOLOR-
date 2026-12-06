@@ -62,6 +62,7 @@ import {
   INITIAL_SITE_SETTINGS 
 } from '../data/initialData';
 import { buildApiUrl, STORE_FETCH_ERROR_MESSAGE } from '../lib/apiClient';
+import { mergeMissingMarketplaceCategories } from '../data/marketplaceCategories';
 import { getTranslation } from '../data/translations';
 import { 
   getAuthorizedOwnerEmail, 
@@ -191,6 +192,8 @@ interface StoreContextType {
   categories: CategoryItem[];
   addCategory: (category: CategoryItem) => Promise<{ ok: boolean; error?: string }>;
   updateCategory: (id: string, updates: Partial<Omit<CategoryItem, 'id'>>) => Promise<{ ok: boolean; error?: string }>;
+  saveCategories: (nextCategories: CategoryItem[]) => Promise<{ ok: boolean; error?: string }>;
+  syncMarketplaceCategories: () => Promise<{ ok: boolean; addedCount: number; addedMainCount: number; addedSubCount: number; error?: string }>;
   deleteCategory: (id: string) => Promise<DeleteActionResult>;
   
   // Banners & Promos
@@ -584,10 +587,18 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [categories, setCategories] = useState<CategoryItem[]>([]);
 
   const lastAppliedUpdatedAtRef = useRef<number>(0);
+  const hasHydratedStoreRef = useRef<boolean>(false);
 
   const pushAdminStoreState = async (
     patch: Record<string, unknown>
   ): Promise<{ ok: boolean; data?: any; error?: string }> => {
+    if (!hasHydratedStoreRef.current) {
+      return {
+        ok: false,
+        error:
+          'لم تكتمل مزامنة بيانات المتجر من الخادم بعد. يرجى تحديث الصفحة أو إعادة المحاولة قبل الحفظ لمنع استبدال البيانات الحقيقية.',
+      };
+    }
     try {
       const res = await fetch(buildApiUrl('/api/admin/store/state'), {
         method: 'PUT',
@@ -658,6 +669,43 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { ok: true };
   };
 
+  const saveCategories = async (nextCategories: CategoryItem[]): Promise<{ ok: boolean; error?: string }> => {
+    const res = await pushAdminStoreState({ categories: nextCategories });
+    if (!res.ok) return { ok: false, error: res.error };
+    setCategories(Array.isArray(res.data?.categories) ? res.data.categories : nextCategories);
+    return { ok: true };
+  };
+
+  const syncMarketplaceCategories = async (): Promise<{
+    ok: boolean;
+    addedCount: number;
+    addedMainCount: number;
+    addedSubCount: number;
+    error?: string;
+  }> => {
+    const merged = mergeMissingMarketplaceCategories(categories);
+    if (merged.addedCount === 0) {
+      return { ok: true, addedCount: 0, addedMainCount: 0, addedSubCount: 0 };
+    }
+    const res = await pushAdminStoreState({ categories: merged.categories });
+    if (!res.ok) {
+      return {
+        ok: false,
+        addedCount: 0,
+        addedMainCount: 0,
+        addedSubCount: 0,
+        error: res.error,
+      };
+    }
+    setCategories(Array.isArray(res.data?.categories) ? res.data.categories : merged.categories);
+    return {
+      ok: true,
+      addedCount: merged.addedCount,
+      addedMainCount: merged.addedMainCount,
+      addedSubCount: merged.addedSubCount,
+    };
+  };
+
   const cleanDeletedMediaFromBrowserCaches = async (mediaUrls: string[]) => {
     if (typeof window === 'undefined' || !('caches' in window)) return;
     try {
@@ -703,7 +751,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     fallbackError: string
   ): Promise<DeleteActionResult> => {
     try {
-      const res = await fetch(endpoint, {
+      const res = await fetch(buildApiUrl(endpoint), {
         method: 'DELETE',
         headers: getAdminAuthHeaders(),
         credentials: 'include',
@@ -1031,6 +1079,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       lastAppliedUpdatedAtRef.current = incomingTs;
     }
     if (!isSwOffline) {
+      hasHydratedStoreRef.current = true;
       clearLegacyStorefrontLocalCaches();
     }
   };
@@ -2205,7 +2254,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     inquiry: Omit<ContactInquiry, 'id' | 'createdAt' | 'read'>
   ): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch('/api/store/inquiries', {
+      const res = await fetch(buildApiUrl('/api/store/inquiries'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(inquiry),
@@ -2480,6 +2529,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       categories,
       addCategory,
       updateCategory,
+      saveCategories,
+      syncMarketplaceCategories,
       deleteCategory,
       
       banners,

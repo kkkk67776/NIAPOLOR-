@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
 import { ArrowRight, WifiOff, RefreshCw } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
+import {
+  MARKETPLACE_MAIN_CATEGORIES,
+  templateToCategoryItem,
+  resolveCategoryLabel,
+  sortCategories,
+  getCategoryDescendantIds,
+} from '../data/marketplaceCategories';
 
 export const AllCategoriesView: React.FC = () => {
   const {
@@ -19,20 +26,34 @@ export const AllCategoriesView: React.FC = () => {
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   const activeProducts = products.filter((p) => p.active);
+  const tCategoriesMap = t.categories as Record<string, string>;
 
-  const categoryList = (categories || [])
-    .filter((c) => c.id !== 'all')
-    .map((c) => {
-      const count = activeProducts.filter((p) => p.category === c.id).length;
-      const imageUrl = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
-      return {
-        ...c,
-        label: (t.categories as Record<string, string>)[c.id] || c.label,
-        icon: c.icon || '📦',
-        imageUrl,
-        count,
-      };
-    });
+  const rawCategories = Array.isArray(categories) ? categories : [];
+  const visibleBackend = rawCategories.filter((c) => c.id !== 'all' && c.visible !== false);
+  const effectiveCategories =
+    visibleBackend.length > 0
+      ? visibleBackend
+      : !isStoreLoading && !storeError
+      ? MARKETPLACE_MAIN_CATEGORIES.map((tpl) => templateToCategoryItem(tpl))
+      : [];
+
+  const visibleIdSet = new Set(effectiveCategories.map((c) => c.id));
+  const mainCategories = sortCategories(
+    effectiveCategories.filter((c) => !c.parentId || !visibleIdSet.has(c.parentId))
+  );
+
+  const categoryList = mainCategories.map((c) => {
+    const descendantIds = getCategoryDescendantIds(rawCategories, c.id);
+    const count = activeProducts.filter((p) => descendantIds.has(p.category)).length;
+    const imageUrl = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
+    return {
+      ...c,
+      label: resolveCategoryLabel(c, language, tCategoriesMap),
+      icon: c.icon || '📦',
+      imageUrl,
+      count,
+    };
+  });
 
   const formatProductCount = (count: number) => {
     if (language === 'ar') {

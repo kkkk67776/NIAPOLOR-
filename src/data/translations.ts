@@ -1,4 +1,8 @@
 import { Language } from '../types';
+import { ALL_MARKETPLACE_CATEGORY_TEMPLATES } from './marketplaceCategories';
+
+const buildCategoryLabels = (lang: Language): Record<string, string> =>
+  Object.fromEntries(ALL_MARKETPLACE_CATEGORY_TEMPLATES.map((tpl) => [tpl.id, tpl.labels[lang]]));
 
 export const translations = {
   ar: {
@@ -39,9 +43,10 @@ export const translations = {
     },
 
     categories: {
+      ...buildCategoryLabels('ar'),
       all: 'الكل',
       power_tools: 'الأدوات والمعدات',
-      auto_parts: 'السيارات وقطع الغيار',
+      auto_parts: 'السيارات والإكسسوارات',
       electronics: 'الإلكترونيات والتقنية',
       industrial: 'التجهيزات المهنية',
       smart_home: 'المنازل الذكية والإكسسوارات',
@@ -882,10 +887,11 @@ export const translations = {
     },
 
     categories: {
+      ...buildCategoryLabels('fr'),
       all: 'Tout',
-      power_tools: 'Outillage & Équipements',
-      auto_parts: 'Auto & Pièces',
-      electronics: 'Électronique & Tech',
+      power_tools: 'Outils & Équipements',
+      auto_parts: 'Automobile & Accessoires',
+      electronics: 'Électronique & Technologie',
       industrial: 'Équipement Pro',
       smart_home: 'Maison Connectée & Accessoires',
     },
@@ -1725,10 +1731,11 @@ export const translations = {
     },
 
     categories: {
+      ...buildCategoryLabels('en'),
       all: 'All',
       power_tools: 'Tools & Equipment',
-      auto_parts: 'Automotive & Parts',
-      electronics: 'Electronics & Tech',
+      auto_parts: 'Automotive & Accessories',
+      electronics: 'Electronics & Technology',
       industrial: 'Industrial & Pro',
       smart_home: 'Smart Living & Accessories',
     },

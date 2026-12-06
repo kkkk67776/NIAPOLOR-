@@ -549,9 +549,14 @@ export interface SiteSettings {
 export interface CategoryItem {
   id: string;
   label: string;
+  labels?: MultilingualText;
   icon?: string;
   desc?: string;
+  descriptions?: MultilingualText;
   imageUrl?: string;
+  parentId?: string;
+  order?: number;
+  visible?: boolean;
 }
 
 export interface PromoBanner {
