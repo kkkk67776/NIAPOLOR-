@@ -675,8 +675,16 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
   return null;
 }
 
+function resolveConfiguredPersistentDataDir(): string {
+  const explicit = (process.env.DATA_DIR || '').trim();
+  if (explicit) return explicit;
+  const railwayVol = (process.env.RAILWAY_VOLUME_MOUNT_PATH || '').trim();
+  if (railwayVol) return railwayVol;
+  return '';
+}
+
 export function getDataDir(): string {
-  const configured = (process.env.DATA_DIR || '').trim();
+  const configured = resolveConfiguredPersistentDataDir();
   const isServerlessEphemeral = Boolean(
     process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
   );
@@ -744,7 +752,7 @@ export function isRenderRuntime(): boolean {
 }
 
 export function getPersistenceStatus(): PersistenceStatus {
-  const hasDataDir = Boolean((process.env.DATA_DIR || '').trim());
+  const hasDataDir = Boolean(resolveConfiguredPersistentDataDir());
   const isRender = isRenderRuntime();
   const { projectId, databaseId } = readAppletFirebaseConfig();
   const serviceAccount = parseServiceAccountFromEnv();

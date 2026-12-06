@@ -740,10 +740,14 @@ app.get('/api/health', async (req: Request, res: Response) => {
       : Boolean(persistence.durable);
   const session = resolveSessionRecord(req);
   const isAdmin = Boolean(session && isAuthorizedOwnerEmail(session.email) && session.owner && session.codeVerified);
+  const ownerCredentialsReady = Boolean(
+    centralSecurityConfig?.access_code_argon2 && centralSecurityConfig?.pin_argon2
+  );
+  const securityReady = hmacStatus.valid && ownerCredentialsReady;
   if (!isAdmin) {
     return res.json({
-      status: hmacStatus.valid ? 'ok' : 'degraded',
-      securityReady: hmacStatus.valid,
+      status: securityReady ? 'ok' : 'degraded',
+      securityReady,
       durablePersistence,
       persistenceProvider: persistence.provider,
       service: 'echox-store-api',
@@ -751,9 +755,10 @@ app.get('/api/health', async (req: Request, res: Response) => {
     });
   }
   return res.json({
-    status: hmacStatus.valid ? 'ok' : 'degraded',
-    securityReady: hmacStatus.valid,
+    status: securityReady ? 'ok' : 'degraded',
+    securityReady,
     hmacConfigured: hmacStatus.valid,
+    ownerCredentialsReady,
     service: 'echox-store-api',
     uptimeSeconds: Math.floor(process.uptime()),
     storageMode: persistence.storageMode,
@@ -859,13 +864,30 @@ function getHmacSecret(): string {
   return requireServerHmacSecret();
 }
 
-// Pre-computed one-way Argon2id bootstrap hashes (zero plaintext credentials stored in code)
-const DEFAULT_ACCESS_ARGON2 =
-  (process.env.ECHOX_BOOTSTRAP_ACCESS_HASH || '').trim() ||
-  '$argon2id$v=19$m=65536,t=3,p=4$L32cy6EOiWdqY6LxBDoknA$+xdvKFVg++rImusfx2U+XZKWvVIxHoIUEoyZL/vlpRw';
-const DEFAULT_PIN_ARGON2 =
-  (process.env.ECHOX_BOOTSTRAP_PIN_HASH || '').trim() ||
-  '$argon2id$v=19$m=65536,t=3,p=4$QRoTtDau0g/bydokawO6JA$nMAQe1UMgspWQ5Q4LRIzmoSwqLqENN34vKGiok8KGg0';
+// Fail-closed bootstrap hash validation (zero hardcoded credential hashes in source).
+// Authoritative owner credentials MUST come from Firestore (echox:central_security_config),
+// a durable local central_security_config.json (Railway Volume / DATA_DIR), or explicit
+// one-time Argon2id hashes in ECHOX_BOOTSTRAP_ACCESS_HASH & ECHOX_BOOTSTRAP_PIN_HASH.
+function isValidArgon2idHash(raw: string): boolean {
+  return typeof raw === 'string' && raw.startsWith('$argon2id$') && raw.length >= 40;
+}
+
+function readBootstrapHashFromEnv(name: 'ECHOX_BOOTSTRAP_ACCESS_HASH' | 'ECHOX_BOOTSTRAP_PIN_HASH'): string | null {
+  let raw = (process.env[name] || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/[\u200B-\u200D\uFEFF\r\n]/g, '')
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .trim();
+  if (!raw) return null;
+  const prefixRe = new RegExp(`^(?:export\\s+)?${name}\\s*=\\s*`, 'i');
+  raw = raw.replace(prefixRe, '').trim();
+  const unwrapped =
+    (raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))
+      ? raw.slice(1, -1).trim()
+      : raw;
+  return isValidArgon2idHash(unwrapped) ? unwrapped : null;
+}
 
 // Per-IP Rate Limiter Store (Progressive exponential lockout)
 interface RateLimitBucket {
@@ -1293,7 +1315,24 @@ async function persistCentralSecurityConfig(
   return res;
 }
 
-async function initCentralSecurityConfig(): Promise<CentralSecurityConfig> {
+function requireCentralSecurityConfig(res: Response): CentralSecurityConfig | null {
+  if (
+    centralSecurityConfig &&
+    isValidArgon2idHash(centralSecurityConfig.access_code_argon2) &&
+    isValidArgon2idHash(centralSecurityConfig.pin_argon2)
+  ) {
+    return centralSecurityConfig;
+  }
+  res.status(503).json({
+    success: false,
+    code: 'OWNER_BOOTSTRAP_NOT_CONFIGURED',
+    error:
+      'تم إيقاف مصادقة المالك مؤقتاً (Fail-Closed): لم يتم العثور على إعدادات أمان المالك المحفوظة أو متغيرات التهيئة الآمنة (ECHOX_BOOTSTRAP_ACCESS_HASH / ECHOX_BOOTSTRAP_PIN_HASH).',
+  });
+  return null;
+}
+
+async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null> {
   if (isCloudPersistenceEnabled()) {
     const cloudCfg = await loadCloudJson<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
     lastSecurityCloudSyncAt = Date.now();
@@ -1318,14 +1357,21 @@ async function initCentralSecurityConfig(): Promise<CentralSecurityConfig> {
       }
     }
   } catch (err) {
-    console.warn('[Security] Notice reading central security config, initializing from Argon2id hashes:', err);
+    console.warn('[Security] Notice reading central security config:', err);
+  }
+
+  const bootstrapAccessHash = readBootstrapHashFromEnv('ECHOX_BOOTSTRAP_ACCESS_HASH');
+  const bootstrapPinHash = readBootstrapHashFromEnv('ECHOX_BOOTSTRAP_PIN_HASH');
+  if (!bootstrapAccessHash || !bootstrapPinHash) {
+    centralSecurityConfig = null;
+    return null;
   }
 
   const config: CentralSecurityConfig = {
-    access_code_argon2: DEFAULT_ACCESS_ARGON2,
-    pin_argon2: DEFAULT_PIN_ARGON2,
+    access_code_argon2: bootstrapAccessHash,
+    pin_argon2: bootstrapPinHash,
     updated_at: new Date().toISOString(),
-    history: [{ type: 'INITIALIZED', timestamp: new Date().toISOString() }]
+    history: [{ type: 'INITIALIZED_FROM_ENV_BOOTSTRAP', timestamp: new Date().toISOString() }],
   };
 
   await persistCentralSecurityConfig(config, true);
@@ -1430,6 +1476,8 @@ app.post('/api/security/verifyCode', async (req: Request, res: Response) => {
     if (!centralSecurityConfig) {
       await initCentralSecurityConfig();
     }
+    const activeSecCfg = requireCentralSecurityConfig(res);
+    if (!activeSecCfg) return;
 
     const { code } = req.body || {};
     if (!code || String(code).trim().length === 0) {
@@ -1438,7 +1486,7 @@ app.post('/api/security/verifyCode', async (req: Request, res: Response) => {
 
     let isMatch = false;
     try {
-      isMatch = await argon2.verify(centralSecurityConfig!.pin_argon2, String(code).trim());
+      isMatch = await argon2.verify(activeSecCfg.pin_argon2, String(code).trim());
     } catch {}
 
     if (!isMatch) {
@@ -1591,13 +1639,15 @@ app.post('/api/security/updateCode', async (req: Request, res: Response) => {
     if (!centralSecurityConfig) {
       await initCentralSecurityConfig();
     }
+    const activeSecCfg = requireCentralSecurityConfig(res);
+    if (!activeSecCfg) return;
 
     const { currentCode, newCode } = req.body || {};
     if (!currentCode || !newCode || String(newCode).trim().length < 4) {
       return res.status(400).json({ error: 'الشيفرة الجديدة يجب أن تحتوي على 4 خانات على الأقل.' });
     }
 
-    const isCurrentValid = await argon2.verify(centralSecurityConfig!.pin_argon2, String(currentCode).trim());
+    const isCurrentValid = await argon2.verify(activeSecCfg.pin_argon2, String(currentCode).trim());
     if (!isCurrentValid) {
       return res.status(403).json({ error: 'شيفرة الأمان الحالية غير صحيحة.' });
     }
@@ -2130,6 +2180,8 @@ app.post('/api/security/verifyAccessCode', async (req: Request, res: Response) =
     }
 
     await syncCentralSecurityIfStale(true);
+    const activeSecCfg = requireCentralSecurityConfig(res);
+    if (!activeSecCfg) return;
 
     const { code } = req.body || {};
     if (!code || typeof code !== 'string') {
@@ -2143,7 +2195,7 @@ app.post('/api/security/verifyAccessCode', async (req: Request, res: Response) =
 
     let isMatch = false;
     try {
-      isMatch = await argon2.verify(centralSecurityConfig!.access_code_argon2, trimmed);
+      isMatch = await argon2.verify(activeSecCfg.access_code_argon2, trimmed);
     } catch (e) {
       console.warn('Argon2 verify access code error:', e);
     }
@@ -2544,6 +2596,9 @@ app.post('/api/security/verifyPin', async (req: Request, res: Response) => {
       });
     }
 
+    const activeSecCfg = requireCentralSecurityConfig(res);
+    if (!activeSecCfg) return;
+
     if (!pin || typeof pin !== 'string') {
       return res.status(400).json({ success: false, error: 'رمز PIN مطلوب.' });
     }
@@ -2551,7 +2606,7 @@ app.post('/api/security/verifyPin', async (req: Request, res: Response) => {
     const trimmed = pin.trim();
     let isMatch = false;
     try {
-      isMatch = await argon2.verify(centralSecurityConfig!.pin_argon2, trimmed);
+      isMatch = await argon2.verify(activeSecCfg.pin_argon2, trimmed);
     } catch (e) {
       console.warn('Argon2 verify pin notice:', e);
     }
@@ -2837,6 +2892,7 @@ app.post('/api/security/updateAccessCode', async (req: Request, res: Response) =
     if (!centralSecurityConfig) {
       await initCentralSecurityConfig();
     }
+    if (!requireCentralSecurityConfig(res)) return;
 
     const { currentPinOrCode, newCode } = req.body || {};
     if (!currentPinOrCode || !newCode) {
@@ -2931,6 +2987,7 @@ app.post('/api/security/updatePin', async (req: Request, res: Response) => {
     if (!centralSecurityConfig) {
       await initCentralSecurityConfig();
     }
+    if (!requireCentralSecurityConfig(res)) return;
 
     const { currentPin, newPin } = req.body || {};
     if (!currentPin || !newPin) {
@@ -4304,9 +4361,17 @@ app.post('/api/owner-security/recovery/execute', async (req: Request, res: Respo
   if (!centralSecurityConfig) {
     await initCentralSecurityConfig();
   }
+  if (!centralSecurityConfig) {
+    return res.status(503).json({
+      success: false,
+      code: 'OWNER_BOOTSTRAP_NOT_CONFIGURED',
+      error:
+        'تعذر إتمام التحديث: إعدادات أمان المالك غير مهيأة على الخادم. اربط Firestore أو اضبط ECHOX_BOOTSTRAP_ACCESS_HASH وECHOX_BOOTSTRAP_PIN_HASH.',
+    });
+  }
   const snapshot: CentralSecurityConfig = {
-    ...centralSecurityConfig!,
-    history: [...(centralSecurityConfig!.history || [])],
+    ...centralSecurityConfig,
+    history: [...(centralSecurityConfig.history || [])],
   };
 
   if (cleanNewPin) {
@@ -6885,16 +6950,18 @@ async function startServer() {
     }
   }
 
-  if (process.env.NODE_ENV === 'production') {
-    if (
-      !process.env.ECHOX_BOOTSTRAP_ACCESS_HASH &&
-      centralSecurityConfig?.access_code_argon2 === DEFAULT_ACCESS_ARGON2
-    ) {
-      console.warn('[Security WARNING] Production server running with built-in bootstrap access hash — set ECHOX_BOOTSTRAP_ACCESS_HASH or rotate immediately.');
-    }
-    if (!process.env.ECHOX_BOOTSTRAP_PIN_HASH && centralSecurityConfig?.pin_argon2 === DEFAULT_PIN_ARGON2) {
-      console.warn('[Security WARNING] Production server running with built-in bootstrap PIN hash — set ECHOX_BOOTSTRAP_PIN_HASH or rotate immediately.');
-    }
+  if (!centralSecurityConfig) {
+    const rawAccessSet = Boolean((process.env.ECHOX_BOOTSTRAP_ACCESS_HASH || '').trim());
+    const rawPinSet = Boolean((process.env.ECHOX_BOOTSTRAP_PIN_HASH || '').trim());
+    const accessValid = Boolean(readBootstrapHashFromEnv('ECHOX_BOOTSTRAP_ACCESS_HASH'));
+    const pinValid = Boolean(readBootstrapHashFromEnv('ECHOX_BOOTSTRAP_PIN_HASH'));
+    const detail =
+      (rawAccessSet && !accessValid) || (rawPinSet && !pinValid)
+        ? 'One or both ECHOX_BOOTSTRAP_* variables are not valid $argon2id$ hashes.'
+        : 'No persisted owner security store found and ECHOX_BOOTSTRAP_ACCESS_HASH / ECHOX_BOOTSTRAP_PIN_HASH are unset.';
+    console.error(
+      `[Security CRITICAL] Owner authentication is FAIL-CLOSED (503): ${detail} Connect Firestore (echox:central_security_config) or configure valid Argon2id hashes in Railway Variables.`
+    );
   }
 
   // Synchronize authoritative payment catalog with persisted store products on startup
