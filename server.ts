@@ -879,12 +879,29 @@ interface RateLimitBucket {
 const ipRateBuckets = new Map<string, RateLimitBucket>();
 const CLOUD_RATE_LIMITS_KEY = 'echox:security_rate_limits';
 
+const STRICT_AUTH_MAX_ATTEMPTS_PER_TIER = 3;
+const STRICT_AUTH_TIER_LOCKOUTS_MS = [
+  15 * 60 * 1000,         // Tier 1: 3 failed attempts -> 15 minutes
+  24 * 60 * 60 * 1000,    // Tier 2: 6 failed attempts -> 24 hours
+  7 * 24 * 60 * 60 * 1000 // Tier 3: 9+ failed attempts -> 7 days
+] as const;
+const STRICT_AUTH_TIER_LABELS_AR = ['15 دقيقة', '24 ساعة', '7 أيام'] as const;
+const STRICT_AUTH_TIER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isRateBucketWorthPersisting(b: RateLimitBucket, now: number): boolean {
+  return (
+    b.lockoutUntil > now ||
+    (b.attempts > 0 && now - b.lastSeen < 15 * 60 * 1000) ||
+    ((b.violationCount || 0) > 0 && now - b.lastSeen < STRICT_AUTH_TIER_RETENTION_MS)
+  );
+}
+
 function syncRateLimitsToCloudAsync(): void {
   if (!isCloudPersistenceEnabled()) return;
   const now = Date.now();
   const active: Record<string, RateLimitBucket> = {};
   ipRateBuckets.forEach((b, k) => {
-    if (b.lockoutUntil > now || (b.attempts > 0 && now - b.lastSeen < 15 * 60 * 1000)) {
+    if (isRateBucketWorthPersisting(b, now)) {
       active[k] = b;
     }
   });
@@ -898,7 +915,7 @@ async function hydrateRateLimitsFromCloud(): Promise<void> {
     if (remote?.buckets && typeof remote.buckets === 'object') {
       const now = Date.now();
       Object.entries(remote.buckets).forEach(([k, b]) => {
-        if (b && (b.lockoutUntil > now || (b.attempts > 0 && now - b.lastSeen < 15 * 60 * 1000))) {
+        if (b && isRateBucketWorthPersisting(b, now)) {
           const cur = ipRateBuckets.get(k);
           if (!cur || b.lastSeen > cur.lastSeen) {
             ipRateBuckets.set(k, b);
@@ -914,7 +931,7 @@ async function syncRateLimitsNow(): Promise<void> {
   const now = Date.now();
   const active: Record<string, RateLimitBucket> = {};
   ipRateBuckets.forEach((b, k) => {
-    if (b.lockoutUntil > now || (b.attempts > 0 && now - b.lastSeen < 15 * 60 * 1000)) {
+    if (isRateBucketWorthPersisting(b, now)) {
       active[k] = b;
     }
   });
@@ -992,6 +1009,57 @@ function recordFailedAttempt(namespace: string, ip: string, maxAttempts: number,
     locked: false,
     remainingSeconds: 0,
     attemptsLeft: Math.max(0, maxAttempts - bucket.attempts),
+  };
+}
+
+function recordTieredAuthFailedAttempt(
+  namespace: 'accessCode' | 'pin',
+  ip: string
+): {
+  locked: boolean;
+  remainingSeconds: number;
+  attemptsLeft: number;
+  totalFailedAttempts: number;
+  tierLevel: number;
+  tierDurationLabelAr: string;
+} {
+  const bucket = getBucket(namespace, ip);
+  const now = Date.now();
+  if ((bucket.violationCount || 0) > 0 && now - bucket.windowStart > STRICT_AUTH_TIER_RETENTION_MS) {
+    bucket.violationCount = 0;
+    bucket.attempts = 0;
+    bucket.windowStart = now;
+  }
+  bucket.attempts += 1;
+  const completedViolations = bucket.violationCount || 0;
+  const totalFailedAttempts = completedViolations * STRICT_AUTH_MAX_ATTEMPTS_PER_TIER + bucket.attempts;
+
+  if (bucket.attempts >= STRICT_AUTH_MAX_ATTEMPTS_PER_TIER) {
+    const nextViolations = completedViolations + 1;
+    bucket.violationCount = nextViolations;
+    const tierIndex = Math.min(STRICT_AUTH_TIER_LOCKOUTS_MS.length - 1, nextViolations - 1);
+    const effectiveLockoutMs = STRICT_AUTH_TIER_LOCKOUTS_MS[tierIndex];
+    bucket.lockoutUntil = now + effectiveLockoutMs;
+    bucket.windowStart = now;
+    syncRateLimitsToCloudAsync();
+    return {
+      locked: true,
+      remainingSeconds: Math.ceil(effectiveLockoutMs / 1000),
+      attemptsLeft: 0,
+      totalFailedAttempts,
+      tierLevel: tierIndex + 1,
+      tierDurationLabelAr: STRICT_AUTH_TIER_LABELS_AR[tierIndex],
+    };
+  }
+
+  syncRateLimitsToCloudAsync();
+  return {
+    locked: false,
+    remainingSeconds: 0,
+    attemptsLeft: Math.max(0, STRICT_AUTH_MAX_ATTEMPTS_PER_TIER - bucket.attempts),
+    totalFailedAttempts,
+    tierLevel: 0,
+    tierDurationLabelAr: '',
   };
 }
 
@@ -2100,37 +2168,52 @@ app.post('/api/security/verifyAccessCode', async (req: Request, res: Response) =
       });
     }
 
-    const fail = recordFailedAttempt('accessCode', ip, 5, 30000);
+    const fail = recordTieredAuthFailedAttempt('accessCode', ip);
     const gFail = recordGlobalFailedAuth('accessCode', 25, 15 * 60 * 1000, 15 * 60 * 1000);
     await syncRateLimitsNow();
 
     if (fail.locked || gFail.locked) {
       const waitSec = Math.max(fail.remainingSeconds, gFail.remainingSeconds);
+      const durationLabel = fail.locked ? fail.tierDurationLabelAr : `${waitSec} ثانية`;
+      const reasonAr = fail.locked
+        ? `تم حظر عنوان IP (${ip}) لمدة ${durationLabel} بسبب ${fail.totalFailedAttempts} محاولات دخول فاشلة على بوابة رمز الوصول.`
+        : `تجميد عام لبوابة رمز الوصول لمدة ${waitSec} ثانية بعد محاولات فاشلة متكررة.`;
       appendSecurityAuditEvent({
         event: 'ACCESS_CODE_LOCKOUT',
         severity: 'critical',
         actor: 'vault_gate',
         ip,
-        summary: `تجميد بوابة رمز الوصول لمدة ${waitSec} ثانية بعد محاولات فاشلة متكررة.`,
-        meta: { remainingSeconds: waitSec, globalLock: gFail.locked },
+        summary: reasonAr,
+        meta: {
+          blockedIp: ip,
+          endpoint: '/api/security/verifyAccessCode',
+          totalFailedAttempts: fail.totalFailedAttempts,
+          tierLevel: fail.tierLevel,
+          tierDuration: durationLabel,
+          remainingSeconds: waitSec,
+          globalLock: gFail.locked,
+          reason: reasonAr,
+        },
       });
       emitSecurityAlertRateLimited(`lock_access_${ip}`, {
         severity: 'critical',
-        title: '🚨 محاولة اختراق: تجميد بوابة رمز الوصول',
-        body: `تم حظر المحاولات مؤقتاً من ${ip} بعد تجاوز حد المحاولات (${waitSec} ثانية).`,
+        title: `🚨 تم حظر عنوان IP بسبب ${fail.totalFailedAttempts} محاولات دخول فاشلة`,
+        body: reasonAr,
         url: '/owner/dashboard',
-        meta: { ip, type: 'access_code_lockout' },
+        meta: { ip, type: 'access_code_lockout', tierLevel: fail.tierLevel, totalFailedAttempts: fail.totalFailedAttempts },
       });
       await notifyOwnerSecurityEvent({
         eventType: 'FAILED_LOGIN_ACCESS_CODE_LOCKOUT',
-        subject: 'CRITICAL NIAPOLOR Security Alert — Access Code Gate Lockout',
-        text: `Repeated failed secret access code attempts from IP ${ip} triggered a ${waitSec}s lockout at ${new Date().toISOString()}.`,
+        subject: `تنبيه أمني NIAPOLOR: تم حظر عنوان IP بسبب ${fail.totalFailedAttempts} محاولات دخول فاشلة`,
+        text: `${reasonAr}\n\nEndpoint: /api/security/verifyAccessCode\nBlocked IP: ${ip}\nFailed Attempts: ${fail.totalFailedAttempts}\nLockout Tier: ${fail.tierLevel || 'global'}\nBlock Duration: ${durationLabel} (${waitSec}s)\nTime (UTC): ${new Date().toISOString()}\n\nملاحظة: يمكن للمالك الشرعي تجاوز الحظر فوراً عبر تسجيل الدخول بالبصمة (Passkey / WebAuthn).`,
       }).catch(() => {});
       return res.status(429).json({
         success: false,
         lockedOut: true,
         remainingSeconds: waitSec,
-        error: `تجاوزت عدد المحاولات المسموح به. تم تجميد البوابة لمدة ${waitSec} ثانية.`
+        tierLevel: fail.tierLevel || undefined,
+        passkeyBypassAvailable: hasActiveMasterKey(),
+        error: `تجاوزت عدد المحاولات المسموح به (${fail.totalFailedAttempts}). تم حظر عنوان IP لمدة ${durationLabel}.`
       });
     }
 
@@ -2196,7 +2279,13 @@ app.post('/api/security/webauthn-login/options', async (req: Request, res: Respo
     const { gateToken, reauthToken } = req.body || {};
     const gateCheck = verifyVaultGateToken(gateToken);
     const reauthCheck = !gateCheck.valid ? verifyReauthSessionToken(reauthToken) : { valid: false };
-    if (!gateCheck.valid && !reauthCheck.valid) {
+    const ipCurrentlyLocked =
+      checkLockout('accessCode', ip).locked ||
+      checkLockout('pin', ip).locked ||
+      checkGlobalAuthLockout('accessCode').locked ||
+      checkGlobalAuthLockout('pin').locked;
+    const allowPasskeyLockoutBypass = ipCurrentlyLocked && hasActiveMasterKey();
+    if (!gateCheck.valid && !reauthCheck.valid && !allowPasskeyLockoutBypass) {
       return res.status(403).json({
         success: false,
         error: 'رمز عبور البوابة السرية (gateToken) مفقود أو منتهي الصلاحية.',
@@ -2229,24 +2318,13 @@ app.post('/api/security/webauthn-login/verify', async (req: Request, res: Respon
   res.setHeader('Cache-Control', 'no-store');
   try {
     const ip = getClientIp(req);
-    const globalLock = checkGlobalAuthLockout('pin');
-    if (globalLock.locked) {
-      return res.status(429).json({
-        success: false,
-        lockedOut: true,
-        remainingSeconds: globalLock.remainingSeconds,
-        error: `تم تجميد بوابة الدخول مؤقتاً، يرجى الانتظار ${globalLock.remainingSeconds} ثانية.`,
-      });
-    }
-    const lockState = checkLockout('webauthnLogin', ip);
-    if (lockState.locked) {
-      return res.status(429).json({
-        success: false,
-        lockedOut: true,
-        remainingSeconds: lockState.remainingSeconds,
-        error: `تم تجميد محاولات WebAuthn، يرجى الانتظار ${lockState.remainingSeconds} ثانية.`,
-      });
-    }
+    const wasAccessCodeLocked = checkLockout('accessCode', ip).locked;
+    const wasPinLocked = checkLockout('pin', ip).locked;
+    const wasWebAuthnLocked = checkLockout('webauthnLogin', ip).locked;
+    const wasGlobalLocked =
+      checkGlobalAuthLockout('accessCode').locked || checkGlobalAuthLockout('pin').locked;
+    const wasIpOrGateLocked =
+      wasAccessCodeLocked || wasPinLocked || wasWebAuthnLocked || wasGlobalLocked;
 
     await syncCentralSecurityIfStale(true);
     await syncOwnerProtectionIfStale(true).catch(() => {});
@@ -2254,7 +2332,9 @@ app.post('/api/security/webauthn-login/verify', async (req: Request, res: Respon
     const { gateToken, reauthToken, challengeId, assertion } = req.body || {};
     const gateCheck = verifyVaultGateToken(gateToken);
     const reauthCheck = !gateCheck.valid ? verifyReauthSessionToken(reauthToken) : { valid: false };
-    if (!gateCheck.valid && !reauthCheck.valid) {
+    // Golden Bypass: when the owner's IP is currently rate-limited, allow cryptographic WebAuthn Passkey verification without a prior gateToken
+    const allowPasskeyLockoutBypass = wasIpOrGateLocked && hasActiveMasterKey();
+    if (!gateCheck.valid && !reauthCheck.valid && !allowPasskeyLockoutBypass) {
       appendSecurityAuditEvent({
         event: 'WEBAUTHN_VERIFY_MISSING_GATE_TOKEN',
         severity: 'warning',
@@ -2302,8 +2382,26 @@ app.post('/api/security/webauthn-login/verify', async (req: Request, res: Respon
       });
     }
 
+    // Golden Bypass: verified physical Passkey proves legitimate owner -> clear all IP lockout buckets
     resetBucket('webauthnLogin', ip);
     resetBucket('pin', ip);
+    resetBucket('accessCode', ip);
+    if (wasIpOrGateLocked) {
+      appendSecurityAuditEvent({
+        event: 'WEBAUTHN_RATE_LIMIT_BYPASS',
+        severity: 'info',
+        actor: ver.keyRec.label || 'owner_passkey',
+        ip,
+        summary: `تجاوز المالك حظر عنوان IP (${ip}) بنجاح عبر مفتاح Passkey / WebAuthn وتم مسح الحظر لهذه الجلسة.`,
+        meta: {
+          bypassedAccessCodeLock: wasAccessCodeLocked,
+          bypassedPinLock: wasPinLocked,
+          bypassedWebAuthnLock: wasWebAuthnLocked,
+          bypassedGlobalLock: wasGlobalLocked,
+        },
+      });
+      await syncRateLimitsNow();
+    }
 
     // Consume single-use gateToken or revoke reauth session ONLY AFTER full cryptographic success
     if (gateCheck.valid && gateCheck.nonce && gateCheck.exp) {
@@ -2633,37 +2731,52 @@ app.post('/api/security/verifyPin', async (req: Request, res: Response) => {
       });
     }
 
-    const fail = recordFailedAttempt('pin', ip, 5, 30000);
+    const fail = recordTieredAuthFailedAttempt('pin', ip);
     const gFail = recordGlobalFailedAuth('pin', 25, 15 * 60 * 1000, 15 * 60 * 1000);
     await syncRateLimitsNow();
 
     if (fail.locked || gFail.locked) {
       const waitSec = Math.max(fail.remainingSeconds, gFail.remainingSeconds);
+      const durationLabel = fail.locked ? fail.tierDurationLabelAr : `${waitSec} ثانية`;
+      const reasonAr = fail.locked
+        ? `تم حظر عنوان IP (${ip}) لمدة ${durationLabel} بسبب ${fail.totalFailedAttempts} محاولات دخول فاشلة على بوابة رمز PIN.`
+        : `تجميد عام لبوابة PIN لمدة ${waitSec} ثانية بعد محاولات فاشلة متكررة.`;
       appendSecurityAuditEvent({
         event: 'OWNER_PIN_LOCKOUT',
         severity: 'critical',
         actor: 'vault_gate',
         ip,
-        summary: `قفل بوابة PIN لمدة ${waitSec} ثانية بعد محاولات فاشلة.`,
-        meta: { remainingSeconds: waitSec, globalLock: gFail.locked },
+        summary: reasonAr,
+        meta: {
+          blockedIp: ip,
+          endpoint: '/api/security/verifyPin',
+          totalFailedAttempts: fail.totalFailedAttempts,
+          tierLevel: fail.tierLevel,
+          tierDuration: durationLabel,
+          remainingSeconds: waitSec,
+          globalLock: gFail.locked,
+          reason: reasonAr,
+        },
       });
       emitSecurityAlertRateLimited(`lock_pin_${ip}`, {
         severity: 'critical',
-        title: '🚨 تنبيه اختراق: قفل بوابة الـ PIN',
-        body: `تم تجميد بوابة الدخول للعنوان ${ip} لمدة ${waitSec} ثانية بعد تجاوز محاولات PIN الخاطئة!`,
+        title: `🚨 تم حظر عنوان IP بسبب ${fail.totalFailedAttempts} محاولات دخول فاشلة`,
+        body: reasonAr,
         url: '/owner/dashboard',
-        meta: { ip, type: 'pin_lockout' },
+        meta: { ip, type: 'pin_lockout', tierLevel: fail.tierLevel, totalFailedAttempts: fail.totalFailedAttempts },
       });
       await notifyOwnerSecurityEvent({
         eventType: 'OWNER_PIN_LOCKOUT',
-        subject: 'CRITICAL NIAPOLOR Security Alert — Brute-Force PIN Lockout Triggered',
-        text: `Repeated wrong PIN attempts from IP ${ip} triggered a ${waitSec}s lockout at ${new Date().toISOString()}.`,
+        subject: `تنبيه أمني NIAPOLOR: تم حظر عنوان IP بسبب ${fail.totalFailedAttempts} محاولات دخول فاشلة`,
+        text: `${reasonAr}\n\nEndpoint: /api/security/verifyPin\nBlocked IP: ${ip}\nFailed Attempts: ${fail.totalFailedAttempts}\nLockout Tier: ${fail.tierLevel || 'global'}\nBlock Duration: ${durationLabel} (${waitSec}s)\nTime (UTC): ${new Date().toISOString()}\n\nملاحظة: يمكن للمالك الشرعي تجاوز الحظر فوراً عبر تسجيل الدخول بالبصمة (Passkey / WebAuthn).`,
       }).catch(() => {});
       return res.status(429).json({
         success: false,
         lockedOut: true,
         remainingSeconds: waitSec,
-        error: `تجاوزت عدد محاولات PIN المسموحة. تم قفل البوابة مؤقتاً لمدة ${waitSec} ثانية.`
+        tierLevel: fail.tierLevel || undefined,
+        passkeyBypassAvailable: hasActiveMasterKey(),
+        error: `تجاوزت عدد محاولات PIN المسموحة (${fail.totalFailedAttempts}). تم حظر عنوان IP لمدة ${durationLabel}.`
       });
     }
 

@@ -220,7 +220,7 @@ async function run(): Promise<void> {
     });
     const bfAcJson = (await bfAcRes.json()) as any;
 
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 2; i++) {
       const badPin = await fetch(`${baseUrl}/api/security/verifyPin`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.55' },
@@ -233,7 +233,9 @@ async function run(): Promise<void> {
       headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '198.51.100.55' },
       body: JSON.stringify({ pin: '000000', gateToken: bfAcJson.gateToken }),
     });
-    assertEq(lockedPinRes.status, 429, '5th wrong PIN triggers brute-force lockout (429)');
+    assertEq(lockedPinRes.status, 429, '3rd wrong PIN triggers strict brute-force lockout (429)');
+    const lockedPinJson = (await lockedPinRes.json()) as any;
+    assertEq(lockedPinJson.remainingSeconds, 900, 'Tier 1 PIN lockout duration is 15 minutes (900s)');
 
     // Login cleanly from admin IP using its single-use gateToken
     const loginRes = await fetch(`${baseUrl}/api/security/verifyPin`, {

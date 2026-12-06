@@ -156,8 +156,8 @@ async function run(): Promise<void> {
       assertTrue(!text.includes('ownerSettings'), `${pubPath} leaks zero ownerSettings`);
     }
 
-    // 3. Wrong secret access code fails silently (401) + rate limit (429 after 5 attempts)
-    for (let i = 0; i < 4; i++) {
+    // 3. Wrong secret access code fails silently (401) + strict rate limit (429 after 3 attempts -> 15 min)
+    for (let i = 0; i < 2; i++) {
       const badCode = await fetch(`${baseUrl}/api/security/verifyAccessCode`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.77' },
@@ -174,11 +174,12 @@ async function run(): Promise<void> {
     const lockedCode = await fetch(`${baseUrl}/api/security/verifyAccessCode`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.77' },
-      body: JSON.stringify({ code: '#WrongAttempt5' }),
+      body: JSON.stringify({ code: '#WrongAttempt3' }),
     });
-    assertEq(lockedCode.status, 429, '5th wrong secret code triggers rate limit (429)');
+    assertEq(lockedCode.status, 429, '3rd wrong secret code triggers strict rate limit (429)');
     const lockedJson = (await lockedCode.json()) as any;
     assertEq(Boolean(lockedJson.lockedOut), true, 'Rate limit response marks lockedOut: true');
+    assertEq(lockedJson.remainingSeconds, 900, 'Tier 1 lockout duration is 15 minutes (900s)');
 
     // Even the correct code from the locked IP is blocked during cooldown
     const blockedValidCode = await fetch(`${baseUrl}/api/security/verifyAccessCode`, {
