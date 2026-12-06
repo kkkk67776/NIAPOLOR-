@@ -106,25 +106,80 @@ export const StorefrontView: React.FC = () => {
   const isBrowsingAll =
     selectedCategory === 'all' && !searchQuery.trim() && selectedGovFilter === 'all';
 
-  const categoryList = (categories || []).map((c) => ({
-    ...c,
-    label: (t.categories as Record<string, string>)[c.id] || c.label,
-  }));
+  const STRUCTURAL_NAV_CATEGORIES: Array<{ id: string; icon: string }> = [
+    { id: 'power_tools', icon: '🔧' },
+    { id: 'auto_parts', icon: '🚗' },
+    { id: 'electronics', icon: '🔌' },
+    { id: 'industrial', icon: '🏭' },
+    { id: 'smart_home', icon: '🏠' },
+  ];
 
-  // Visual category cards from database categories (exclude 'all' and auto-hide 0-product categories)
-  const visualCategories = categoryList
-    .filter((c) => c.id !== 'all')
-    .map((c) => {
-      const count = activeProducts.filter((p) => p.category === c.id).length;
-      const imageUrl = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
-      return {
-        ...c,
-        count,
-        icon: c.icon || '📦',
-        imageUrl,
-      };
-    })
-    .filter((c) => c.count > 0);
+  // Authoritative backend categories first (preserving all admin edits & custom categories)
+  const rawCategories = Array.isArray(categories) ? categories : [];
+  const seenCatIds = new Set<string>();
+  const mergedCategories: Array<{ id: string; label: string; icon: string; desc?: string; imageUrl?: string }> = [];
+
+  for (const c of rawCategories) {
+    if (!c || typeof c.id !== 'string' || !c.id.trim()) continue;
+    const id = c.id.trim();
+    if (seenCatIds.has(id)) continue;
+    seenCatIds.add(id);
+    mergedCategories.push({
+      ...c,
+      id,
+      label: (t.categories as Record<string, string>)[id] || c.label || id,
+      icon: c.icon || '📦',
+    });
+  }
+
+  // Ensure any category referenced by live active products is always browsable
+  for (const p of activeProducts) {
+    const id = typeof p.category === 'string' ? p.category.trim() : '';
+    if (!id || id === 'all' || seenCatIds.has(id)) continue;
+    seenCatIds.add(id);
+    const known = STRUCTURAL_NAV_CATEGORIES.find((sc) => sc.id === id);
+    mergedCategories.push({
+      id,
+      label: (t.categories as Record<string, string>)[id] || id,
+      icon: known?.icon || '📦',
+    });
+  }
+
+  // Read-only UI navigation fallback ONLY if Firestore returned zero categories (never written to DB)
+  const nonAllMerged = mergedCategories.filter((c) => c.id !== 'all');
+  const displayNonAllCategories =
+    nonAllMerged.length > 0
+      ? nonAllMerged
+      : STRUCTURAL_NAV_CATEGORIES.map((sc) => ({
+          id: sc.id,
+          label: (t.categories as Record<string, string>)[sc.id] || sc.id,
+          icon: sc.icon,
+          imageUrl: '',
+        }));
+
+  const categoryList = [
+    {
+      id: 'all',
+      label: (t.categories as Record<string, string>).all || 'الكل',
+      icon: '⚡',
+    },
+    ...displayNonAllCategories,
+  ];
+
+  // Visual category cards for "تسوّق حسب الفئة" (show all authoritative categories, including newly created ones)
+  const visualCategories = displayNonAllCategories.map((c) => {
+    const count = activeProducts.filter((p) => p.category === c.id).length;
+    const imageUrl = typeof c.imageUrl === 'string' ? c.imageUrl.trim() : '';
+    return {
+      ...c,
+      count,
+      icon: c.icon || '📦',
+      imageUrl,
+    };
+  });
+
+  const isInitialLoading = isStoreLoading && products.length === 0;
+  const isBlockingError = !isStoreLoading && Boolean(storeError) && products.length === 0;
 
   const scrollToCatalog = () => {
     const el = document.getElementById('niapolor-catalog');
@@ -226,73 +281,6 @@ export const StorefrontView: React.FC = () => {
         </div>
       </section>
 
-      {/* Initial API Loading Skeleton State */}
-      {isStoreLoading && products.length === 0 && (
-        <section
-          aria-busy="true"
-          aria-label="جارٍ تحميل بيانات المتجر"
-          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8"
-        >
-          <div className="flex items-center justify-center gap-3 py-2 text-xs font-bold text-[#6B665F] dark:text-[#A19E97]">
-            <span className="w-4 h-4 rounded-full border-2 border-[#FF6B00]/25 border-t-[#FF6B00] animate-spin" />
-            <span>
-              {language === 'fr'
-                ? 'Chargement des produits...'
-                : language === 'en'
-                ? 'Loading store catalog...'
-                : 'جارٍ تحميل المنتجات...'}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-            {Array.from({ length: 8 }).map((_, idx) => (
-              <div
-                key={idx}
-                className="rounded-2xl overflow-hidden bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232C] animate-pulse"
-              >
-                <div className="aspect-[4/3] w-full bg-[#ECE8DF] dark:bg-[#1F1F28]" />
-                <div className="p-3.5 space-y-2.5">
-                  <div className="h-3.5 w-4/5 rounded bg-[#ECE8DF] dark:bg-[#1F1F28]" />
-                  <div className="h-3 w-3/5 rounded bg-[#ECE8DF] dark:bg-[#1F1F28]" />
-                  <div className="h-4 w-2/5 rounded bg-[#FF6B00]/20 mt-2" />
-                </div>
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
-
-      {/* Graceful API Connection Error State */}
-      {!isStoreLoading && storeError && products.length === 0 && (
-        <section role="alert" className="max-w-xl mx-auto px-4 py-10">
-          <div className="rounded-3xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#262630] p-8 text-center space-y-4 shadow-sm">
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FF6B00]/12 text-[#FF6B00] flex items-center justify-center">
-              <WifiOff className="w-7 h-7" />
-            </div>
-            <h2 className="text-base sm:text-lg font-extrabold text-[#111113] dark:text-[#F7F6F3]">
-              {storeError}
-            </h2>
-            <p className="text-xs sm:text-sm text-[#6B665F] dark:text-[#A19E97] leading-relaxed">
-              {language === 'fr'
-                ? 'Impossible de joindre le serveur pour le moment. Veuillez réessayer.'
-                : language === 'en'
-                ? 'Unable to reach the server right now. Please try again shortly.'
-                : 'تحقق من اتصالك بالإنترنت أو أعد المحاولة بعد قليل.'}
-            </p>
-            <button
-              type="button"
-              disabled={isReconnecting}
-              onClick={() => {
-                void retryConnection();
-              }}
-              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${isReconnecting ? 'animate-spin' : ''}`} />
-              <span>{isReconnecting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}</span>
-            </button>
-          </div>
-        </section>
-      )}
-
       {/* Optional Admin Promotional Banners */}
       {banners && banners.filter((b) => b.active).length > 0 && (
         <div className="w-full max-w-7xl mx-auto px-5 sm:px-6 -mt-4 sm:-mt-6 relative z-20">
@@ -344,8 +332,83 @@ export const StorefrontView: React.FC = () => {
         </div>
       )}
 
-      {/* 2. ORGANIZED VISUAL MULTI-CATEGORY SHOWCASE */}
-      {isBrowsingAll && visualCategories.length > 0 && (
+      {/* Initial API Loading Skeleton State (replaces product sections while fetching) */}
+      {isInitialLoading && (
+        <section
+          aria-busy="true"
+          aria-label="جارٍ تحميل بيانات المتجر"
+          className="max-w-7xl mx-auto px-3 sm:px-6 space-y-6"
+        >
+          <div className="flex items-center justify-center gap-3 py-1 text-xs font-bold text-[#6B665F] dark:text-[#A19E97]">
+            <span className="w-4 h-4 rounded-full border-2 border-[#FF6B00]/25 border-t-[#FF6B00] animate-spin" />
+            <span>
+              {language === 'fr'
+                ? 'Chargement des produits...'
+                : language === 'en'
+                ? 'Loading store catalog...'
+                : 'جارٍ تحميل المنتجات...'}
+            </span>
+          </div>
+          <div className="flex gap-3 sm:gap-4 overflow-hidden">
+            {Array.from({ length: 5 }).map((_, idx) => (
+              <div
+                key={`cat-sk-${idx}`}
+                className="min-w-[140px] w-[140px] sm:min-w-[176px] sm:w-[176px] aspect-[16/10] shrink-0 rounded-2xl bg-[#ECE8DF] dark:bg-[#1F1F28] animate-pulse"
+              />
+            ))}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div
+                key={`prod-sk-${idx}`}
+                className="rounded-2xl overflow-hidden bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232C] animate-pulse"
+              >
+                <div className="aspect-[4/3] w-full bg-[#ECE8DF] dark:bg-[#1F1F28]" />
+                <div className="p-3.5 space-y-2.5">
+                  <div className="h-3.5 w-4/5 rounded bg-[#ECE8DF] dark:bg-[#1F1F28]" />
+                  <div className="h-3 w-3/5 rounded bg-[#ECE8DF] dark:bg-[#1F1F28]" />
+                  <div className="h-4 w-2/5 rounded bg-[#FF6B00]/20 mt-2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Graceful API Connection Error State */}
+      {isBlockingError && (
+        <section role="alert" className="max-w-xl mx-auto px-4 py-8">
+          <div className="rounded-3xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#262630] p-8 text-center space-y-4 shadow-sm">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FF6B00]/12 text-[#FF6B00] flex items-center justify-center">
+              <WifiOff className="w-7 h-7" />
+            </div>
+            <h2 className="text-base sm:text-lg font-extrabold text-[#111113] dark:text-[#F7F6F3]">
+              {storeError}
+            </h2>
+            <p className="text-xs sm:text-sm text-[#6B665F] dark:text-[#A19E97] leading-relaxed">
+              {language === 'fr'
+                ? 'Impossible de joindre le serveur pour le moment. Veuillez réessayer.'
+                : language === 'en'
+                ? 'Unable to reach the server right now. Please try again shortly.'
+                : 'تحقق من اتصالك بالإنترنت أو أعد المحاولة بعد قليل.'}
+            </p>
+            <button
+              type="button"
+              disabled={isReconnecting}
+              onClick={() => {
+                void retryConnection();
+              }}
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${isReconnecting ? 'animate-spin' : ''}`} />
+              <span>{isReconnecting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}</span>
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* 2. ORGANIZED VISUAL MULTI-CATEGORY SHOWCASE ("تسوّق حسب الفئة") */}
+      {!isInitialLoading && !isBlockingError && isBrowsingAll && visualCategories.length > 0 && (
         <section className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full overflow-hidden">
           <div className="flex items-end justify-between gap-4">
             <div>
@@ -425,9 +488,10 @@ export const StorefrontView: React.FC = () => {
       )}
 
       {/* 3. FEATURED & EXCLUSIVE OFFERS + BEST SELLING + RECOMMENDED (WHEN BROWSING ALL) */}
-      {isBrowsingAll && (
+      {!isInitialLoading && !isBlockingError && isBrowsingAll && (
         <>
           {/* FEATURED & EXCLUSIVE OFFERS */}
+          {featuredOffers.length > 0 && (
           <section className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full overflow-hidden">
             <div className="flex items-end justify-between gap-4">
               <div>
@@ -543,8 +607,10 @@ export const StorefrontView: React.FC = () => {
               </div>
             </div>
           </section>
+          )}
 
           {/* BEST SELLING & TRENDING */}
+          {topTrending.length > 0 && (
           <section className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full">
             <div className="flex items-end justify-between gap-4">
               <div className="flex items-center gap-2.5">
@@ -646,6 +712,7 @@ export const StorefrontView: React.FC = () => {
               })}
             </div>
           </section>
+          )}
 
           {/* RECOMMENDED FOR YOU (CURATED ACROSS ALL CATEGORIES) */}
           {recommendedProducts.length > 0 && (
@@ -741,6 +808,7 @@ export const StorefrontView: React.FC = () => {
       )}
 
       {/* 4. INTERACTIVE FULL CATALOG WITH CLEAN SEGMENTED FILTER BAR */}
+      {!isInitialLoading && !isBlockingError && (
       <section id="niapolor-catalog" className="max-w-7xl mx-auto px-3 sm:px-6 w-full scroll-mt-20 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-[#E6E2D8] dark:border-[#23232C]">
           <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-1 md:pb-0">
@@ -817,6 +885,7 @@ export const StorefrontView: React.FC = () => {
           </div>
         )}
       </section>
+      )}
 
       {/* 5. MARKETPLACE IDENTITY & TRUST STRIP (1-LEVEL ARCHITECTURAL HAIRLINE GRID) */}
       <section className="max-w-7xl mx-auto px-3 sm:px-6 w-full pt-2">

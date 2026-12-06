@@ -2,14 +2,15 @@
 const SW_FALLBACK_VERSION = 'echox-v4-fallback';
 const STATIC_PREFIX = 'echox-static-';
 const META_CACHE = 'echox-meta-v4';
-const API_CACHE = 'echox-api-v4';
+const API_CACHE = 'echox-api-v5';
 const IMAGE_CACHE = 'echox-images-v4';
 const FONT_CACHE = 'echox-fonts-v4';
 const META_KEY = '/__echox_sw_meta__';
 const MAX_IMAGE_ENTRIES = 80;
 
+// Dynamic /api/store/state is intentionally EXCLUDED so stale pre-deployment
+// snapshots can never revert live admin-edited products, categories, or settings.
 const PUBLIC_CACHEABLE_API_PATHS = new Set([
-  '/api/store/state',
   '/api/payments/config',
   '/api/chat/config',
   '/api/notifications/public',
@@ -152,7 +153,7 @@ async function prewarmPublicApis() {
   try {
     const apiCache = await self.caches.open(API_CACHE);
     await Promise.allSettled(
-      ['/api/store/state', '/api/payments/config'].map(async (apiPath) => {
+      ['/api/payments/config'].map(async (apiPath) => {
         const res = await fetch(apiPath, { cache: 'no-store' });
         if (res && res.ok) {
           await apiCache.put(apiPath, res.clone());
@@ -436,7 +437,7 @@ async function handlePublicApiRequest(request, url) {
   const cacheKey = url.pathname;
 
   try {
-    const res = await fetch(request);
+    const res = await fetch(request, { cache: 'no-store' });
     if (res && res.ok) {
       await apiCache.put(cacheKey, res.clone());
       return res;

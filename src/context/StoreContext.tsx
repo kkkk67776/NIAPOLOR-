@@ -583,11 +583,13 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // 5.1 Categories & Chips (loaded exclusively from /api/store/state)
   const [categories, setCategories] = useState<CategoryItem[]>([]);
 
+  const lastAppliedUpdatedAtRef = useRef<number>(0);
+
   const pushAdminStoreState = async (
     patch: Record<string, unknown>
   ): Promise<{ ok: boolean; data?: any; error?: string }> => {
     try {
-      const res = await fetch('/api/admin/store/state', {
+      const res = await fetch(buildApiUrl('/api/admin/store/state'), {
         method: 'PUT',
         headers: getAdminAuthHeaders({ 'Content-Type': 'application/json' }),
         credentials: 'include',
@@ -606,6 +608,12 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
               ? 'جلسة المالك غير نشطة على الخادم.'
               : 'تعذر تأكيد الحفظ الدائم على الخادم.'),
         };
+      }
+      if (typeof data.updatedAt === 'string') {
+        const ts = Date.parse(data.updatedAt);
+        if (Number.isFinite(ts) && ts > lastAppliedUpdatedAtRef.current) {
+          lastAppliedUpdatedAtRef.current = ts;
+        }
       }
       if (data.persistenceStatus) {
         setPersistenceStatus(data.persistenceStatus);
@@ -992,6 +1000,41 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   };
 
+  const clearLegacyStorefrontLocalCaches = () => {
+    try {
+      localStorage.removeItem('echox_products');
+      localStorage.removeItem('echox_companies');
+      localStorage.removeItem('echox_categories');
+      localStorage.removeItem('echox_banners');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const applyAuthoritativeStateIfNewer = (data: any, isSwOffline: boolean, force = false) => {
+    if (!data || typeof data !== 'object') return;
+    // Never let a stale offline Service Worker snapshot overwrite already-loaded live data
+    if (isSwOffline && lastAppliedUpdatedAtRef.current > 0) return;
+
+    const incomingTs = typeof data.updatedAt === 'string' ? Date.parse(data.updatedAt) : NaN;
+    if (
+      !force &&
+      Number.isFinite(incomingTs) &&
+      incomingTs > 0 &&
+      lastAppliedUpdatedAtRef.current > 0 &&
+      incomingTs < lastAppliedUpdatedAtRef.current
+    ) {
+      return;
+    }
+    applyPublicServerState(data);
+    if (Number.isFinite(incomingTs) && incomingTs > lastAppliedUpdatedAtRef.current) {
+      lastAppliedUpdatedAtRef.current = incomingTs;
+    }
+    if (!isSwOffline) {
+      clearLegacyStorefrontLocalCaches();
+    }
+  };
+
   const refreshStoreState = async (): Promise<void> => {
     try {
       const result = await fetchStoreStateFromApi();
@@ -1000,7 +1043,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsOnline(false);
         return;
       }
-      applyPublicServerState(result.data);
+      applyAuthoritativeStateIfNewer(result.data, result.isSwOffline);
       setStoreError(null);
       if (result.isSwOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
         setIsOnline(false);
@@ -1031,7 +1074,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setIsOnline(false);
         return false;
       }
-      applyPublicServerState(result.data);
+      applyAuthoritativeStateIfNewer(result.data, false, true);
       setStoreError(null);
       const nowIso = new Date().toISOString();
       setLastSyncedAt(nowIso);
@@ -1061,7 +1104,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const refreshAdminStoreState = async (): Promise<{ ok: boolean; error?: string }> => {
     try {
-      const res = await fetch('/api/admin/store/state', {
+      const res = await fetch(buildApiUrl('/api/admin/store/state'), {
         credentials: 'include',
         cache: 'no-store',
         headers: getAdminAuthHeaders(),
@@ -1073,7 +1116,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (!res.ok || !data?.success) {
         return { ok: false, error: data?.error || 'تعذر مزامنة بيانات المتجر من الخادم.' };
       }
-      applyPublicServerState(data);
+      applyAuthoritativeStateIfNewer(data, false, true);
       if (data.ownerSettings && typeof data.ownerSettings === 'object') {
         if (data.ownerSettings.loginEmail) setAuthorizedOwnerEmail(data.ownerSettings.loginEmail);
         if (data.ownerSettings.primaryPhone) setAuthorizedOwnerPhone(data.ownerSettings.primaryPhone);
