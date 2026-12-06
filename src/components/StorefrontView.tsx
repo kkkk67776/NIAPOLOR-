@@ -13,6 +13,8 @@ import {
   Store,
   Check,
   Plus,
+  WifiOff,
+  RefreshCw,
 } from 'lucide-react';
 import { TUNISIAN_GOVERNORATES } from '../data/governorates';
 import { Product } from '../types';
@@ -31,6 +33,10 @@ export const StorefrontView: React.FC = () => {
     setCurrentView,
     addToCart,
     banners,
+    isStoreLoading,
+    storeError,
+    isReconnecting,
+    retryConnection,
   } = useStore();
 
   const [selectedGovFilter, setSelectedGovFilter] = useState<string>('all');
@@ -100,18 +106,7 @@ export const StorefrontView: React.FC = () => {
   const isBrowsingAll =
     selectedCategory === 'all' && !searchQuery.trim() && selectedGovFilter === 'all';
 
-  const categoryList = (
-    categories && categories.length > 0
-      ? categories
-      : [
-          { id: 'all', label: t.categories.all, icon: '⚡' },
-          { id: 'electronics', label: t.categories.electronics, icon: '📱' },
-          { id: 'auto_parts', label: t.categories.auto_parts, icon: '🚗' },
-          { id: 'power_tools', label: t.categories.power_tools, icon: '🔧' },
-          { id: 'smart_home', label: t.categories.smart_home, icon: '🏠' },
-          { id: 'industrial', label: t.categories.industrial, icon: '⚙️' },
-        ]
-  ).map((c) => ({
+  const categoryList = (categories || []).map((c) => ({
     ...c,
     label: (t.categories as Record<string, string>)[c.id] || c.label,
   }));
@@ -230,6 +225,73 @@ export const StorefrontView: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* Initial API Loading Skeleton State */}
+      {isStoreLoading && products.length === 0 && (
+        <section
+          aria-busy="true"
+          aria-label="جارٍ تحميل بيانات المتجر"
+          className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-8"
+        >
+          <div className="flex items-center justify-center gap-3 py-2 text-xs font-bold text-[#6B665F] dark:text-[#A19E97]">
+            <span className="w-4 h-4 rounded-full border-2 border-[#FF6B00]/25 border-t-[#FF6B00] animate-spin" />
+            <span>
+              {language === 'fr'
+                ? 'Chargement des produits...'
+                : language === 'en'
+                ? 'Loading store catalog...'
+                : 'جارٍ تحميل المنتجات...'}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="rounded-2xl overflow-hidden bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232C] animate-pulse"
+              >
+                <div className="aspect-[4/3] w-full bg-[#ECE8DF] dark:bg-[#1F1F28]" />
+                <div className="p-3.5 space-y-2.5">
+                  <div className="h-3.5 w-4/5 rounded bg-[#ECE8DF] dark:bg-[#1F1F28]" />
+                  <div className="h-3 w-3/5 rounded bg-[#ECE8DF] dark:bg-[#1F1F28]" />
+                  <div className="h-4 w-2/5 rounded bg-[#FF6B00]/20 mt-2" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Graceful API Connection Error State */}
+      {!isStoreLoading && storeError && products.length === 0 && (
+        <section role="alert" className="max-w-xl mx-auto px-4 py-10">
+          <div className="rounded-3xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#262630] p-8 text-center space-y-4 shadow-sm">
+            <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FF6B00]/12 text-[#FF6B00] flex items-center justify-center">
+              <WifiOff className="w-7 h-7" />
+            </div>
+            <h2 className="text-base sm:text-lg font-extrabold text-[#111113] dark:text-[#F7F6F3]">
+              {storeError}
+            </h2>
+            <p className="text-xs sm:text-sm text-[#6B665F] dark:text-[#A19E97] leading-relaxed">
+              {language === 'fr'
+                ? 'Impossible de joindre le serveur pour le moment. Veuillez réessayer.'
+                : language === 'en'
+                ? 'Unable to reach the server right now. Please try again shortly.'
+                : 'تحقق من اتصالك بالإنترنت أو أعد المحاولة بعد قليل.'}
+            </p>
+            <button
+              type="button"
+              disabled={isReconnecting}
+              onClick={() => {
+                void retryConnection();
+              }}
+              className="inline-flex items-center justify-center gap-2 min-h-[42px] px-6 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] disabled:opacity-60 text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${isReconnecting ? 'animate-spin' : ''}`} />
+              <span>{isReconnecting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Optional Admin Promotional Banners */}
       {banners && banners.filter((b) => b.active).length > 0 && (

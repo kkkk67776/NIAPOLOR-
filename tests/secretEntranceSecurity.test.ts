@@ -89,12 +89,19 @@ async function run(): Promise<void> {
   }
   assertTrue(securityClient.includes("localStorage.removeItem('echox_owner_settings')"), 'clearOwnerSecuritySession purges owner settings from storage');
 
-  // 5. Normal product search matching unaffected
-  const drillMatches = INITIAL_PRODUCTS.filter((p) =>
+  // 5. Normal product search matching unaffected (using isolated test fixture, no production mock data)
+  const sampleCatalog = [
+    {
+      name: { ar: 'مثقاب احترافي لاسلكي', fr: 'Perceuse sans fil', en: 'Cordless Drill' },
+      description: { ar: 'أداة كهربائية للورشات' },
+    },
+  ];
+  assertEq(INITIAL_PRODUCTS.length, 0, 'Production INITIAL_PRODUCTS must remain empty (no hardcoded mock data)');
+  const drillMatches = sampleCatalog.filter((p) =>
     `${p.name.ar} ${p.name.fr} ${p.name.en} ${p.description.ar}`.toLowerCase().includes('مثقاب')
   );
-  assertTrue(drillMatches.length > 0, 'Normal Arabic product search matches real catalog items');
-  const gibberishMatches = INITIAL_PRODUCTS.filter((p) =>
+  assertTrue(drillMatches.length > 0, 'Normal Arabic product search matches catalog items');
+  const gibberishMatches = sampleCatalog.filter((p) =>
     `${p.name.ar} ${p.name.fr} ${p.name.en}`.toLowerCase().includes('wrongsecretcode999')
   );
   assertEq(gibberishMatches.length, 0, 'Wrong secret code behaves identically to non-matching normal product search');

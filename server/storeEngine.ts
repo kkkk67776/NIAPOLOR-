@@ -3,8 +3,7 @@ import {
   atomicWriteJsonSync,
   getDataFilePath,
   isCloudPersistenceEnabled,
-  loadCloudJson,
-  saveCloudJson,
+  loadCloudJsonWithMeta,
   savePersistentJson,
 } from './cloudPersistence';
 import {
@@ -23,9 +22,7 @@ import {
 import { removePublicAnnouncementsForProduct } from './notificationEngine';
 import { normalizeProductImageUrl } from '../src/lib/imageUrl';
 import {
-  INITIAL_COMPANIES,
   INITIAL_OWNER_SETTINGS,
-  INITIAL_PRODUCTS,
   INITIAL_SITE_SETTINGS,
 } from '../src/data/initialData';
 import type {
@@ -41,26 +38,8 @@ import type {
 const STORE_DATA_FILE = getDataFilePath('store_state.json');
 const CLOUD_STORE_KEY = 'echox:storefront_state';
 
-const DEFAULT_CATEGORIES: CategoryItem[] = [
-  { id: 'all', label: 'الكل', icon: '⚡', desc: 'كافة المعروضات المعتمدة' },
-  { id: 'power_tools', label: 'أدوات ومعدات ورشات', icon: '🔧', desc: 'مثاقب، مناشير، ومعدات ورشات' },
-  { id: 'auto_parts', label: 'قطع غيار سيارات', icon: '🚗', desc: 'قطع ميكانيكية وكهربائية للسيارات' },
-  { id: 'electronics', label: 'أجهزة قياس وإلكترونيات', icon: '🔌', desc: 'أجهزة قياس، لوحات وقطع إلكترونية' },
-  { id: 'industrial', label: 'معدات صناعية ثقيلة', icon: '🏭', desc: 'معدات المصانع والورشات الثقيلة' },
-  { id: 'smart_home', label: 'أنظمة وحماية ذكية', icon: '🏠', desc: 'أتمتة وحماية المنازل الذكية' },
-];
-
-const DEFAULT_BANNERS: PromoBanner[] = [
-  {
-    id: 'banner_1',
-    tag: 'عروض حصرية',
-    title: 'عروض وتخفيضات اليوم على كافة المعدات وقطع الغيار',
-    subtitle: 'توصيل سريع لكافة الـ24 ولاية والدفع عند المعاينة والاستلام',
-    active: true,
-    bgGradient: 'from-[#FF6B00] via-[#F97316] to-[#EA580C]',
-  },
-];
-
+const DEFAULT_CATEGORIES: CategoryItem[] = [];
+const DEFAULT_BANNERS: PromoBanner[] = [];
 const DEFAULT_INQUIRIES: ContactInquiry[] = [];
 
 export interface StorefrontDatabase {
@@ -76,8 +55,8 @@ export interface StorefrontDatabase {
 
 function createInitialStoreState(): StorefrontDatabase {
   return {
-    products: INITIAL_PRODUCTS,
-    companies: INITIAL_COMPANIES,
+    products: [],
+    companies: [],
     categories: DEFAULT_CATEGORIES,
     banners: DEFAULT_BANNERS,
     siteSettings: INITIAL_SITE_SETTINGS,
@@ -134,31 +113,16 @@ function mergeLegalProfile(
 
 function mergeStoreState(raw: Partial<StorefrontDatabase>): StorefrontDatabase {
   const def = createInitialStoreState();
-  const rawDesc = raw.siteSettings?.description;
-  const migratedDesc = {
-    ar:
-      !rawDesc?.ar || /متخصص في المعدات|المعدات الميكانيكية|قطع الغيار الأصلية|قطع غيار السيارات|يجمع عالمًا متنوعًا من المنتجات/i.test(rawDesc.ar)
-        ? def.siteSettings.description.ar
-        : rawDesc.ar,
-    fr:
-      !rawDesc?.fr || /spécialisée dans l[’']outillage|pièces détachées|pièces automobiles|une grande variété de produits dans plusieurs catégories/i.test(rawDesc.fr)
-        ? def.siteSettings.description.fr
-        : rawDesc.fr,
-    en:
-      !rawDesc?.en || /specializing in professional tools|genuine spare parts|automotive parts|bringing together a wide variety of products across multiple categories/i.test(rawDesc.en)
-        ? def.siteSettings.description.en
-        : rawDesc.en,
-  };
   return {
-    products: Array.isArray(raw.products) ? raw.products : def.products,
-    companies: Array.isArray(raw.companies) ? raw.companies : def.companies,
-    categories: Array.isArray(raw.categories) && raw.categories.length > 0 ? raw.categories : def.categories,
-    banners: Array.isArray(raw.banners) ? raw.banners : def.banners,
+    products: Array.isArray(raw.products) ? raw.products : [],
+    companies: Array.isArray(raw.companies) ? raw.companies : [],
+    categories: Array.isArray(raw.categories) ? raw.categories : [],
+    banners: Array.isArray(raw.banners) ? raw.banners : [],
     siteSettings: {
       ...def.siteSettings,
       ...(raw.siteSettings || {}),
       slogan: mergeMultilingual(def.siteSettings.slogan, raw.siteSettings?.slogan),
-      description: migratedDesc,
+      description: mergeMultilingual(def.siteSettings.description, raw.siteSettings?.description),
       addressMultilingual: mergeMultilingual(
         def.siteSettings.addressMultilingual,
         raw.siteSettings?.addressMultilingual
@@ -179,27 +143,24 @@ function mergeStoreState(raw: Partial<StorefrontDatabase>): StorefrontDatabase {
       ...(raw.ownerSettings || {}),
       bio: mergeMultilingual(def.ownerSettings.bio, raw.ownerSettings?.bio),
     },
-    inquiries: Array.isArray(raw.inquiries) ? raw.inquiries : def.inquiries,
-    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : new Date().toISOString(),
+    inquiries: Array.isArray(raw.inquiries) ? raw.inquiries : [],
+    updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : new Date(0).toISOString(),
   };
 }
 
 function loadStoreState(): StorefrontDatabase {
+  if (isCloudPersistenceEnabled()) {
+    return createInitialStoreState();
+  }
   try {
     if (fs.existsSync(STORE_DATA_FILE)) {
       const raw = JSON.parse(fs.readFileSync(STORE_DATA_FILE, 'utf-8'));
       return mergeStoreState(raw);
     }
   } catch (err) {
-    console.warn('[StoreEngine] Notice loading store state, using initial data:', err);
+    console.warn('[StoreEngine] Notice loading store state, returning empty state:', err);
   }
-  const initial = createInitialStoreState();
-  try {
-    atomicWriteJsonSync(STORE_DATA_FILE, initial);
-  } catch (err) {
-    console.warn('[StoreEngine] Notice bootstrapping store state file:', err);
-  }
-  return initial;
+  return createInitialStoreState();
 }
 
 async function persistStoreState(state: StorefrontDatabase) {
@@ -208,6 +169,7 @@ async function persistStoreState(state: StorefrontDatabase) {
 
 let storeDb: StorefrontDatabase = loadStoreState();
 let lastStoreCloudSyncAt = 0;
+let storeCloudHydrated = false;
 
 let storeWriteQueue: Promise<void> = Promise.resolve();
 
@@ -279,34 +241,41 @@ export function initStorePaymentBridge(): void {
 
 export async function hydrateStoreStateFromCloud(): Promise<void> {
   if (!isCloudPersistenceEnabled()) return;
-  const remote = await loadCloudJson<Partial<StorefrontDatabase>>(CLOUD_STORE_KEY);
+  const meta = await loadCloudJsonWithMeta<Partial<StorefrontDatabase>>(CLOUD_STORE_KEY);
+  if (meta.ok === false) {
+    console.warn('[StoreEngine] Cloud hydrate failed (preserving memory state, never overwriting Firestore):', meta.error);
+    return;
+  }
   lastStoreCloudSyncAt = Date.now();
-  if (remote && typeof remote === 'object') {
-    storeDb = mergeStoreState(remote);
-    try {
-      atomicWriteJsonSync(STORE_DATA_FILE, storeDb);
-    } catch (err) {
-      console.warn('[StoreEngine] Notice syncing cloud store snapshot to disk:', err);
-    }
+  storeCloudHydrated = true;
+  if (meta.data && typeof meta.data === 'object') {
+    storeDb = mergeStoreState(meta.data);
   } else {
-    const seedRes = await saveCloudJson(CLOUD_STORE_KEY, storeDb);
-    if (!seedRes.ok) {
-      console.warn('[StoreEngine] Initial cloud seed notice:', seedRes.error);
-    }
+    // Firestore document does not exist yet — return empty store state and NEVER seed/overwrite Firestore.
+    storeDb = createInitialStoreState();
   }
 }
 
-export async function syncStoreStateIfStale(force = false, maxAgeMs = 2500): Promise<void> {
-  if (!isCloudPersistenceEnabled()) return;
-  if (!force && Date.now() - lastStoreCloudSyncAt < maxAgeMs) return;
-  const remote = await loadCloudJson<Partial<StorefrontDatabase>>(CLOUD_STORE_KEY);
-  lastStoreCloudSyncAt = Date.now();
-  if (remote && typeof remote === 'object') {
-    storeDb = mergeStoreState(remote);
-    try {
-      atomicWriteJsonSync(STORE_DATA_FILE, storeDb);
-    } catch {}
+export async function syncStoreStateIfStale(
+  force = false,
+  maxAgeMs = 2500
+): Promise<{ ok: boolean; error?: string }> {
+  if (!isCloudPersistenceEnabled()) return { ok: true };
+  if (!force && storeCloudHydrated && Date.now() - lastStoreCloudSyncAt < maxAgeMs) {
+    return { ok: true };
   }
+  const meta = await loadCloudJsonWithMeta<Partial<StorefrontDatabase>>(CLOUD_STORE_KEY);
+  if (meta.ok === false) {
+    return { ok: storeCloudHydrated, error: meta.error || 'Firestore read failed' };
+  }
+  lastStoreCloudSyncAt = Date.now();
+  storeCloudHydrated = true;
+  if (meta.data && typeof meta.data === 'object') {
+    storeDb = mergeStoreState(meta.data);
+  } else if (meta.exists === false) {
+    storeDb = createInitialStoreState();
+  }
+  return { ok: true };
 }
 
 export function getPublicStoreState() {

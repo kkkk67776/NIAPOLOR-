@@ -39,11 +39,7 @@ const STATIC_PATHS = [
   { loc: '/?category=electronics', changefreq: 'weekly', priority: '0.8', multilingual: false },
 ];
 
-const FALLBACK_PRODUCT_IDS = [
-  'prod_titan_drill',
-  'prod_aether_headlight',
-  'prod_fluke_multimeter',
-];
+const FALLBACK_PRODUCT_IDS: string[] = [];
 
 function escapeXml(str: string): string {
   return str

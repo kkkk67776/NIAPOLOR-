@@ -151,35 +151,7 @@ const DEFAULT_COUPONS: CouponRule[] = [
   },
 ];
 
-const DEFAULT_CATALOG: Record<string, ProductCatalogEntry> = {
-  prod_titan_drill: {
-    id: 'prod_titan_drill',
-    sku: 'PROD_TITAN_DRILL',
-    price: 345.0,
-    stock: 14,
-    companyId: 'comp_echox',
-    companyName: 'NIAPOLOR Distribution Tunisie',
-    active: true,
-  },
-  prod_aether_headlight: {
-    id: 'prod_aether_headlight',
-    sku: 'PROD_AETHER_HEADLIGHT',
-    price: 680.0,
-    stock: 6,
-    companyId: 'comp_atlas',
-    companyName: 'Atlas Mécanique & Pièces Sfax',
-    active: true,
-  },
-  prod_fluke_multimeter: {
-    id: 'prod_fluke_multimeter',
-    sku: 'PROD_FLUKE_MULTIMETER',
-    price: 520.0,
-    stock: 8,
-    companyId: 'comp_med_elec',
-    companyName: 'Méditerranée Électronique & Mesure',
-    active: true,
-  },
-};
+const DEFAULT_CATALOG: Record<string, ProductCatalogEntry> = {};
 
 function createInitialDb(env?: EdgeEnv): PaymentSystemDatabase {
   const now = new Date().toISOString();

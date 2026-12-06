@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, WifiOff, RefreshCw } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ProductCard } from './ProductCard';
 
@@ -8,7 +8,15 @@ interface ProductCollectionViewProps {
 }
 
 export const ProductCollectionView: React.FC<ProductCollectionViewProps> = ({ section }) => {
-  const { products, language, setCurrentView } = useStore();
+  const {
+    products,
+    language,
+    setCurrentView,
+    isStoreLoading,
+    storeError,
+    isReconnecting,
+    retryConnection,
+  } = useStore();
 
   const activeProducts = products.filter((p) => p.active);
 
@@ -99,7 +107,40 @@ export const ProductCollectionView: React.FC<ProductCollectionViewProps> = ({ se
 
       {/* 2-Column Vertical Scrollable Grid */}
       <div className="max-w-7xl mx-auto">
-        {sectionProducts.length > 0 ? (
+        {isStoreLoading && sectionProducts.length === 0 ? (
+          <div className="grid grid-cols-2 gap-4 p-4">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="rounded-2xl overflow-hidden bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232C] animate-pulse"
+              >
+                <div className="aspect-[4/3] w-full bg-[#ECE8DF] dark:bg-[#1F1F28]" />
+                <div className="p-3.5 space-y-2">
+                  <div className="h-3.5 w-4/5 rounded bg-[#ECE8DF] dark:bg-[#1F1F28]" />
+                  <div className="h-4 w-2/5 rounded bg-[#FF6B00]/20" />
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : storeError && sectionProducts.length === 0 ? (
+          <div role="alert" className="max-w-md mx-auto p-8 text-center space-y-4">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-[#FF6B00]/12 text-[#FF6B00] flex items-center justify-center">
+              <WifiOff className="w-6 h-6" />
+            </div>
+            <p className="text-sm font-extrabold text-[#111113] dark:text-[#F7F6F3]">{storeError}</p>
+            <button
+              type="button"
+              disabled={isReconnecting}
+              onClick={() => {
+                void retryConnection();
+              }}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isReconnecting ? 'animate-spin' : ''}`} />
+              <span>{isReconnecting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}</span>
+            </button>
+          </div>
+        ) : sectionProducts.length > 0 ? (
           <div className="grid grid-cols-2 gap-4 p-4">
             {sectionProducts.map((product) => (
               <ProductCard key={product.id} product={product} />

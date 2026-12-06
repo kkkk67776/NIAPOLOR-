@@ -46,7 +46,6 @@ import {
   normalizeTunisianPhone,
   TUNISIAN_GOVERNORATES,
 } from '../src/data/governorates';
-import { INITIAL_PRODUCTS } from '../src/data/initialData';
 
 const PAYMENT_DATA_FILE = getDataFilePath('payment_system_data.json');
 const CLOUD_PAYMENT_KEY = 'echox:payment_system_data';
@@ -120,25 +119,7 @@ function maskSecret(val: string): string | undefined {
   return `••••${trimmed.slice(-4)}`;
 }
 
-function buildDefaultCatalog(): Record<string, ProductCatalogEntry> {
-  const map: Record<string, ProductCatalogEntry> = {};
-  for (const prod of INITIAL_PRODUCTS) {
-    map[prod.id] = {
-      id: prod.id,
-      sku: prod.sku || prod.id.toUpperCase(),
-      name: prod.name,
-      image: prod.images?.[0] || '',
-      price: prod.price,
-      stock: typeof prod.stock === 'number' && Number.isFinite(prod.stock) ? Math.max(0, Math.floor(prod.stock)) : 0,
-      companyId: prod.companyId || 'comp_echox',
-      companyName: prod.companyName || 'NIAPOLOR Distribution Tunisie',
-      active: prod.active !== false,
-    };
-  }
-  return map;
-}
-
-const DEFAULT_CATALOG: Record<string, ProductCatalogEntry> = buildDefaultCatalog();
+const DEFAULT_CATALOG: Record<string, ProductCatalogEntry> = {};
 
 const DEFAULT_COUPONS: CouponRule[] = [
   {
@@ -549,6 +530,10 @@ export async function hydratePaymentDbFromCloud(): Promise<void> {
   lastPaymentCloudUpdateTime = meta.updateTime;
   const remote = meta.data;
   const hmacSecret = getValidatedHmacSecret();
+  if (meta.ok === false) {
+    console.warn('[PaymentEngine] Cloud hydrate failed (preserving memory state, never overwriting Firestore):', meta.error);
+    return;
+  }
   if (remote && typeof remote === 'object') {
     paymentDb = mergeDatabaseSnapshot(remote);
     if (!paymentDb.config.bankIntegritySeal && hmacSecret) {
@@ -564,17 +549,12 @@ export async function hydratePaymentDbFromCloud(): Promise<void> {
       console.warn('[PaymentEngine] Notice syncing cloud snapshot to local file:', err);
     }
   } else {
+    // Firestore has no payment doc yet — keep clean empty in-memory state and NEVER overwrite Firestore on startup.
     if (!paymentDb.config.bankIntegritySeal && hmacSecret) {
       paymentDb.config.bankIntegritySeal = computeBankSealWithKey(
         paymentDb.config.methods.bank_transfer,
         hmacSecret
       );
-    }
-    const seedRes = await saveCloudJson(CLOUD_PAYMENT_KEY, paymentDb);
-    if (!seedRes.ok) {
-      console.warn('[PaymentEngine] Initial cloud seed notice:', seedRes.error);
-    } else {
-      lastPaymentCloudUpdateTime = seedRes.updateTime;
     }
   }
 }

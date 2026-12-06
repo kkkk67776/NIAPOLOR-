@@ -5340,7 +5340,16 @@ app.put('/api/admin/chat/config', async (req: Request, res: Response) => {
 // ==========================================
 app.get('/api/store/state', async (_req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  await syncStoreStateIfStale(false).catch(() => {});
+  const syncRes = await syncStoreStateIfStale(false).catch((err) => ({
+    ok: false,
+    error: (err as Error)?.message || 'Firestore read failed',
+  }));
+  if (!syncRes.ok) {
+    return res.status(503).json({
+      success: false,
+      error: 'تعذر الاتصال بقاعدة البيانات. يرجى المحاولة لاحقاً.',
+    });
+  }
   return res.json({
     success: true,
     ...getPublicStoreState(),

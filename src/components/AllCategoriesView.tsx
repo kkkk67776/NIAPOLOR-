@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, WifiOff, RefreshCw } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 
 export const AllCategoriesView: React.FC = () => {
@@ -10,24 +10,17 @@ export const AllCategoriesView: React.FC = () => {
     t,
     setSelectedCategory,
     setCurrentView,
+    isStoreLoading,
+    storeError,
+    isReconnecting,
+    retryConnection,
   } = useStore();
 
   const [failedImages, setFailedImages] = useState<Record<string, boolean>>({});
 
   const activeProducts = products.filter((p) => p.active);
 
-  const categoryList = (
-    categories && categories.length > 0
-      ? categories
-      : [
-          { id: 'all', label: t.categories.all, icon: '⚡' },
-          { id: 'electronics', label: t.categories.electronics, icon: '📱' },
-          { id: 'auto_parts', label: t.categories.auto_parts, icon: '🚗' },
-          { id: 'power_tools', label: t.categories.power_tools, icon: '🔧' },
-          { id: 'smart_home', label: t.categories.smart_home, icon: '🏠' },
-          { id: 'industrial', label: t.categories.industrial, icon: '⚙️' },
-        ]
-  )
+  const categoryList = (categories || [])
     .filter((c) => c.id !== 'all')
     .map((c) => {
       const count = activeProducts.filter((p) => p.category === c.id).length;
@@ -116,6 +109,34 @@ export const AllCategoriesView: React.FC = () => {
 
       {/* 2-Column Vertical Scrollable Grid */}
       <div className="max-w-7xl mx-auto">
+        {isStoreLoading && categoryList.length === 0 ? (
+          <div className="grid grid-cols-2 gap-4 p-4">
+            {Array.from({ length: 6 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="aspect-[4/3] rounded-2xl bg-[#ECE8DF] dark:bg-[#1F1F28] animate-pulse"
+              />
+            ))}
+          </div>
+        ) : storeError && categoryList.length === 0 ? (
+          <div role="alert" className="max-w-md mx-auto p-8 text-center space-y-4">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-[#FF6B00]/12 text-[#FF6B00] flex items-center justify-center">
+              <WifiOff className="w-6 h-6" />
+            </div>
+            <p className="text-sm font-extrabold text-[#111113] dark:text-[#F7F6F3]">{storeError}</p>
+            <button
+              type="button"
+              disabled={isReconnecting}
+              onClick={() => {
+                void retryConnection();
+              }}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] disabled:opacity-60 text-white text-xs font-bold cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isReconnecting ? 'animate-spin' : ''}`} />
+              <span>{isReconnecting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}</span>
+            </button>
+          </div>
+        ) : (
         <div className="grid grid-cols-2 gap-4 p-4">
           {categoryList.map((cat) => {
             const hasImage = Boolean(cat.imageUrl && !failedImages[`${cat.id}:${cat.imageUrl}`]);
@@ -172,6 +193,7 @@ export const AllCategoriesView: React.FC = () => {
             );
           })}
         </div>
+        )}
       </div>
     </div>
   );

@@ -58,11 +58,10 @@ export interface ServerPersistenceStatus {
   lastCloudError: string | null;
 }
 import { 
-  INITIAL_COMPANIES, 
-  INITIAL_PRODUCTS, 
   INITIAL_OWNER_SETTINGS, 
   INITIAL_SITE_SETTINGS 
 } from '../data/initialData';
+import { buildApiUrl, STORE_FETCH_ERROR_MESSAGE } from '../lib/apiClient';
 import { getTranslation } from '../data/translations';
 import { 
   getAuthorizedOwnerEmail, 
@@ -262,7 +261,9 @@ interface StoreContextType {
   isDarkMode: boolean;
   toggleDarkMode: () => void;
 
-  // Connectivity & Offline State
+  // Connectivity, Loading & Error State
+  isStoreLoading: boolean;
+  storeError: string | null;
   isOnline: boolean;
   isReconnecting: boolean;
   justReconnected: boolean;
@@ -525,45 +526,15 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return cleaned.length > 0 ? cleaned : ['/assets/images/niapolor-badge.webp'];
   };
 
-  // 3. Products
-  const [products, setProducts] = useState<Product[]>(() => {
-    try {
-      const saved = localStorage.getItem('echox_products');
-      if (!saved) return INITIAL_PRODUCTS;
-      const parsed: Product[] = JSON.parse(saved);
-      return parsed.map(p => ({ ...p, images: normalizeProductImagesList(p) }));
-    } catch {
-      return INITIAL_PRODUCTS;
-    }
-  });
+  // 2.9 Live Store API Loading & Error State
+  const [isStoreLoading, setIsStoreLoading] = useState<boolean>(true);
+  const [storeError, setStoreError] = useState<string | null>(null);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem('echox_products', JSON.stringify(products));
-    } catch (e) {
-      console.warn('Storage write error:', e);
-    }
-  }, [products]);
+  // 3. Products (loaded exclusively from /api/store/state — no hardcoded mock data)
+  const [products, setProducts] = useState<Product[]>([]);
 
-  // 4. Companies
-  const [companies, setCompanies] = useState<Company[]>(() => {
-    try {
-      const saved = localStorage.getItem('echox_companies');
-      if (!saved) return INITIAL_COMPANIES;
-      const parsed: Company[] = JSON.parse(saved);
-      return parsed.map(c => ({ ...c, logo: normalizeAssetUrl(c.logo) }));
-    } catch {
-      return INITIAL_COMPANIES;
-    }
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('echox_companies', JSON.stringify(companies));
-    } catch (e) {
-      console.warn('Storage write error:', e);
-    }
-  }, [companies]);
+  // 4. Companies (loaded exclusively from /api/store/state — no hardcoded mock data)
+  const [companies, setCompanies] = useState<Company[]>([]);
 
   // 5. Orders
   const getDeletedOrderIds = (): string[] => {
@@ -609,32 +580,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [orders]);
 
-  // 5.1 Categories & Chips
-  const DEFAULT_CATEGORIES: CategoryItem[] = [
-    { id: 'all', label: 'الكل', icon: '⚡', desc: 'كافة المعروضات المعتمدة' },
-    { id: 'power_tools', label: 'أدوات ومعدات ورشات', icon: '🔧', desc: 'مثاقب، مناشير، ومعدات ورشات' },
-    { id: 'auto_parts', label: 'قطع غيار سيارات', icon: '🚗', desc: 'قطع ميكانيكية وكهربائية للسيارات' },
-    { id: 'electronics', label: 'أجهزة قياس وإلكترونيات', icon: '🔌', desc: 'أجهزة قياس، لوحات وقطع إلكترونية' },
-    { id: 'industrial', label: 'معدات صناعية ثقيلة', icon: '🏭', desc: 'معدات المصانع والورشات الثقيلة' },
-    { id: 'smart_home', label: 'أنظمة وحماية ذكية', icon: '🏠', desc: 'أتمتة وحماية المنازل الذكية' },
-  ];
-
-  const [categories, setCategories] = useState<CategoryItem[]>(() => {
-    try {
-      const saved = localStorage.getItem('echox_categories');
-      return saved ? JSON.parse(saved) : DEFAULT_CATEGORIES;
-    } catch {
-      return DEFAULT_CATEGORIES;
-    }
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('echox_categories', JSON.stringify(categories));
-    } catch (e) {
-      console.warn('Storage write error:', e);
-    }
-  }, [categories]);
+  // 5.1 Categories & Chips (loaded exclusively from /api/store/state)
+  const [categories, setCategories] = useState<CategoryItem[]>([]);
 
   const pushAdminStoreState = async (
     patch: Record<string, unknown>
@@ -822,34 +769,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return res;
   };
 
-  // 5.2 Banners & Promos
-  const DEFAULT_BANNERS: PromoBanner[] = [
-    {
-      id: 'banner_1',
-      tag: 'عروض حصرية',
-      title: 'عروض وتخفيضات اليوم على كافة المعدات وقطع الغيار',
-      subtitle: 'توصيل سريع لكافة الـ24 ولاية والدفع عند المعاينة والاستلام',
-      active: true,
-      bgGradient: 'from-[#FF6B00] via-[#F97316] to-[#E05E00]'
-    }
-  ];
-
-  const [banners, setBanners] = useState<PromoBanner[]>(() => {
-    try {
-      const saved = localStorage.getItem('echox_banners');
-      return saved ? JSON.parse(saved) : DEFAULT_BANNERS;
-    } catch {
-      return DEFAULT_BANNERS;
-    }
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('echox_banners', JSON.stringify(banners));
-    } catch (e) {
-      console.warn('Storage write error:', e);
-    }
-  }, [banners]);
+  // 5.2 Banners & Promos (loaded exclusively from /api/store/state)
+  const [banners, setBanners] = useState<PromoBanner[]>([]);
 
   const addBanner = async (bannerData: Omit<PromoBanner, 'id'>): Promise<{ ok: boolean; error?: string }> => {
     const newBanner: PromoBanner = {
@@ -966,63 +887,54 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { ok: true, order: res.order };
   };
 
-  const migrateLegacySiteSettings = (raw: SiteSettings): SiteSettings => {
-    const desc = { ...(raw?.description || INITIAL_SITE_SETTINGS.description) };
-    const slogan = { ...(raw?.slogan || INITIAL_SITE_SETTINGS.slogan) };
-    if (!desc.ar || /متخصص في المعدات|المعدات الميكانيكية|قطع الغيار الأصلية|قطع غيار السيارات|يجمع عالمًا متنوعًا من المنتجات|الدفع عند الاستلام/i.test(desc.ar)) {
-      desc.ar = INITIAL_SITE_SETTINGS.description.ar;
-    }
-    if (!desc.fr || /spécialisée dans l[’']outillage|pièces détachées|pièces automobiles|une grande variété de produits dans plusieurs catégories|paiement à la livraison/i.test(desc.fr)) {
-      desc.fr = INITIAL_SITE_SETTINGS.description.fr;
-    }
-    if (!desc.en || /specializing in professional tools|genuine spare parts|automotive parts|bringing together a wide variety of products across multiple categories|cash on delivery/i.test(desc.en)) {
-      desc.en = INITIAL_SITE_SETTINGS.description.en;
-    }
-    if (!slogan.ar || /المنصة التونسية الرائدة للأجهزة والقطع الأصلية/i.test(slogan.ar)) {
-      slogan.ar = INITIAL_SITE_SETTINGS.slogan.ar;
-    }
-    if (!slogan.fr || /plateforme tunisienne de référence|pièces certifiées/i.test(slogan.fr)) {
-      slogan.fr = INITIAL_SITE_SETTINGS.slogan.fr;
-    }
-    if (!slogan.en || /Premier Platform for Genuine Equipment/i.test(slogan.en)) {
-      slogan.en = INITIAL_SITE_SETTINGS.slogan.en;
-    }
+  const normalizeSiteSettings = (raw: Partial<SiteSettings> | null | undefined): SiteSettings => {
+    const safeRaw = raw && typeof raw === 'object' ? raw : {};
+    const mergeMl = (
+      base: { ar: string; fr: string; en: string } | undefined,
+      patch?: Partial<{ ar: string; fr: string; en: string }>
+    ) => ({
+      ar: patch?.ar ?? base?.ar ?? '',
+      fr: patch?.fr ?? base?.fr ?? '',
+      en: patch?.en ?? base?.en ?? '',
+    });
     return {
       ...INITIAL_SITE_SETTINGS,
-      ...raw,
-      storeName: 'NIAPOLOR',
-      slogan,
-      description: desc,
+      ...safeRaw,
+      storeName: safeRaw.storeName || INITIAL_SITE_SETTINGS.storeName,
+      slogan: mergeMl(INITIAL_SITE_SETTINGS.slogan, safeRaw.slogan),
+      description: mergeMl(INITIAL_SITE_SETTINGS.description, safeRaw.description),
+      addressMultilingual: mergeMl(
+        INITIAL_SITE_SETTINGS.addressMultilingual,
+        safeRaw.addressMultilingual
+      ),
+      workingHours: mergeMl(INITIAL_SITE_SETTINGS.workingHours, safeRaw.workingHours),
+      announcementText: mergeMl(
+        INITIAL_SITE_SETTINGS.announcementText,
+        safeRaw.announcementText
+      ),
+      deliveryTimeEstimate: mergeMl(
+        INITIAL_SITE_SETTINGS.deliveryTimeEstimate,
+        safeRaw.deliveryTimeEstimate
+      ),
+      legalProfile: {
+        ...INITIAL_SITE_SETTINGS.legalProfile!,
+        ...(safeRaw.legalProfile || {}),
+        customLegalNotice: mergeMl(
+          INITIAL_SITE_SETTINGS.legalProfile?.customLegalNotice,
+          safeRaw.legalProfile?.customLegalNotice
+        ),
+      },
     };
   };
 
-  // 6. Settings
-  const [siteSettings, setSiteSettingsState] = useState<SiteSettings>(() => {
-    try {
-      const saved = localStorage.getItem('echox_site_settings');
-      return saved ? migrateLegacySiteSettings(JSON.parse(saved)) : INITIAL_SITE_SETTINGS;
-    } catch {
-      return INITIAL_SITE_SETTINGS;
-    }
-  });
+  // 6. Settings (structural defaults until authoritative API responds)
+  const [siteSettings, setSiteSettingsState] = useState<SiteSettings>(INITIAL_SITE_SETTINGS);
 
-  const [ownerSettings, setOwnerSettingsState] = useState<OwnerSettings>(() => {
-    try {
-      const saved = localStorage.getItem('echox_owner_settings');
-      const base = saved ? JSON.parse(saved) : INITIAL_OWNER_SETTINGS;
-      return {
-        ...base,
-        loginEmail: getAuthorizedOwnerEmail(),
-        primaryPhone: getAuthorizedOwnerPhone()
-      };
-    } catch {
-      return {
-        ...INITIAL_OWNER_SETTINGS,
-        loginEmail: getAuthorizedOwnerEmail(),
-        primaryPhone: getAuthorizedOwnerPhone()
-      };
-    }
-  });
+  const [ownerSettings, setOwnerSettingsState] = useState<OwnerSettings>(() => ({
+    ...INITIAL_OWNER_SETTINGS,
+    loginEmail: getAuthorizedOwnerEmail(),
+    primaryPhone: getAuthorizedOwnerPhone(),
+  }));
 
   const applyPublicServerState = (data: any) => {
     if (!data || typeof data !== 'object') return;
@@ -1040,70 +952,60 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }));
       setCompanies(normCompanies);
     }
-    if (Array.isArray(data.categories) && data.categories.length > 0) {
+    if (Array.isArray(data.categories)) {
       setCategories(data.categories);
     }
     if (Array.isArray(data.banners)) {
       setBanners(data.banners);
     }
     if (data.siteSettings && typeof data.siteSettings === 'object') {
-      setSiteSettingsState(prev => {
-        const merged = migrateLegacySiteSettings({ ...prev, ...data.siteSettings });
-        try {
-          localStorage.setItem('echox_site_settings', JSON.stringify(merged));
-        } catch {
-          // ignore
-        }
-        return merged;
+      setSiteSettingsState(normalizeSiteSettings(data.siteSettings));
+    }
+  };
+
+  const fetchStoreStateFromApi = async (): Promise<{
+    ok: boolean;
+    isSwOffline: boolean;
+    data: any | null;
+  }> => {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(buildApiUrl('/api/store/state'), {
+        cache: 'no-store',
+        signal: controller.signal,
       });
+      const swCacheHeader = res.headers.get('X-ECHOX-Cache');
+      const isSwOffline = swCacheHeader === 'OFFLINE' || swCacheHeader === 'OFFLINE-MISS';
+      if (!res.ok) {
+        return { ok: false, isSwOffline, data: null };
+      }
+      const data = await res.json().catch(() => null);
+      if (!data || data.success !== true) {
+        return { ok: false, isSwOffline, data: null };
+      }
+      return { ok: true, isSwOffline, data };
+    } catch {
+      return { ok: false, isSwOffline: false, data: null };
+    } finally {
+      window.clearTimeout(timer);
     }
   };
 
   const refreshStoreState = async (): Promise<void> => {
     try {
-      const res = await fetch('/api/store/state', { cache: 'no-store' });
-      const swCacheHeader = res.headers.get('X-ECHOX-Cache');
-      const isSwOffline = swCacheHeader === 'OFFLINE' || swCacheHeader === 'OFFLINE-MISS';
-      if (!res.ok) {
-        if (isSwOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-          setIsOnline(false);
-        }
+      const result = await fetchStoreStateFromApi();
+      if (!result.ok || !result.data) {
+        setStoreError(STORE_FETCH_ERROR_MESSAGE);
+        setIsOnline(false);
         return;
       }
-      const data = await res.json().catch(() => null);
-      if (data && data.success) {
-        applyPublicServerState(data);
-        if (isSwOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-          setIsOnline(false);
-        } else {
-          setIsOnline(true);
-          const nowIso = new Date().toISOString();
-          setLastSyncedAt(nowIso);
-          try {
-            localStorage.setItem('echox_last_synced_at', nowIso);
-          } catch {
-            // ignore
-          }
-        }
-      }
-    } catch {
-      setIsOnline(false);
-    }
-  };
-
-  const retryConnection = async (): Promise<boolean> => {
-    setIsReconnecting(true);
-    try {
-      const res = await fetch('/api/store/state', { cache: 'no-store' });
-      const swCacheHeader = res.headers.get('X-ECHOX-Cache');
-      const isSwOffline = swCacheHeader === 'OFFLINE' || swCacheHeader === 'OFFLINE-MISS';
-      if (!res.ok || isSwOffline) {
+      applyPublicServerState(result.data);
+      setStoreError(null);
+      if (result.isSwOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
         setIsOnline(false);
-        return false;
-      }
-      const data = await res.json().catch(() => null);
-      if (data && data.success) {
-        applyPublicServerState(data);
+      } else {
+        setIsOnline(true);
         const nowIso = new Date().toISOString();
         setLastSyncedAt(nowIso);
         try {
@@ -1111,21 +1013,48 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         } catch {
           // ignore
         }
-        setIsOnline(prev => {
-          if (!prev) {
-            setJustReconnected(true);
-            setTimeout(() => setJustReconnected(false), 4500);
-          }
-          return true;
-        });
-        await Promise.allSettled([refreshPaymentConfig(), refreshChatConfig()]);
-        return true;
       }
-      return false;
     } catch {
+      setStoreError(STORE_FETCH_ERROR_MESSAGE);
+      setIsOnline(false);
+    } finally {
+      setIsStoreLoading(false);
+    }
+  };
+
+  const retryConnection = async (): Promise<boolean> => {
+    setIsReconnecting(true);
+    try {
+      const result = await fetchStoreStateFromApi();
+      if (!result.ok || !result.data || result.isSwOffline) {
+        setStoreError(STORE_FETCH_ERROR_MESSAGE);
+        setIsOnline(false);
+        return false;
+      }
+      applyPublicServerState(result.data);
+      setStoreError(null);
+      const nowIso = new Date().toISOString();
+      setLastSyncedAt(nowIso);
+      try {
+        localStorage.setItem('echox_last_synced_at', nowIso);
+      } catch {
+        // ignore
+      }
+      setIsOnline(prev => {
+        if (!prev) {
+          setJustReconnected(true);
+          setTimeout(() => setJustReconnected(false), 4500);
+        }
+        return true;
+      });
+      await Promise.allSettled([refreshPaymentConfig(), refreshChatConfig()]);
+      return true;
+    } catch {
+      setStoreError(STORE_FETCH_ERROR_MESSAGE);
       setIsOnline(false);
       return false;
     } finally {
+      setIsStoreLoading(false);
       setIsReconnecting(false);
     }
   };
@@ -2551,6 +2480,8 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       isDarkMode,
       toggleDarkMode,
 
+      isStoreLoading,
+      storeError,
       isOnline,
       isReconnecting,
       justReconnected,

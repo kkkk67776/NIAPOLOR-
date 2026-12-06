@@ -1,7 +1,5 @@
 import {
-  INITIAL_COMPANIES,
   INITIAL_OWNER_SETTINGS,
-  INITIAL_PRODUCTS,
   INITIAL_SITE_SETTINGS,
 } from '../../src/data/initialData';
 import type {
@@ -29,26 +27,8 @@ import { getEdgeCustomerById, verifyEdgeCustomerSession } from './customerEdge';
 
 const CLOUD_STORE_KEY = 'echox:storefront_state';
 
-const DEFAULT_CATEGORIES: CategoryItem[] = [
-  { id: 'all', label: 'الكل', icon: '⚡', desc: 'كافة المعروضات المعتمدة' },
-  { id: 'power_tools', label: 'أدوات ومعدات ورشات', icon: '🔧', desc: 'مثاقب، مناشير، ومعدات ورشات' },
-  { id: 'auto_parts', label: 'قطع غيار سيارات', icon: '🚗', desc: 'قطع ميكانيكية وكهربائية للسيارات' },
-  { id: 'electronics', label: 'أجهزة قياس وإلكترونيات', icon: '🔌', desc: 'أجهزة قياس، لوحات وقطع إلكترونية' },
-  { id: 'industrial', label: 'معدات صناعية ثقيلة', icon: '🏭', desc: 'معدات المصانع والورشات الثقيلة' },
-  { id: 'smart_home', label: 'أنظمة وحماية ذكية', icon: '🏠', desc: 'أتمتة وحماية المنازل الذكية' },
-];
-
-const DEFAULT_BANNERS: PromoBanner[] = [
-  {
-    id: 'banner_1',
-    tag: 'عروض حصرية',
-    title: 'عروض وتخفيضات اليوم على كافة المعدات وقطع الغيار',
-    subtitle: 'توصيل سريع لكافة الـ24 ولاية والدفع عند المعاينة والاستلام',
-    active: true,
-    bgGradient: 'from-[#FF6B00] via-[#F97316] to-[#EA580C]',
-  },
-];
-
+const DEFAULT_CATEGORIES: CategoryItem[] = [];
+const DEFAULT_BANNERS: PromoBanner[] = [];
 const DEFAULT_INQUIRIES: ContactInquiry[] = [];
 
 export interface StorefrontDatabase {
@@ -64,8 +44,8 @@ export interface StorefrontDatabase {
 
 function createInitialStoreState(): StorefrontDatabase {
   return {
-    products: INITIAL_PRODUCTS,
-    companies: INITIAL_COMPANIES,
+    products: [],
+    companies: [],
     categories: DEFAULT_CATEGORIES,
     banners: DEFAULT_BANNERS,
     siteSettings: INITIAL_SITE_SETTINGS,
@@ -89,31 +69,16 @@ function mergeMultilingual(
 export function mergeStoreState(raw: Partial<StorefrontDatabase> | null): StorefrontDatabase {
   const def = createInitialStoreState();
   if (!raw || typeof raw !== 'object') return def;
-  const rawDesc = raw.siteSettings?.description;
-  const migratedDesc = {
-    ar:
-      !rawDesc?.ar || /متخصص في المعدات|المعدات الميكانيكية|قطع الغيار الأصلية|قطع غيار السيارات|يجمع عالمًا متنوعًا من المنتجات/i.test(rawDesc.ar)
-        ? def.siteSettings.description.ar
-        : rawDesc.ar,
-    fr:
-      !rawDesc?.fr || /spécialisée dans l[’']outillage|pièces détachées|pièces automobiles|une grande variété de produits dans plusieurs catégories/i.test(rawDesc.fr)
-        ? def.siteSettings.description.fr
-        : rawDesc.fr,
-    en:
-      !rawDesc?.en || /specializing in professional tools|genuine spare parts|automotive parts|bringing together a wide variety of products across multiple categories/i.test(rawDesc.en)
-        ? def.siteSettings.description.en
-        : rawDesc.en,
-  };
   return {
-    products: Array.isArray(raw.products) ? raw.products : def.products,
-    companies: Array.isArray(raw.companies) ? raw.companies : def.companies,
-    categories: Array.isArray(raw.categories) && raw.categories.length > 0 ? raw.categories : def.categories,
-    banners: Array.isArray(raw.banners) ? raw.banners : def.banners,
+    products: Array.isArray(raw.products) ? raw.products : [],
+    companies: Array.isArray(raw.companies) ? raw.companies : [],
+    categories: Array.isArray(raw.categories) ? raw.categories : [],
+    banners: Array.isArray(raw.banners) ? raw.banners : [],
     siteSettings: {
       ...def.siteSettings,
       ...(raw.siteSettings || {}),
       slogan: mergeMultilingual(def.siteSettings.slogan, raw.siteSettings?.slogan),
-      description: migratedDesc,
+      description: mergeMultilingual(def.siteSettings.description, raw.siteSettings?.description),
       addressMultilingual: mergeMultilingual(
         def.siteSettings.addressMultilingual,
         raw.siteSettings?.addressMultilingual
