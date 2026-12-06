@@ -17,17 +17,53 @@
  *   node scripts/generate-bootstrap-hashes.mjs --validate-env
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import argon2 from 'argon2';
 
-const ARGON2_OPTIONS = {
-  type: argon2.argon2id,
-  memoryCost: 65536,
-  timeCost: 3,
-  parallelism: 4,
-};
+const SUPPORTED_PREBUILD_PLATFORMS = new Set([
+  'linux-x64',
+  'linux-arm64',
+  'linux-arm',
+  'darwin-arm64',
+  'win32-x64',
+  'freebsd-x64',
+  'freebsd-arm64',
+]);
+
+async function loadArgon2() {
+  const target = `${process.platform}-${process.arch}`;
+  try {
+    const mod = await import('argon2');
+    return mod.default || mod;
+  } catch (err) {
+    const reason = err?.message || 'Unable to load native argon2 binding.';
+    if (process.platform === 'android') {
+      throw new Error(
+        `Unsupported platform (${target} / Android Termux): argon2@0.45.2 does not ship prebuilt Android N-API binaries and fails without Android NDK.\n` +
+          `Run this script in a standard Linux Node 22 environment instead:\n` +
+          `  - GitHub Codespaces (uses .devcontainer/devcontainer.json with Linux x64 Node 22)\n` +
+          `  - Docker: docker run --rm -it -v "$PWD:/app" -w /app node:22-bookworm-slim sh -c "npm ci --no-audit --no-fund && node scripts/generate-bootstrap-hashes.mjs"\n` +
+          `  - Railway ephemeral Linux shell\n` +
+          `Details: ${reason}`
+      );
+    }
+    throw new Error(
+      `Failed to load native argon2 package on ${target}. Run \`npm ci\` on a compatible Linux Node 20+/22 environment first.\n` +
+        `Details: ${reason}`
+    );
+  }
+}
+
+function getArgon2Options(argon2) {
+  return {
+    type: argon2.argon2id,
+    memoryCost: 65536,
+    timeCost: 3,
+    parallelism: 4,
+  };
+}
 
 function cleanEnvHash(raw, varName) {
   let val = String(raw || '')
@@ -226,10 +262,57 @@ function runValidateEnvOnly() {
   }
 }
 
+async function runSelfTest() {
+  const target = `${process.platform}-${process.arch}`;
+  const prebuildSupported = SUPPORTED_PREBUILD_PLATFORMS.has(target);
+  const argon2 = await loadArgon2();
+  const options = getArgon2Options(argon2);
+
+  // Ephemeral CSPRNG values generated solely in memory — zero hardcoded secrets or hashes.
+  const sampleAccess = crypto.randomBytes(18).toString('base64url');
+  const samplePin = String(crypto.randomInt(100000, 999999));
+  const wrongInput = crypto.randomBytes(18).toString('base64url');
+
+  const accessHash = await argon2.hash(sampleAccess, options);
+  const pinHash = await argon2.hash(samplePin, options);
+
+  const accessPhcOk = isValidServerArgon2idHash(accessHash);
+  const pinPhcOk = isValidServerArgon2idHash(pinHash);
+  const accessVerifyOk = await argon2.verify(accessHash, sampleAccess);
+  const pinVerifyOk = await argon2.verify(pinHash, samplePin);
+  const wrongRejected = !(await argon2.verify(accessHash, wrongInput)) && !(await argon2.verify(pinHash, '000000'));
+
+  const checks = {
+    PLATFORM_TARGET: target,
+    PREBUILT_BINARY_SUPPORTED: prebuildSupported ? 'PASS' : 'WARN (compiled from source)',
+    NODE_VERSION: process.version,
+    ARGON2_NATIVE_MODULE_LOAD: 'PASS',
+    ARGON2ID_ACCESS_HASH_GENERATED: accessPhcOk ? 'PASS' : 'FAIL',
+    ARGON2ID_PIN_HASH_GENERATED: pinPhcOk ? 'PASS' : 'FAIL',
+    ARGON2ID_ACCESS_VERIFY: accessVerifyOk ? 'PASS' : 'FAIL',
+    ARGON2ID_PIN_VERIFY: pinVerifyOk ? 'PASS' : 'FAIL',
+    ARGON2ID_WRONG_INPUT_REJECTED: wrongRejected ? 'PASS' : 'FAIL',
+    SECRETS_OR_HASHES_PRINTED: 'NO',
+    FILES_WRITTEN: 'NO',
+  };
+
+  console.log('=== NIAPOLOR Argon2id Environment Self-Test (zero secrets displayed) ===');
+  for (const [k, v] of Object.entries(checks)) {
+    console.log(`${k}: ${v}`);
+  }
+  if (!accessPhcOk || !pinPhcOk || !accessVerifyOk || !pinVerifyOk || !wrongRejected) {
+    process.exit(1);
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (args.length === 1 && args[0] === '--validate-env') {
     runValidateEnvOnly();
+    return;
+  }
+  if (args.length === 1 && args[0] === '--self-test') {
+    await runSelfTest();
     return;
   }
   if (args.length > 0) {
@@ -237,11 +320,17 @@ async function main() {
       'ERROR: Do NOT pass secrets as command-line arguments (they get saved in shell history).\n' +
         'Run interactively with no arguments:\n' +
         '  node scripts/generate-bootstrap-hashes.mjs\n' +
+        'Or run environment self-test (no secrets required):\n' +
+        '  node scripts/generate-bootstrap-hashes.mjs --self-test\n' +
         'Or run format/precedence validation:\n' +
         '  node scripts/generate-bootstrap-hashes.mjs --validate-env'
     );
     process.exit(2);
   }
+
+  // Load native argon2 BEFORE prompting so incompatible platforms (e.g. Android Termux) fail fast.
+  const argon2 = await loadArgon2();
+  const argon2Options = getArgon2Options(argon2);
 
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     console.error(
@@ -251,6 +340,7 @@ async function main() {
   }
 
   console.log('=== NIAPOLOR Safe Local Argon2id Bootstrap Generator ===');
+  console.log(`- Runtime: ${process.platform}-${process.arch} | Node ${process.version}`);
   console.log('- Input is hidden (masked with *).');
   console.log('- 100% offline local computation — no network calls.');
   console.log('- Nothing is written to files, .env, Firestore, or Git.');
@@ -263,24 +353,33 @@ async function main() {
     v.length < 4 ? 'PIN must be at least 4 characters (6 digits recommended).' : null
   );
 
-  const accessHash = await argon2.hash(accessCode, ARGON2_OPTIONS);
-  const pinHash = await argon2.hash(pin, ARGON2_OPTIONS);
+  const accessHash = await argon2.hash(accessCode, argon2Options);
+  const pinHash = await argon2.hash(pin, argon2Options);
 
-  const accessVerified = isValidServerArgon2idHash(accessHash) && (await argon2.verify(accessHash, accessCode));
-  const pinVerified = isValidServerArgon2idHash(pinHash) && (await argon2.verify(pinHash, pin));
+  const accessPhcOk = isValidServerArgon2idHash(accessHash);
+  const pinPhcOk = isValidServerArgon2idHash(pinHash);
+  const accessVerified = accessPhcOk && (await argon2.verify(accessHash, accessCode));
+  const pinVerified = pinPhcOk && (await argon2.verify(pinHash, pin));
+
+  console.log('\n=== Verification Summary (plaintext codes are NEVER printed) ===');
+  console.log(`ARGON2_NATIVE_MODULE: PASS`);
+  console.log(`ECHOX_BOOTSTRAP_ACCESS_HASH_FORMAT: ${accessPhcOk ? 'PASS' : 'FAIL'}`);
+  console.log(`ECHOX_BOOTSTRAP_ACCESS_HASH_VERIFY: ${accessVerified ? 'PASS' : 'FAIL'}`);
+  console.log(`ECHOX_BOOTSTRAP_PIN_HASH_FORMAT: ${pinPhcOk ? 'PASS' : 'FAIL'}`);
+  console.log(`ECHOX_BOOTSTRAP_PIN_HASH_VERIFY: ${pinVerified ? 'PASS' : 'FAIL'}`);
+  console.log(`FILES_WRITTEN: NO | NETWORK_CALLS: NO`);
 
   if (!accessVerified || !pinVerified) {
     console.error('ERROR: Self-verification failed. Do NOT use these values.');
     process.exit(1);
   }
 
-  console.log('\nSelf-verification: PASS (both hashes match Argon2id verification in server.ts).');
-  console.log('Copy each value directly into Railway -> Service -> Variables (NO outer quotes):\n');
+  console.log('\nCopy each hash value directly into Railway -> Service -> Variables (NO outer quotes):\n');
   console.log('ECHOX_BOOTSTRAP_ACCESS_HASH=');
   console.log(accessHash);
   console.log('\nECHOX_BOOTSTRAP_PIN_HASH=');
   console.log(pinHash);
-  console.log('\nIMPORTANT: After saving in Railway, run `clear` and clear your Android clipboard.');
+  console.log('\nIMPORTANT: After saving in Railway, run `clear` and clear your clipboard.');
 }
 
 main().catch((err) => {

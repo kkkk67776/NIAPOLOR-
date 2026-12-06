@@ -1,0 +1,12 @@
+{
+  "name": "NIAPOLOR Linux Bootstrap Environment (Node 22)",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:1-22-bookworm",
+  "postCreateCommand": "npm ci --no-audit --no-fund",
+  "remoteUser": "node",
+  "features": {},
+  "customizations": {
+    "codespaces": {
+      "openFiles": []
+    }
+  }
+}

@@ -14,7 +14,10 @@
     "start": "NODE_ENV=production tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "security:bootstrap-hashes": "node scripts/generate-bootstrap-hashes.mjs",
+    "security:self-test": "node scripts/generate-bootstrap-hashes.mjs --self-test",
+    "security:validate-bootstrap": "node scripts/generate-bootstrap-hashes.mjs --validate-env"
   },
   "dependencies": {
     "@emailjs/browser": "^5.0.3",
