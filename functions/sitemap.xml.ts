@@ -6,13 +6,14 @@ interface PagesFunctionContext {
   env: EdgeEnv;
 }
 
-const LEGACY_RENDER_HOST = ['echox-store', 'onrender', 'com'].join('.');
+const LEGACY_RENDER_SUFFIX = '.onrender.com';
 
 function resolveBackendOrigin(env: EdgeEnv): string {
   const raw = (env.BACKEND_ORIGIN || DEFAULT_BACKEND_ORIGIN).trim().replace(/\/$/, '');
   try {
     const parsed = new URL(raw);
-    if (parsed.hostname.toLowerCase() === LEGACY_RENDER_HOST) {
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'onrender.com' || host.endsWith(LEGACY_RENDER_SUFFIX)) {
       return DEFAULT_BACKEND_ORIGIN;
     }
   } catch {

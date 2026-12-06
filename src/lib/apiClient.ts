@@ -17,7 +17,16 @@ export function resolveApiBaseUrl(): string {
     .toString()
     .trim()
     .replace(/\/+$/, '');
-  if (configured) return configured;
+  if (configured) {
+    try {
+      const host = new URL(configured).hostname.toLowerCase();
+      if (host !== 'onrender.com' && !host.endsWith('.onrender.com')) {
+        return configured;
+      }
+    } catch {
+      // Ignore malformed VITE_API_BASE_URL and fall back to same-origin / Railway
+    }
+  }
 
   if (typeof window !== 'undefined') {
     const host = window.location.hostname.toLowerCase();

@@ -2090,8 +2090,10 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           ? 'Upstash Redis السحابي الدائم'
           : effPersist?.provider === 'persistent-disk'
           ? 'قرص دائم على الخادم (DATA_DIR)'
+          : effPersist?.provider === 'ephemeral-railway-disk'
+          ? 'تحذير: خادم Railway بدون قاعدة تخزين دائمة'
           : effPersist?.provider === 'ephemeral-render-disk'
-          ? 'تحذير: Render بدون قاعدة تخزين دائمة'
+          ? 'تحذير: الخادم السحابي بدون قاعدة تخزين دائمة'
           : 'تخزين محلي';
         return (
         <div className="space-y-4">
@@ -2110,7 +2112,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   <p className="text-[11px] opacity-90 leading-relaxed">
                     {effPersist.durable
                       ? 'جميع التعديلات (كلمات المرور، الشيفرات، الهاتف، المنتجات والطلبات) تُكتب وتُقرأ من مصدر دائم ولا تضيع عند إعادة تشغيل الخادم.'
-                      : 'الخادم يعمل حالياً على قرص Render المؤقت بدون قاعدة سحابية، ولذلك يرفض الخادم أي تعديلات وهمية. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN أو DATA_DIR في إعدادات Render.'}
+                      : 'خادم Railway يعمل حالياً على قرص مؤقت بدون قاعدة سحابية أو Volume دائم، ولذلك يرفض الخادم أي تعديلات وهمية. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN أو DATA_DIR (مع Railway Volume) في إعدادات Railway.'}
                   </p>
                   {effPersist.lastCloudError && (
                     <p className="text-[11px] font-bold text-red-600 dark:text-red-400">
@@ -2287,7 +2289,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               <p className="text-[11px] opacity-90 leading-relaxed">
                 {effPersist.durable
                   ? 'أي تعديل على البريد أو الهاتف أو رمز الوصول أو PIN يُكتب مباشرة إلى القاعدة الدائمة ويُحفظ بـ Argon2id قبل تأكيد النجاح.'
-                  : 'تنبيه هام: خادم Render لا يملك حالياً متغيرات قاعدة دائمة (FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو DATA_DIR)، لذا سترفض عمليات الحفظ برمز 503 بدلاً من إظهار حفظ مؤقت يزول عند إعادة التشغيل.'}
+                  : 'تنبيه هام: خادم Railway لا يملك حالياً متغيرات قاعدة دائمة (FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو DATA_DIR مع Volume)، لذا سترفض عمليات الحفظ برمز 503 بدلاً من إظهار حفظ مؤقت يزول عند إعادة التشغيل.'}
               </p>
               {effPersist.lastCloudError && (
                 <p className="text-[11px] font-bold text-red-600 dark:text-red-400">

@@ -180,6 +180,7 @@ const VALID_DURABLE_PROVIDERS = new Set<string>([
 ]);
 
 const INSECURE_STORAGE_MODES = new Set<string>([
+  'ephemeral-railway-disk',
   'ephemeral-render-disk',
   'proxy-fallback',
 ]);

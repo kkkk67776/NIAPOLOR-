@@ -7,6 +7,7 @@ export type PersistenceProvider =
   | 'upstash-redis'
   | 'persistent-disk'
   | 'local-atomic-disk'
+  | 'ephemeral-railway-disk'
   | 'ephemeral-render-disk';
 
 export type PersistenceDiagnosticCode =
@@ -718,18 +719,24 @@ export function isCloudPersistenceEnabled(): boolean {
   return isFirestoreServiceAccountEnabled() || isUpstashEnabled();
 }
 
-export function isRenderRuntime(): boolean {
+export function isRailwayRuntime(): boolean {
   return Boolean(
-    process.env.RENDER === 'true' ||
-      process.env.RENDER_SERVICE_ID ||
-      process.env.RENDER_INSTANCE_ID ||
-      process.env.RAILWAY_ENVIRONMENT ||
+    process.env.RAILWAY_ENVIRONMENT ||
       process.env.RAILWAY_ENVIRONMENT_NAME ||
       process.env.RAILWAY_PROJECT_ID ||
       process.env.RAILWAY_SERVICE_ID ||
       process.env.RAILWAY_DEPLOYMENT_ID ||
       process.env.RAILWAY_REPLICA_ID ||
-      process.env.RAILWAY_STATIC_URL ||
+      process.env.RAILWAY_STATIC_URL
+  );
+}
+
+export function isRenderRuntime(): boolean {
+  return Boolean(
+    process.env.RENDER === 'true' ||
+      process.env.RENDER_SERVICE_ID ||
+      process.env.RENDER_INSTANCE_ID ||
+      isRailwayRuntime() ||
       process.env.FLY_APP_NAME ||
       process.env.VERCEL === '1' ||
       process.env.AWS_LAMBDA_FUNCTION_NAME
@@ -809,9 +816,12 @@ export function getPersistenceStatus(): PersistenceStatus {
   }
 
   if (isRender) {
+    const ephemeralProvider: PersistenceProvider = isRailwayRuntime()
+      ? 'ephemeral-railway-disk'
+      : 'ephemeral-render-disk';
     return {
-      provider: 'ephemeral-render-disk',
-      storageMode: 'ephemeral-render-disk',
+      provider: ephemeralProvider,
+      storageMode: ephemeralProvider,
       cloudEnabled: false,
       cloudVerified: false,
       durable: false,
@@ -1349,7 +1359,7 @@ export async function deletePersistentJson(
       durable: false,
       provider: status.provider,
       error:
-        'تعذر تأكيد الحذف الدائم لأن الخادم يعمل حالياً على قرص مؤقت في Render بدون قاعدة بيانات مربوطة.',
+        'تعذر تأكيد الحذف الدائم لأن الخادم السحابي (Railway) يعمل حالياً على قرص مؤقت بدون قاعدة بيانات مربوطة.',
     };
   }
 

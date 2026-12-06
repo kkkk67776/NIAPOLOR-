@@ -15,18 +15,23 @@ import { handleEdgeStoreRoute } from '../_lib/storeEdge';
 import { handleEdgeCustomerRoute } from '../_lib/customerEdge';
 import { handleEdgeLegalRoute } from '../_lib/legalEdge';
 
-const LEGACY_RENDER_HOST = ['echox-store', 'onrender', 'com'].join('.');
+const LEGACY_RENDER_SUFFIX = '.onrender.com';
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
+
+function isLegacyRenderHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === 'onrender.com' || lower.endsWith(LEGACY_RENDER_SUFFIX);
+}
 
 function resolveAuthoritativeBackendOrigin(env: EdgeEnv): string {
   const raw = (env.BACKEND_ORIGIN || DEFAULT_BACKEND_ORIGIN).trim().replace(/\/$/, '');
   try {
     const parsed = new URL(raw);
-    if (parsed.hostname.toLowerCase() === LEGACY_RENDER_HOST) {
+    if (isLegacyRenderHostname(parsed.hostname)) {
       return DEFAULT_BACKEND_ORIGIN;
     }
   } catch {
-    return raw;
+    return DEFAULT_BACKEND_ORIGIN;
   }
   return raw;
 }
@@ -128,6 +133,11 @@ async function proxyToUpstreamBackend(
     const responseHeaders = new Headers(upstream.headers);
     responseHeaders.set('X-Robots-Tag', 'noindex, nofollow');
     responseHeaders.set('Cache-Control', 'no-store');
+    try {
+      responseHeaders.set('X-Backend-Origin-Host', new URL(rawBackend).hostname);
+    } catch {
+      // ignore malformed URL
+    }
 
     return new Response(isNullBodyStatus(upstream.status) ? null : upstream.body, {
       status: upstream.status,
@@ -144,6 +154,11 @@ async function proxyToUpstreamBackend(
           const responseHeaders = new Headers(retryUpstream.headers);
           responseHeaders.set('X-Robots-Tag', 'noindex, nofollow');
           responseHeaders.set('Cache-Control', 'no-store');
+          try {
+            responseHeaders.set('X-Backend-Origin-Host', new URL(rawBackend).hostname);
+          } catch {
+            // ignore malformed URL
+          }
           return new Response(isNullBodyStatus(retryUpstream.status) ? null : retryUpstream.body, {
             status: retryUpstream.status,
             statusText: retryUpstream.statusText,
