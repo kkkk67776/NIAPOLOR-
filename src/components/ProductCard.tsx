@@ -42,7 +42,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
         {/* Image-First Studio Presentation */}
         <div
           onClick={() => setSelectedProductId(product.id)}
-          className="relative w-full aspect-[4/3] bg-[#F5F3EE] dark:bg-[#0D0D10] overflow-hidden cursor-pointer flex items-center justify-center p-4 sm:p-5 border-b border-[#ECE8DF] dark:border-[#1E1E26]"
+          className="relative w-full aspect-[4/3] bg-[#F5F3EE] dark:bg-[#0D0D10] overflow-hidden cursor-pointer border-b border-[#ECE8DF] dark:border-[#1E1E26]"
         >
           <img
             src={product.images[0] || '/assets/images/niapolor-badge.webp'}
@@ -51,7 +51,7 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
             referrerPolicy="no-referrer"
             onError={handleStoreImageError}
             onLoad={handleStoreImageLoad}
-            className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300 ease-out"
+            className="w-full h-full object-cover object-center block group-hover:scale-105 transition-transform duration-300 ease-out"
           />
 
           {/* Single Clean Corner Highlight (Discount OR Featured, never stacked) */}
