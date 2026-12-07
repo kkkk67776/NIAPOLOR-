@@ -16,12 +16,15 @@ import {
   Trash2,
   X,
   AlertCircle,
+  BookOpen,
+  Info,
   MonitorPlay,
 } from 'lucide-react';
 import { useStore } from '../../context/StoreContext';
 import type {
   HomepageSectionConfig,
   HomepageSectionLayout,
+  HomepageSectionSortBy,
   HomepageSectionType,
   HomepageSectionViewAllRoute,
 } from '../../types';
@@ -33,6 +36,13 @@ import {
   resolveSectionProducts,
   sortHomepageSections,
 } from '../../data/homepageSections';
+import {
+  HOMEPAGE_SECTION_TEMPLATES,
+  HOMEPAGE_SECTION_TEMPLATE_MAP,
+  createSectionFromTemplate,
+  type HomepageSectionTemplate,
+} from '../../data/homepageSectionTemplates';
+import { HomepageSectionTemplateLibrary } from './HomepageSectionTemplateLibrary';
 import { resolveCategoryLabel, sortCategories } from '../../data/marketplaceCategories';
 
 const LAYOUT_LABELS: Record<HomepageSectionLayout, string> = {
@@ -52,18 +62,34 @@ const VIEW_ALL_LABELS: Record<HomepageSectionViewAllRoute, string> = {
   catalog: 'النزول إلى الكاتالوج الكامل',
 };
 
+const SORT_LABELS: Record<HomepageSectionSortBy, string> = {
+  default: 'افتراضي حسب نوع القسم',
+  newest: 'الأحدث إضافة أولاً',
+  price_asc: 'السعر: من الأقل إلى الأعلى',
+  price_desc: 'السعر: من الأعلى إلى الأقل',
+  rating_desc: 'الأعلى تقييماً ومراجعة',
+  discount_desc: 'الأعلى نسبة خصم',
+  stock_asc: 'الأقل مخزوناً أولاً (أوشك على النفاد)',
+  stock_desc: 'الأكثر توفراً في المخزون',
+  delivery_asc: 'الأسرع توصيلاً',
+  manual_order: 'الترتيب اليدوي المحدد',
+};
+
 export const HomepageSectionsManagerTab: React.FC = () => {
   const {
     homepageSections,
     hasCustomHomepageSections,
     saveHomepageSections,
     products,
+    companies,
     categories,
     recentlyViewedIds,
     siteSettings,
     language,
     t,
   } = useStore();
+
+  const [activeSubTab, setActiveSubTab] = useState<'sections' | 'library'>('sections');
 
   const [draft, setDraft] = useState<HomepageSectionConfig[]>(() =>
     sortHomepageSections(homepageSections)
@@ -150,9 +176,26 @@ export const HomepageSectionsManagerTab: React.FC = () => {
       selectionMode: presetType === 'custom_collection' ? 'manual' : 'auto',
       productIds: [],
       categoryIds: [],
+      companyIds: [],
+      sortBy: presetType === 'custom_collection' ? 'manual_order' : 'default',
       viewAllRoute: meta.defaultViewAllRoute,
       updatedAt: new Date().toISOString(),
     });
+  };
+
+  const handleQuickAddTemplate = (tpl: HomepageSectionTemplate) => {
+    const newSec = createSectionFromTemplate(tpl, draft.length + 1);
+    mutateDraft((prev) => [...prev, newSec]);
+    setFeedback({
+      type: 'ok',
+      text: `تمت إضافة القالب #${tpl.number} "${resolveMlText(tpl.title, language)}" إلى المسودة. اضغط "حفظ ونشر" لحفظه في قاعدة بيانات الإنتاج.`,
+    });
+  };
+
+  const handleCustomizeTemplate = (tpl: HomepageSectionTemplate) => {
+    setIsCreating(true);
+    setProductSearch('');
+    setEditingSection(createSectionFromTemplate(tpl, draft.length + 1));
   };
 
   const openEditModal = (section: HomepageSectionConfig) => {
@@ -166,8 +209,10 @@ export const HomepageSectionsManagerTab: React.FC = () => {
         fr: section.subtitle?.fr || '',
         en: section.subtitle?.en || '',
       },
+      sortBy: section.sortBy || (section.selectionMode === 'manual' ? 'manual_order' : 'default'),
       productIds: Array.isArray(section.productIds) ? [...section.productIds] : [],
       categoryIds: Array.isArray(section.categoryIds) ? [...section.categoryIds] : [],
+      companyIds: Array.isArray(section.companyIds) ? [...section.companyIds] : [],
     });
   };
 
@@ -277,11 +322,24 @@ export const HomepageSectionsManagerTab: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => openCreateModal('new_arrivals')}
+            onClick={() => openCreateModal('custom_collection')}
             className="px-3.5 py-2 rounded-xl bg-[#111113] dark:bg-[#23232C] hover:bg-[#FF6B00] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <Plus className="w-3.5 h-3.5" />
-            <span>+ قسم جديد</span>
+            <span>+ قسم مخصص</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSubTab(activeSubTab === 'library' ? 'sections' : 'library')}
+            className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+              activeSubTab === 'library'
+                ? 'bg-[#FF6B00]/15 border-[#FF6B00] text-[#FF6B00]'
+                : 'bg-[#F3F1EC] dark:bg-[#1B1B22] border-[#E6E2D8] dark:border-[#2E2E38] hover:border-[#FF6B00]'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-[#FF6B00]" />
+            <span>مكتبة القوالب ({HOMEPAGE_SECTION_TEMPLATES.length})</span>
           </button>
 
           <button
@@ -353,39 +411,49 @@ export const HomepageSectionsManagerTab: React.FC = () => {
         </div>
       )}
 
-      {/* Quick-add chips for popular section types */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-        <span className="text-[11px] font-bold text-[#7A756D] dark:text-[#9A958E] shrink-0">
-          إضافة سريعة:
-        </span>
-        {(
-          [
-            'new_arrivals',
-            'flash_deals',
-            'trending_now',
-            'price_drops',
-            'top_picks',
-            'recently_viewed',
-            'back_in_stock',
-            'custom_collection',
-          ] as HomepageSectionType[]
-        ).map((tp) => {
-          const meta = HOMEPAGE_SECTION_TYPE_MAP[tp];
-          return (
-            <button
-              key={tp}
-              type="button"
-              onClick={() => openCreateModal(tp)}
-              className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#252530] hover:border-[#FF6B00] text-[11px] font-bold shrink-0 cursor-pointer transition-colors"
-            >
-              {meta.icon} + {meta.defaultTitle.ar}
-            </button>
-          );
-        })}
+      {/* Sub-tab switcher: Active Homepage Sections vs 100-Template Library */}
+      <div className="flex items-center gap-2 border-b border-[#E6E2D8] dark:border-[#252530] pb-2">
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('sections')}
+          className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
+            activeSubTab === 'sections'
+              ? 'bg-[#FF6B00] text-white shadow-xs'
+              : 'bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#252530] hover:border-[#FF6B00]'
+          }`}
+        >
+          <Layers className="w-3.5 h-3.5" />
+          <span>أقسام الصفحة الرئيسية ({draft.length})</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveSubTab('library')}
+          className={`px-4 py-2 rounded-xl text-xs font-black flex items-center gap-1.5 cursor-pointer transition-colors ${
+            activeSubTab === 'library'
+              ? 'bg-[#FF6B00] text-white shadow-xs'
+              : 'bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#252530] hover:border-[#FF6B00]'
+          }`}
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>مكتبة القوالب الجاهزة ({HOMEPAGE_SECTION_TEMPLATES.length} قالب)</span>
+        </button>
       </div>
 
-      {/* Sections List */}
-      {draft.length === 0 ? (
+      {activeSubTab === 'library' ? (
+        <HomepageSectionTemplateLibrary
+          language={language}
+          draft={draft}
+          products={products}
+          categories={categories}
+          recentlyViewedIds={recentlyViewedIds}
+          hideOutOfStock={Boolean(siteSettings.productDisplay?.hideOutOfStock)}
+          onQuickAdd={handleQuickAddTemplate}
+          onCustomizeAndAdd={handleCustomizeTemplate}
+        />
+      ) : (
+        <>
+          {/* Sections List */}
+          {draft.length === 0 ? (
         <div className="p-10 text-center bg-white dark:bg-[#141418] rounded-2xl border border-dashed border-[#D6D0C4] dark:border-[#2E2E38] space-y-3">
           <p className="text-sm font-bold text-[#111113] dark:text-[#F7F6F3]">
             لا توجد أقسام مضافة حالياً في الصفحة الرئيسية.
@@ -467,8 +535,26 @@ export const HomepageSectionsManagerTab: React.FC = () => {
                       <span>
                         • {sec.selectionMode === 'manual' ? `يدوي (${sec.productIds?.length || 0})` : 'تلقائي'}
                       </span>
+                      {sec.sortBy && sec.sortBy !== 'default' && (
+                        <span>• الترتيب: {SORT_LABELS[sec.sortBy]}</span>
+                      )}
                       <span>• الحد: {sec.maxItems}</span>
-                      <span>• المطابق حالياً: {previewCount}</span>
+                      <span
+                        className={
+                          previewCount === 0 && sec.type !== 'shop_by_category'
+                            ? 'text-amber-600 dark:text-amber-400 font-bold'
+                            : 'font-semibold'
+                        }
+                      >
+                        • المطابق حالياً: {previewCount}
+                        {previewCount === 0 && sec.type !== 'shop_by_category' ? ' (سيُخفى تلقائياً حتى تتوفر منتجات)' : ''}
+                      </span>
+                      {sec.onlyDiscounted && <span>• خصم فعلي</span>}
+                      {sec.maxPrice !== undefined && <span>• ≤ {sec.maxPrice} TND</span>}
+                      {sec.minPrice !== undefined && <span>• ≥ {sec.minPrice} TND</span>}
+                      {sec.minRating !== undefined && <span>• ≥ {sec.minRating}★</span>}
+                      {sec.maxStock !== undefined && <span>• مخزون ≤ {sec.maxStock}</span>}
+                      {sec.maxDeliveryDays !== undefined && <span>• توصيل ≤ {sec.maxDeliveryDays} يوم</span>}
                     </div>
                   </div>
                 </div>
@@ -546,6 +632,8 @@ export const HomepageSectionsManagerTab: React.FC = () => {
             );
           })}
         </div>
+      )}
+        </>
       )}
 
       {/* Add / Edit Section Modal */}
@@ -810,37 +898,310 @@ export const HomepageSectionsManagerTab: React.FC = () => {
                     </button>
                   </div>
 
-                  {editingSection.selectionMode === 'auto' ? (
-                    <div className="space-y-1.5">
-                      <span className="text-[11px] text-[#6B665F] dark:text-[#9A958E] block">
-                        تصفية حسب فئات محددة (اختياري — اتركه فارغاً ليشمل كل الفئات):
-                      </span>
-                      <div className="flex flex-wrap gap-1.5 max-h-36 overflow-y-auto p-2 rounded-xl border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13]">
-                        {mainCategories.map((cat) => {
-                          const picked = (editingSection.categoryIds || []).includes(cat.id);
-                          return (
-                            <button
-                              key={cat.id}
-                              type="button"
-                              onClick={() => {
-                                const cur = editingSection.categoryIds || [];
-                                const next = picked ? cur.filter((x) => x !== cat.id) : [...cur, cat.id];
-                                setEditingSection({ ...editingSection, categoryIds: next });
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border ${
-                                picked
-                                  ? 'bg-[#FF6B00] text-white border-[#FF6B00]'
-                                  : 'bg-white dark:bg-[#18181F] border-[#E6E2D8] dark:border-[#2E2E38]'
-                              }`}
-                            >
-                              {cat.icon || '📦'} {resolveCategoryLabel(cat, language, tCategoriesMap)}
-                            </button>
-                          );
-                        })}
+                  {/* Template telemetry honesty notice */}
+                  {editingSection.templateId &&
+                    HOMEPAGE_SECTION_TEMPLATE_MAP[editingSection.templateId]?.dataNotice && (
+                      <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-700 dark:text-amber-300 flex items-start gap-2">
+                        <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>
+                          {resolveMlText(
+                            HOMEPAGE_SECTION_TEMPLATE_MAP[editingSection.templateId].dataNotice,
+                            language
+                          )}
+                        </span>
                       </div>
+                    )}
+
+                  {/* Sort Order + Live real match counter */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                    <label className="space-y-1 block">
+                      <span className="font-bold">ترتيب المنتجات داخل القسم</span>
+                      <select
+                        value={editingSection.sortBy || 'default'}
+                        onChange={(e) =>
+                          setEditingSection({
+                            ...editingSection,
+                            sortBy: e.target.value as HomepageSectionSortBy,
+                          })
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13] font-bold"
+                      >
+                        {(Object.keys(SORT_LABELS) as HomepageSectionSortBy[]).map((sb) => (
+                          <option key={sb} value={sb}>
+                            {SORT_LABELS[sb]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <div className="px-3 py-2 rounded-xl bg-[#F3F1EC] dark:bg-[#1B1B22] border border-[#E6E2D8] dark:border-[#2C2C36] text-[11px] font-bold flex items-center justify-between">
+                      <span>المنتجات الفعلية المطابقة الآن:</span>
+                      <span className="text-[#FF6B00] font-black tabular-nums">
+                        {
+                          resolveSectionProducts(
+                            editingSection,
+                            products,
+                            categories,
+                            recentlyViewedIds,
+                            Boolean(siteSettings.productDisplay?.hideOutOfStock)
+                          ).length
+                        }
+                      </span>
+                    </div>
+                  </div>
+
+                  {editingSection.selectionMode === 'auto' ? (
+                    <div className="space-y-3">
+                      {/* Dynamic Real-Data Filters */}
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                        <label className="space-y-1 block">
+                          <span className="text-[10px] font-bold text-[#6B665F] dark:text-[#9A958E]">أدنى سعر (TND)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            placeholder="—"
+                            value={editingSection.minPrice ?? ''}
+                            onChange={(e) =>
+                              setEditingSection({
+                                ...editingSection,
+                                minPrice: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13] tabular-nums"
+                          />
+                        </label>
+                        <label className="space-y-1 block">
+                          <span className="text-[10px] font-bold text-[#6B665F] dark:text-[#9A958E]">أقصى سعر (TND)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step="1"
+                            placeholder="—"
+                            value={editingSection.maxPrice ?? ''}
+                            onChange={(e) =>
+                              setEditingSection({
+                                ...editingSection,
+                                maxPrice: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)),
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13] tabular-nums"
+                          />
+                        </label>
+                        <label className="space-y-1 block">
+                          <span className="text-[10px] font-bold text-[#6B665F] dark:text-[#9A958E]">أدنى تقييم (0-5)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={5}
+                            step="0.5"
+                            placeholder="—"
+                            value={editingSection.minRating ?? ''}
+                            onChange={(e) =>
+                              setEditingSection({
+                                ...editingSection,
+                                minRating:
+                                  e.target.value === '' ? undefined : Math.max(0, Math.min(5, Number(e.target.value))),
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13] tabular-nums"
+                          />
+                        </label>
+                        <label className="space-y-1 block">
+                          <span className="text-[10px] font-bold text-[#6B665F] dark:text-[#9A958E]">أقصى مخزون</span>
+                          <input
+                            type="number"
+                            min={1}
+                            step="1"
+                            placeholder="—"
+                            value={editingSection.maxStock ?? ''}
+                            onChange={(e) =>
+                              setEditingSection({
+                                ...editingSection,
+                                maxStock: e.target.value === '' ? undefined : Math.max(1, Math.round(Number(e.target.value))),
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13] tabular-nums"
+                          />
+                        </label>
+                        <label className="space-y-1 block">
+                          <span className="text-[10px] font-bold text-[#6B665F] dark:text-[#9A958E]">توصيل ≤ (يوم)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={90}
+                            step="1"
+                            placeholder="—"
+                            value={editingSection.maxDeliveryDays ?? ''}
+                            onChange={(e) =>
+                              setEditingSection({
+                                ...editingSection,
+                                maxDeliveryDays:
+                                  e.target.value === '' ? undefined : Math.max(1, Math.min(90, Math.round(Number(e.target.value)))),
+                              })
+                            }
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13] tabular-nums"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                        <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(editingSection.onlyDiscounted)}
+                            onChange={(e) =>
+                              setEditingSection({ ...editingSection, onlyDiscounted: e.target.checked || undefined })
+                            }
+                            className="accent-[#FF6B00]"
+                          />
+                          <span>المخفّضة فقط (خصم فعلي)</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(editingSection.onlyInStock)}
+                            onChange={(e) =>
+                              setEditingSection({ ...editingSection, onlyInStock: e.target.checked || undefined })
+                            }
+                            className="accent-[#FF6B00]"
+                          />
+                          <span>المتوفر في المخزون فقط</span>
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 font-bold cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(editingSection.onlyFeatured)}
+                            onChange={(e) =>
+                              setEditingSection({ ...editingSection, onlyFeatured: e.target.checked || undefined })
+                            }
+                            className="accent-[#FF6B00]"
+                          />
+                          <span>المنتجات المميزة فقط</span>
+                        </label>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <span className="text-[11px] text-[#6B665F] dark:text-[#9A958E] block">
+                          تصفية حسب فئات محددة (اختياري — اتركه فارغاً ليشمل كل الفئات):
+                        </span>
+                        <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto p-2 rounded-xl border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13]">
+                          {mainCategories.map((cat) => {
+                            const picked = (editingSection.categoryIds || []).includes(cat.id);
+                            return (
+                              <button
+                                key={cat.id}
+                                type="button"
+                                onClick={() => {
+                                  const cur = editingSection.categoryIds || [];
+                                  const next = picked ? cur.filter((x) => x !== cat.id) : [...cur, cat.id];
+                                  setEditingSection({ ...editingSection, categoryIds: next });
+                                }}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                                  picked
+                                    ? 'bg-[#FF6B00] text-white border-[#FF6B00]'
+                                    : 'bg-white dark:bg-[#18181F] border-[#E6E2D8] dark:border-[#2E2E38]'
+                                }`}
+                              >
+                                {cat.icon || '📦'} {resolveCategoryLabel(cat, language, tCategoriesMap)}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {companies && companies.length > 0 && (
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] text-[#6B665F] dark:text-[#9A958E] block">
+                            تصفية حسب العلامة التجارية / المورّد (اختياري):
+                          </span>
+                          <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto p-2 rounded-xl border border-[#E6E2D8] dark:border-[#2C2C36] bg-[#FAF9F7] dark:bg-[#0F0F13]">
+                            {companies.map((comp) => {
+                              const picked = (editingSection.companyIds || []).includes(comp.id);
+                              return (
+                                <button
+                                  key={comp.id}
+                                  type="button"
+                                  onClick={() => {
+                                    const cur = editingSection.companyIds || [];
+                                    const next = picked ? cur.filter((x) => x !== comp.id) : [...cur, comp.id];
+                                    setEditingSection({ ...editingSection, companyIds: next });
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer border ${
+                                    picked
+                                      ? 'bg-[#FF6B00] text-white border-[#FF6B00]'
+                                      : 'bg-white dark:bg-[#18181F] border-[#E6E2D8] dark:border-[#2E2E38]'
+                                  }`}
+                                >
+                                  🏢 {comp.name}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div className="space-y-2">
+                      {(editingSection.productIds || []).length > 0 && (
+                        <div className="space-y-1 p-2 rounded-xl border border-[#FF6B00]/30 bg-[#FF6B00]/5">
+                          <span className="text-[10px] font-black text-[#FF6B00] block">
+                            المنتجات المختارة بالترتيب ({editingSection.productIds!.length}):
+                          </span>
+                          <div className="space-y-1 max-h-32 overflow-y-auto">
+                            {editingSection.productIds!.map((pid, pIdx) => {
+                              const prod = products.find((x) => x.id === pid);
+                              return (
+                                <div
+                                  key={pid}
+                                  className="flex items-center justify-between gap-2 px-2 py-1 rounded-lg bg-white dark:bg-[#141418] text-[11px]"
+                                >
+                                  <span className="truncate font-bold">
+                                    {pIdx + 1}. {prod ? prod.name[language] || prod.name.ar || prod.name.en : pid}
+                                  </span>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={pIdx === 0}
+                                      onClick={() => {
+                                        const arr = [...(editingSection.productIds || [])];
+                                        [arr[pIdx - 1], arr[pIdx]] = [arr[pIdx], arr[pIdx - 1]];
+                                        setEditingSection({ ...editingSection, productIds: arr });
+                                      }}
+                                      className="p-1 rounded border border-[#E6E2D8] dark:border-[#2C2C36] disabled:opacity-30 cursor-pointer"
+                                    >
+                                      <ArrowUp className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={pIdx === editingSection.productIds!.length - 1}
+                                      onClick={() => {
+                                        const arr = [...(editingSection.productIds || [])];
+                                        [arr[pIdx + 1], arr[pIdx]] = [arr[pIdx], arr[pIdx + 1]];
+                                        setEditingSection({ ...editingSection, productIds: arr });
+                                      }}
+                                      className="p-1 rounded border border-[#E6E2D8] dark:border-[#2C2C36] disabled:opacity-30 cursor-pointer"
+                                    >
+                                      <ArrowDown className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingSection({
+                                          ...editingSection,
+                                          productIds: (editingSection.productIds || []).filter((x) => x !== pid),
+                                        })
+                                      }
+                                      className="p-1 rounded text-red-500 hover:bg-red-500/10 cursor-pointer"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                       <div className="relative">
                         <Search className="w-3.5 h-3.5 absolute top-1/2 -translate-y-1/2 right-3 text-[#8A857C]" />
                         <input

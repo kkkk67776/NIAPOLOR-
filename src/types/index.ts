@@ -551,9 +551,22 @@ export type HomepageSectionViewAllRoute =
   | 'suggested'
   | 'catalog';
 
+export type HomepageSectionSortBy =
+  | 'default'
+  | 'newest'
+  | 'price_asc'
+  | 'price_desc'
+  | 'rating_desc'
+  | 'discount_desc'
+  | 'stock_asc'
+  | 'stock_desc'
+  | 'delivery_asc'
+  | 'manual_order';
+
 export interface HomepageSectionConfig {
   id: string;
   type: HomepageSectionType;
+  templateId?: string;
   title: MultilingualText;
   subtitle?: MultilingualText;
   enabled: boolean;
@@ -562,8 +575,18 @@ export interface HomepageSectionConfig {
   layout: HomepageSectionLayout;
   maxItems: number;
   selectionMode: 'auto' | 'manual';
+  sortBy?: HomepageSectionSortBy;
   productIds?: string[];
   categoryIds?: string[];
+  companyIds?: string[];
+  minPrice?: number;
+  maxPrice?: number;
+  minRating?: number;
+  maxStock?: number;
+  maxDeliveryDays?: number;
+  onlyDiscounted?: boolean;
+  onlyInStock?: boolean;
+  onlyFeatured?: boolean;
   viewAllRoute?: HomepageSectionViewAllRoute;
   badgeText?: MultilingualText;
   updatedAt?: string;

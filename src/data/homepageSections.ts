@@ -2,6 +2,7 @@ import type {
   CategoryItem,
   HomepageSectionConfig,
   HomepageSectionLayout,
+  HomepageSectionSortBy,
   HomepageSectionType,
   HomepageSectionViewAllRoute,
   Language,
@@ -256,6 +257,19 @@ export const VALID_VIEW_ALL_ROUTES = new Set<HomepageSectionViewAllRoute>([
   'catalog',
 ]);
 
+export const VALID_SECTION_SORT_BY = new Set<HomepageSectionSortBy>([
+  'default',
+  'newest',
+  'price_asc',
+  'price_desc',
+  'rating_desc',
+  'discount_desc',
+  'stock_asc',
+  'stock_desc',
+  'delivery_asc',
+  'manual_order',
+]);
+
 /**
  * Default read-only fallback mirroring the exact existing 4 NIAPOLOR homepage sections.
  * Used ONLY when no `homepageSections` have been saved yet in production persistence.
@@ -361,7 +375,7 @@ export function sanitizeHomepageSections(raw: unknown): HomepageSectionConfig[] 
   const seen = new Set<string>();
   const clean: HomepageSectionConfig[] = [];
 
-  for (let i = 0; i < raw.length && clean.length < 40; i++) {
+  for (let i = 0; i < raw.length && clean.length < 60; i++) {
     const item = raw[i] as Partial<HomepageSectionConfig> | null;
     if (!item || typeof item !== 'object') continue;
     const rawId = typeof item.id === 'string' ? item.id.trim() : '';
@@ -436,9 +450,43 @@ export function sanitizeHomepageSections(raw: unknown): HomepageSectionConfig[] 
         ).slice(0, 40)
       : undefined;
 
+    const companyIds = Array.isArray(item.companyIds)
+      ? Array.from(
+          new Set(
+            item.companyIds
+              .filter((cid): cid is string => typeof cid === 'string' && cid.trim().length > 0)
+              .map((cid) => cid.trim().slice(0, 80))
+          )
+        ).slice(0, 40)
+      : undefined;
+
+    const templateId =
+      typeof item.templateId === 'string' && item.templateId.trim()
+        ? item.templateId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80)
+        : undefined;
+
+    const sortBy: HomepageSectionSortBy | undefined =
+      typeof item.sortBy === 'string' && VALID_SECTION_SORT_BY.has(item.sortBy as HomepageSectionSortBy)
+        ? (item.sortBy as HomepageSectionSortBy)
+        : undefined;
+
+    const parseFiniteOpt = (v: unknown, min: number, max: number): number | undefined => {
+      if (v === undefined || v === null || v === '') return undefined;
+      const n = Number(v);
+      if (!Number.isFinite(n)) return undefined;
+      return Math.max(min, Math.min(max, n));
+    };
+
+    const minPrice = parseFiniteOpt(item.minPrice, 0, 1_000_000);
+    const maxPrice = parseFiniteOpt(item.maxPrice, 0, 1_000_000);
+    const minRating = parseFiniteOpt(item.minRating, 0, 5);
+    const maxStock = parseFiniteOpt(item.maxStock, 1, 100_000);
+    const maxDeliveryDays = parseFiniteOpt(item.maxDeliveryDays, 1, 90);
+
     clean.push({
       id,
       type,
+      ...(templateId ? { templateId } : {}),
       title,
       ...(hasSubtitle ? { subtitle } : {}),
       enabled: item.enabled !== false,
@@ -447,8 +495,18 @@ export function sanitizeHomepageSections(raw: unknown): HomepageSectionConfig[] 
       layout: type === 'shop_by_category' ? 'category_strip' : layout,
       maxItems,
       selectionMode: item.selectionMode === 'manual' ? 'manual' : 'auto',
+      ...(sortBy && sortBy !== 'default' ? { sortBy } : {}),
       ...(productIds && productIds.length > 0 ? { productIds } : {}),
       ...(categoryIds && categoryIds.length > 0 ? { categoryIds } : {}),
+      ...(companyIds && companyIds.length > 0 ? { companyIds } : {}),
+      ...(minPrice !== undefined ? { minPrice } : {}),
+      ...(maxPrice !== undefined ? { maxPrice } : {}),
+      ...(minRating !== undefined ? { minRating } : {}),
+      ...(maxStock !== undefined ? { maxStock: Math.round(maxStock) } : {}),
+      ...(maxDeliveryDays !== undefined ? { maxDeliveryDays: Math.round(maxDeliveryDays) } : {}),
+      ...(item.onlyDiscounted === true ? { onlyDiscounted: true } : {}),
+      ...(item.onlyInStock === true ? { onlyInStock: true } : {}),
+      ...(item.onlyFeatured === true ? { onlyFeatured: true } : {}),
       viewAllRoute,
       ...(hasBadge ? { badgeText } : {}),
       ...(typeof item.updatedAt === 'string' && item.updatedAt.trim()
@@ -472,9 +530,39 @@ function getDiscountPct(p: Product): number {
   return ((p.originalPrice - p.price) / p.originalPrice) * 100;
 }
 
+function applyExplicitSort(pool: Product[], sortBy: HomepageSectionSortBy): Product[] {
+  switch (sortBy) {
+    case 'newest':
+      return pool.slice().reverse();
+    case 'price_asc':
+      return pool.slice().sort((a, b) => (a.price || 0) - (b.price || 0));
+    case 'price_desc':
+      return pool.slice().sort((a, b) => (b.price || 0) - (a.price || 0));
+    case 'rating_desc':
+      return pool
+        .slice()
+        .sort(
+          (a, b) =>
+            (b.rating || 0) * 10 + (b.reviewCount || 0) - ((a.rating || 0) * 10 + (a.reviewCount || 0))
+        );
+    case 'discount_desc':
+      return pool.slice().sort((a, b) => getDiscountPct(b) - getDiscountPct(a));
+    case 'stock_asc':
+      return pool.slice().sort((a, b) => (a.stock || 0) - (b.stock || 0));
+    case 'stock_desc':
+      return pool.slice().sort((a, b) => (b.stock || 0) - (a.stock || 0));
+    case 'delivery_asc':
+      return pool.slice().sort((a, b) => (a.deliveryTimeDays || 99) - (b.deliveryTimeDays || 99));
+    case 'manual_order':
+    case 'default':
+    default:
+      return pool;
+  }
+}
+
 /**
- * Resolves the exact list of active products for any HomepageSectionConfig.
- * Supports manual selection, category scoping (including subcategories), and all 17 section types.
+ * Resolves the exact list of real active products for any HomepageSectionConfig.
+ * Never fabricates products or fills empty manual/strict-filter sections with unrelated items.
  */
 export function resolveSectionProducts(
   section: HomepageSectionConfig,
@@ -488,15 +576,22 @@ export function resolveSectionProducts(
 
   const limit = Math.max(1, Math.min(24, section.maxItems || 6));
 
-  if (section.selectionMode === 'manual' && Array.isArray(section.productIds) && section.productIds.length > 0) {
+  // Strict manual selection: return ONLY explicitly selected active products (empty stays hidden on storefront)
+  if (section.selectionMode === 'manual') {
+    if (!Array.isArray(section.productIds) || section.productIds.length === 0) {
+      return [];
+    }
     const byId = new Map(active.map((p) => [p.id, p]));
     const picked: Product[] = [];
     for (const id of section.productIds) {
       const found = byId.get(id);
       if (found) picked.push(found);
-      if (picked.length >= limit) break;
     }
-    return picked;
+    const sorted =
+      section.sortBy && section.sortBy !== 'default' && section.sortBy !== 'manual_order'
+        ? applyExplicitSort(picked, section.sortBy)
+        : picked;
+    return sorted.slice(0, limit);
   }
 
   // Optional category scope (expands main categories to include subcategories)
@@ -508,8 +603,65 @@ export function resolveSectionProducts(
         allowed.add(descId);
       }
     }
-    pool = active.filter((p) => allowed.has(p.category));
+    pool = pool.filter((p) => allowed.has(p.category));
     if (pool.length === 0) return [];
+  }
+
+  // Optional brand/company/supplier scope
+  if (Array.isArray(section.companyIds) && section.companyIds.length > 0) {
+    const allowedCompanies = new Set(section.companyIds);
+    pool = pool.filter((p) => allowedCompanies.has(p.companyId));
+    if (pool.length === 0) return [];
+  }
+
+  // Strict real-data dynamic filters
+  if (section.onlyInStock) {
+    pool = pool.filter((p) => (p.stock || 0) > 0);
+  }
+  if (section.onlyDiscounted) {
+    pool = pool.filter((p) => getDiscountPct(p) > 0);
+  }
+  if (section.onlyFeatured) {
+    pool = pool.filter((p) => p.featured === true);
+  }
+  if (typeof section.minPrice === 'number' && Number.isFinite(section.minPrice)) {
+    pool = pool.filter((p) => (p.price || 0) >= section.minPrice!);
+  }
+  if (typeof section.maxPrice === 'number' && Number.isFinite(section.maxPrice)) {
+    pool = pool.filter((p) => (p.price || 0) <= section.maxPrice!);
+  }
+  if (typeof section.minRating === 'number' && Number.isFinite(section.minRating) && section.minRating > 0) {
+    pool = pool.filter((p) => (p.rating || 0) >= section.minRating!);
+  }
+  if (typeof section.maxStock === 'number' && Number.isFinite(section.maxStock) && section.maxStock > 0) {
+    pool = pool.filter((p) => (p.stock || 0) > 0 && (p.stock || 0) <= section.maxStock!);
+  }
+  if (
+    typeof section.maxDeliveryDays === 'number' &&
+    Number.isFinite(section.maxDeliveryDays) &&
+    section.maxDeliveryDays > 0
+  ) {
+    pool = pool.filter((p) => (p.deliveryTimeDays || 99) <= section.maxDeliveryDays!);
+  }
+
+  if (pool.length === 0) return [];
+
+  // Recently viewed always respects the visitor's real viewed product list
+  if (section.type === 'recently_viewed') {
+    if (!recentlyViewedIds.length) return [];
+    const byId = new Map(pool.map((p) => [p.id, p]));
+    const ordered: Product[] = [];
+    for (const id of recentlyViewedIds) {
+      const found = byId.get(id);
+      if (found) ordered.push(found);
+      if (ordered.length >= limit) break;
+    }
+    return ordered;
+  }
+
+  // If owner configured an explicit sortBy, honor it directly on the filtered real pool
+  if (section.sortBy && section.sortBy !== 'default' && section.sortBy !== 'manual_order') {
+    return applyExplicitSort(pool, section.sortBy).slice(0, limit);
   }
 
   switch (section.type) {
@@ -526,49 +678,25 @@ export function resolveSectionProducts(
     case 'best_sellers':
     case 'trending_now':
     case 'top_picks':
-      return pool
-        .slice()
-        .sort(
-          (a, b) =>
-            (b.rating || 0) * 10 + (b.reviewCount || 0) - ((a.rating || 0) * 10 + (a.reviewCount || 0))
-        )
-        .slice(0, limit);
+      return applyExplicitSort(pool, 'rating_desc').slice(0, limit);
 
     case 'exclusive_deals':
     case 'flash_deals':
     case 'limited_time_offers':
     case 'price_drops': {
       const discounted = pool.filter((p) => getDiscountPct(p) > 0);
-      const source = discounted.length > 0 ? discounted : pool;
-      return source
-        .slice()
-        .sort((a, b) => getDiscountPct(b) - getDiscountPct(a))
-        .slice(0, limit);
+      if (discounted.length === 0) return [];
+      return applyExplicitSort(discounted, 'discount_desc').slice(0, limit);
     }
 
     case 'new_arrivals':
-      return pool
-        .slice()
-        .reverse()
-        .slice(0, limit);
+      return applyExplicitSort(pool, 'newest').slice(0, limit);
 
     case 'back_in_stock':
       return pool
         .filter((p) => p.stock > 0)
         .sort((a, b) => b.stock - a.stock)
         .slice(0, limit);
-
-    case 'recently_viewed': {
-      if (!recentlyViewedIds.length) return [];
-      const byId = new Map(pool.map((p) => [p.id, p]));
-      const ordered: Product[] = [];
-      for (const id of recentlyViewedIds) {
-        const found = byId.get(id);
-        if (found) ordered.push(found);
-        if (ordered.length >= limit) break;
-      }
-      return ordered;
-    }
 
     case 'you_may_also_like':
     case 'frequently_bought_together':
