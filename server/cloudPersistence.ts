@@ -149,6 +149,8 @@ function stripBomAndZeroWidth(input: string): string {
   return input
     .replace(/^\uFEFF/, '')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .replace(/[\u2028\u2029]/g, '\n')
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2018\u2019]/g, "'")
     .trim();
@@ -512,8 +514,14 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     rawJsonEnv = unwrapOuterQuotes(stripMarkdownCodeFence(rawJsonEnv));
 
     // Support passing a Secret File path (e.g. /etc/secrets/firebase-service-account.json)
+    const looksLikeJsonFilePath =
+      !rawJsonEnv.startsWith('{') &&
+      !rawJsonEnv.startsWith('"{\\"') &&
+      !rawJsonEnv.startsWith('```') &&
+      !rawJsonEnv.includes('\n') &&
+      /\.json$/i.test(rawJsonEnv);
     const fileCandidate =
-      !rawJsonEnv.startsWith('{') && (rawJsonEnv.includes('/') || rawJsonEnv.endsWith('.json'))
+      !rawJsonEnv.startsWith('{') && (rawJsonEnv.includes('/') || /\.json$/i.test(rawJsonEnv))
         ? resolveCandidateCredentialFile(rawJsonEnv)
         : null;
 
@@ -526,18 +534,23 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
       } catch {
         parsed = null;
       }
+    } else if (looksLikeJsonFilePath) {
+      setParseFailure(
+        'CREDENTIALS_FILE_NOT_FOUND',
+        'FIREBASE_SERVICE_ACCOUNT_JSON يحتوي على اسم أو مسار ملف JSON غير موجود على الخادم. في Railway الصق محتوى ملف Service Account JSON كاملاً (وليس اسم الملف) أو استخدم FIREBASE_SERVICE_ACCOUNT_BASE64.'
+      );
     } else if (rawJsonEnv.startsWith('{') || rawJsonEnv.startsWith('"{\\"') || rawJsonEnv.startsWith('```')) {
       parsed = tryParseJsonObject(rawJsonEnv);
     } else {
       parsed = tryDecodeBase64JsonObject(rawJsonEnv) || tryParseJsonObject(rawJsonEnv);
     }
 
-    if (!parsed) {
+    if (!parsed && !looksLikeJsonFilePath) {
       setParseFailure(
         fileCandidate ? 'CREDENTIALS_FILE_INVALID' : 'INVALID_JSON',
-        'FIREBASE_SERVICE_ACCOUNT_JSON غير صالح: تأكد من لصق محتوى ملف Service Account JSON كاملاً في Render بدون علامات اقتباس مفردة أو مزدوجة خارجية وبدون ترميز تالف.'
+        'FIREBASE_SERVICE_ACCOUNT_JSON غير صالح: تأكد من لصق محتوى ملف Service Account JSON كاملاً في Railway/Render (وليس اسم الملف أو سطراً مبتوراً) أو استخدم FIREBASE_SERVICE_ACCOUNT_BASE64.'
       );
-    } else {
+    } else if (parsed) {
       const validated = validateParsedServiceAccountObject(
         parsed,
         fallbackProject,
@@ -566,8 +579,10 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
   }
 
   // 2. Base64 companion var: FIREBASE_SERVICE_ACCOUNT_BASE64
-  const rawB64Env = unwrapOuterQuotes(stripBomAndZeroWidth(rawB64EnvInput));
+  let rawB64Env = unwrapOuterQuotes(stripMarkdownCodeFence(stripBomAndZeroWidth(rawB64EnvInput)));
   if (rawB64Env) {
+    rawB64Env = rawB64Env.replace(/^(?:export\s+)?FIREBASE_SERVICE_ACCOUNT_BASE64\s*=\s*/i, '').trim();
+    rawB64Env = unwrapOuterQuotes(stripMarkdownCodeFence(rawB64Env));
     const parsed = tryDecodeBase64JsonObject(rawB64Env) || tryParseJsonObject(rawB64Env);
     if (!parsed) {
       setParseFailure(

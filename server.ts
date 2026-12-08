@@ -109,6 +109,7 @@ import {
   getPersistenceStatus,
   isCloudPersistenceEnabled,
   loadCloudJson,
+  loadCloudJsonWithMeta,
   probeCloudPersistenceConnection,
   pushCloudJson,
   saveCloudJson,
@@ -1333,9 +1334,17 @@ function requireCentralSecurityConfig(res: Response): CentralSecurityConfig | nu
 }
 
 async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null> {
+  let cloudReadFailed = false;
   if (isCloudPersistenceEnabled()) {
-    const cloudCfg = await loadCloudJson<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
+    const cloudMeta = await loadCloudJsonWithMeta<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
+    const cloudCfg = cloudMeta.data;
     lastSecurityCloudSyncAt = Date.now();
+    if (cloudMeta.ok === false) {
+      cloudReadFailed = true;
+      console.warn(
+        '[Security] Transient cloud read error for central security config; skipping bootstrap/overwrite to protect existing Firestore record.'
+      );
+    }
     if (cloudCfg && cloudCfg.access_code_argon2 && cloudCfg.pin_argon2) {
       centralSecurityConfig = cloudCfg;
       try {
@@ -1350,7 +1359,7 @@ async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null
       const data = JSON.parse(fs.readFileSync(CENTRAL_SECURITY_FILE, 'utf-8'));
       if (data && data.access_code_argon2 && data.pin_argon2) {
         centralSecurityConfig = data;
-        if (isCloudPersistenceEnabled()) {
+        if (isCloudPersistenceEnabled() && !cloudReadFailed) {
           await saveCloudJson(CLOUD_SECURITY_KEY, data);
         }
         return data;
@@ -1358,6 +1367,11 @@ async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null
     }
   } catch (err) {
     console.warn('[Security] Notice reading central security config:', err);
+  }
+
+  // Never initialize/overwrite Firestore from ECHOX_BOOTSTRAP_* when a cloud read failed transiently
+  if (cloudReadFailed) {
+    return centralSecurityConfig;
   }
 
   const bootstrapAccessHash = readBootstrapHashFromEnv('ECHOX_BOOTSTRAP_ACCESS_HASH');

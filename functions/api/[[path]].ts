@@ -111,11 +111,14 @@ async function proxyToUpstreamBackend(
   try {
     let upstream = await fetch(targetUrl, buildInit());
 
-    if (canRetryUpstream && isColdStartStatus(upstream.status)) {
+    const isJsonResponse = (res: Response) =>
+      (res.headers.get('content-type') || '').toLowerCase().includes('application/json');
+
+    if (canRetryUpstream && isColdStartStatus(upstream.status) && !isJsonResponse(upstream)) {
       for (const waitMs of [2500, 4000, 6000, 8000]) {
         await new Promise((resolve) => setTimeout(resolve, waitMs));
         upstream = await fetch(targetUrl, buildInit());
-        if (!isColdStartStatus(upstream.status)) break;
+        if (!isColdStartStatus(upstream.status) || isJsonResponse(upstream)) break;
       }
     }
 
