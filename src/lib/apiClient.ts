@@ -33,6 +33,7 @@ export function resolveApiBaseUrl(): string {
     if (
       host === 'echox-store-final-production.up.railway.app' ||
       host.endsWith('.up.railway.app') ||
+      /^ais-(dev|pre)-[a-z0-9-]+\.([a-z0-9-]+\.)?run\.app$/i.test(host) ||
       host === 'niapolor.pages.dev' ||
       host.endsWith('.niapolor.pages.dev') ||
       host === 'niapolor.com' ||
