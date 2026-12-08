@@ -527,8 +527,10 @@ async function fetchSecurityPostWithWakeRetry(
     });
 
   let res = await send();
+  const isJsonRes = (r: Response) =>
+    (r.headers.get('content-type') || '').toLowerCase().includes('application/json');
   for (const waitMs of [2000, 4000, 6000]) {
-    if (res.status !== 502 && res.status !== 503 && res.status !== 504) break;
+    if ((res.status !== 502 && res.status !== 503 && res.status !== 504) || isJsonRes(res)) break;
     await new Promise((resolve) => setTimeout(resolve, waitMs));
     res = await send();
   }
@@ -544,6 +546,7 @@ export async function verifyAccessCodeServer(code: string): Promise<{
   remainingSeconds?: number;
   attemptsLeft?: number;
   httpStatus?: number;
+  code?: string;
   error?: string;
 }> {
   try {
@@ -557,6 +560,7 @@ export async function verifyAccessCodeServer(code: string): Promise<{
         remainingSeconds: typeof data?.remainingSeconds === 'number' ? data.remainingSeconds : undefined,
         attemptsLeft: typeof data?.attemptsLeft === 'number' ? data.attemptsLeft : undefined,
         httpStatus: res.status,
+        code: typeof data?.code === 'string' ? data.code : undefined,
         error: typeof data?.error === 'string' ? data.error : undefined,
       };
     }

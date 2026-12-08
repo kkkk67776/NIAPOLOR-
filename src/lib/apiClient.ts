@@ -32,6 +32,7 @@ export function resolveApiBaseUrl(): string {
     const host = window.location.hostname.toLowerCase();
     if (
       host === 'echox-store-final-production.up.railway.app' ||
+      host.endsWith('.up.railway.app') ||
       host === 'niapolor.pages.dev' ||
       host.endsWith('.niapolor.pages.dev') ||
       host === 'niapolor.com' ||

@@ -34,6 +34,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
   const isSearchModalOpen = activeFloatingPanel === 'search_modal';
   const [localSearchInput, setLocalSearchInput] = useState('');
   const [searchResults, setSearchResults] = useState<Product[]>([]);
+  const [searchServiceNotice, setSearchServiceNotice] = useState<string | null>(null);
   const [isNavVisible, setIsNavVisible] = useState(true);
   const accessCheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const inFlightCodeRef = useRef<string | null>(null);
@@ -117,27 +118,51 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
   };
 
   const runAccessCodeVerification = async (candidate: string, explicitSubmit: boolean = false) => {
-    const clean = candidate.trim();
+    const clean = candidate.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     if (clean.length < 4) return;
     if (!explicitSubmit && !(clean.startsWith('#') && clean.length >= 5)) return;
     if (hasMatchingProductsForTerm(clean)) return;
     if (inFlightCodeRef.current === clean) return;
 
     inFlightCodeRef.current = clean;
+    setSearchServiceNotice(null);
     try {
       const check = await verifyAccessCodeServer(clean);
       if (check.success) {
         setLocalSearchInput('');
         setSearchQuery('');
         setSearchResults([]);
+        setSearchServiceNotice(null);
         closeFloatingPanel('search_modal');
         if (onOpenVault) onOpenVault();
         window.dispatchEvent(new CustomEvent('open_echox_vault'));
+      } else if (
+        explicitSubmit &&
+        (check.httpStatus === 0 ||
+          check.httpStatus === 502 ||
+          check.httpStatus === 503 ||
+          check.httpStatus === 504)
+      ) {
+        // Neutral, non-leaking availability notice on explicit submit when backend is degraded/offline.
+        // Wrong codes (401) and rate limits (429) remain completely silent.
+        setSearchServiceNotice(
+          language === 'fr'
+            ? 'Service temporairement indisponible. Veuillez réessayer plus tard.'
+            : language === 'en'
+            ? 'Service temporarily unavailable. Please try again later.'
+            : 'الخدمة غير متوفرة مؤقتاً. يرجى المحاولة لاحقاً.'
+        );
       }
-      // Wrong codes, rate limits, or network errors are silently ignored
-      // so the search bar behaves identically to a normal store search.
     } catch {
-      // Silent fallback to normal search behavior
+      if (explicitSubmit) {
+        setSearchServiceNotice(
+          language === 'fr'
+            ? 'Impossible de joindre le serveur. Veuillez réessayer.'
+            : language === 'en'
+            ? 'Unable to reach the server. Please try again.'
+            : 'تعذر الاتصال بالخادم. يرجى المحاولة لاحقاً.'
+        );
+      }
     } finally {
       if (inFlightCodeRef.current === clean) {
         inFlightCodeRef.current = null;
@@ -149,6 +174,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
     const val = e.target.value;
     setLocalSearchInput(val);
     setSearchQuery(val);
+    if (searchServiceNotice) setSearchServiceNotice(null);
 
     if (accessCheckTimerRef.current) clearTimeout(accessCheckTimerRef.current);
 
@@ -347,6 +373,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
                 placeholder={t.bottomNav?.searchPlaceholder}
                 className="w-full py-2.5 bg-transparent text-xs sm:text-sm text-[#111113] dark:text-[#F7F6F3] placeholder-[#8A857C] dark:placeholder-[#6E6A63] outline-none"
               />
+              <button type="submit" className="sr-only" tabIndex={-1} aria-hidden="true" />
               {localSearchInput && (
                 <button
                   type="button"
@@ -354,6 +381,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
                     setLocalSearchInput('');
                     setSearchQuery('');
                     setSearchResults([]);
+                    setSearchServiceNotice(null);
                   }}
                   aria-label={(t.header as any).clearSearchLabel || 'Clear search'}
                   className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#7A756D] hover:text-[#111113] dark:hover:text-white rounded-lg cursor-pointer shrink-0"
@@ -469,6 +497,11 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
                 <Search className="w-10 h-10 text-[#C8C3B9] dark:text-[#3A3A44] mx-auto" />
                 <h4 className="text-sm font-bold text-[#111113] dark:text-[#F7F6F3]">{t.bottomNav?.noMatches || 'لا توجد نتائج مطابقة لبحثك'}</h4>
                 <p className="text-xs">{t.bottomNav?.noMatchesTip || 'جرب كلمات بحث مختلفة أو تصفح الأقسام'}</p>
+                {searchServiceNotice && (
+                  <p role="status" className="text-xs font-medium text-[#B45309] dark:text-[#F59E0B] pt-2">
+                    {searchServiceNotice}
+                  </p>
+                )}
               </div>
             )}
           </div>

@@ -1118,29 +1118,59 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const fetchStoreStateFromApi = async (): Promise<{
     ok: boolean;
     isSwOffline: boolean;
+    isNetworkError: boolean;
+    httpStatus?: number;
     data: any | null;
   }> => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 12000);
+    const attemptFetch = async () => {
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 12000);
+      try {
+        return await fetch(buildApiUrl('/api/store/state'), {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+      } finally {
+        window.clearTimeout(timer);
+      }
+    };
+
     try {
-      const res = await fetch(buildApiUrl('/api/store/state'), {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
+      let res = await attemptFetch();
+      const isNonJsonGatewayWake = (r: Response) =>
+        (r.status === 502 || r.status === 503 || r.status === 504) &&
+        !(r.headers.get('content-type') || '').toLowerCase().includes('application/json') &&
+        !r.headers.get('X-ECHOX-Cache');
+
+      if (isNonJsonGatewayWake(res)) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1800));
+        res = await attemptFetch();
+      }
+
       const swCacheHeader = res.headers.get('X-ECHOX-Cache');
       const isSwOffline = swCacheHeader === 'OFFLINE' || swCacheHeader === 'OFFLINE-MISS';
       if (!res.ok) {
-        return { ok: false, isSwOffline, data: null };
+        return {
+          ok: false,
+          isSwOffline,
+          isNetworkError: isSwOffline,
+          httpStatus: res.status,
+          data: null,
+        };
       }
       const data = await res.json().catch(() => null);
       if (!data || data.success !== true) {
-        return { ok: false, isSwOffline, data: null };
+        return {
+          ok: false,
+          isSwOffline,
+          isNetworkError: isSwOffline,
+          httpStatus: res.status,
+          data: null,
+        };
       }
-      return { ok: true, isSwOffline, data };
+      return { ok: true, isSwOffline, isNetworkError: false, httpStatus: res.status, data };
     } catch {
-      return { ok: false, isSwOffline: false, data: null };
-    } finally {
-      window.clearTimeout(timer);
+      return { ok: false, isSwOffline: false, isNetworkError: true, data: null };
     }
   };
 
@@ -1185,7 +1215,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const result = await fetchStoreStateFromApi();
       if (!result.ok || !result.data) {
         setStoreError(STORE_FETCH_ERROR_MESSAGE);
-        setIsOnline(false);
+        if (result.isNetworkError || result.isSwOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+          setIsOnline(false);
+        }
         return;
       }
       applyAuthoritativeStateIfNewer(result.data, result.isSwOffline);
@@ -1216,7 +1248,9 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const result = await fetchStoreStateFromApi();
       if (!result.ok || !result.data || result.isSwOffline) {
         setStoreError(STORE_FETCH_ERROR_MESSAGE);
-        setIsOnline(false);
+        if (result.isNetworkError || result.isSwOffline || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+          setIsOnline(false);
+        }
         return false;
       }
       applyAuthoritativeStateIfNewer(result.data, false, true);
