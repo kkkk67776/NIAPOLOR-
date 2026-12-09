@@ -1,6 +1,7 @@
 import fs from 'fs';
 import {
   atomicWriteJsonSync,
+  type CloudDocumentStatus,
   getDataFilePath,
   isCloudPersistenceEnabled,
   loadCloudJsonWithMeta,
@@ -231,6 +232,12 @@ async function verifyPersistedStoreStateReadBack(
 let storeDb: StorefrontDatabase = loadStoreState();
 let lastStoreCloudSyncAt = 0;
 let storeCloudHydrated = false;
+let storeCloudDocStatus: CloudDocumentStatus = 'uncheckable';
+
+export function getStoreCloudDocStatus(): CloudDocumentStatus {
+  if (!isCloudPersistenceEnabled()) return 'uncheckable';
+  return storeCloudDocStatus;
+}
 
 let storeWriteQueue: Promise<void> = Promise.resolve();
 
@@ -303,9 +310,27 @@ export function initStorePaymentBridge(): void {
   });
 }
 
+function resolveMetaDocStatus<T>(meta: {
+  ok?: boolean;
+  exists?: boolean;
+  docStatus?: CloudDocumentStatus;
+  data: T | null;
+}): CloudDocumentStatus {
+  if (meta.ok === false || meta.docStatus === 'uncheckable') return 'uncheckable';
+  if (meta.docStatus === 'confirmed_missing' || meta.exists === false) return 'confirmed_missing';
+  if (meta.exists === true) {
+    return meta.data && typeof meta.data === 'object' ? 'readable' : 'exists_unreadable';
+  }
+  return 'uncheckable';
+}
+
 export async function hydrateStoreStateFromCloud(): Promise<void> {
-  if (!isCloudPersistenceEnabled()) return;
+  if (!isCloudPersistenceEnabled()) {
+    storeCloudDocStatus = 'uncheckable';
+    return;
+  }
   const meta = await loadCloudJsonWithMeta<Partial<StorefrontDatabase>>(CLOUD_STORE_KEY);
+  storeCloudDocStatus = resolveMetaDocStatus(meta);
   if (meta.ok === false) {
     console.warn('[StoreEngine] Cloud hydrate failed (preserving memory state, never overwriting Firestore):', meta.error);
     return;
@@ -324,11 +349,15 @@ export async function syncStoreStateIfStale(
   force = false,
   maxAgeMs = 2500
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!isCloudPersistenceEnabled()) return { ok: true };
+  if (!isCloudPersistenceEnabled()) {
+    storeCloudDocStatus = 'uncheckable';
+    return { ok: true };
+  }
   if (!force && storeCloudHydrated && Date.now() - lastStoreCloudSyncAt < maxAgeMs) {
     return { ok: true };
   }
   const meta = await loadCloudJsonWithMeta<Partial<StorefrontDatabase>>(CLOUD_STORE_KEY);
+  storeCloudDocStatus = resolveMetaDocStatus(meta);
   if (meta.ok === false) {
     return { ok: storeCloudHydrated, error: meta.error || 'Firestore read failed' };
   }

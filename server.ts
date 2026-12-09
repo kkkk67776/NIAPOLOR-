@@ -100,9 +100,11 @@ import {
   restoreStoreRecoverySnapshot,
   initStorePaymentBridge,
   updateLockedOwnerLoginEmailInStore,
+  getStoreCloudDocStatus,
 } from './server/storeEngine';
 import {
   atomicWriteJsonSync,
+  type CloudDocumentStatus,
   deletePersistentJson,
   flushCloudWrites,
   getDataFilePath,
@@ -730,7 +732,10 @@ app.use('/api/admin', async (_req, _res, next) => {
 // Infrastructure health check endpoint (minimized for anonymous callers, full details for owner)
 app.get('/api/health', async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
-  await syncCentralSecurityIfStale().catch(() => null);
+  await Promise.all([
+    syncCentralSecurityIfStale().catch(() => null),
+    syncStoreStateIfStale().catch(() => null),
+  ]);
   const hmacStatus = getServerHmacStatus();
   let persistence = getPersistenceStatus();
   if (persistence.provider === 'firestore' && persistence.cloudVerified === null) {
@@ -749,12 +754,18 @@ app.get('/api/health', async (req: Request, res: Response) => {
       isValidArgon2idHash(centralSecurityConfig.pin_argon2)
   );
   const securityReady = hmacStatus.valid && ownerCredentialsReady;
+  const ownerConfigState: CloudDocumentStatus = isCloudPersistenceEnabled()
+    ? centralSecurityCloudStatus
+    : 'uncheckable';
+  const catalogState: CloudDocumentStatus = getStoreCloudDocStatus();
   if (!isAdmin) {
     return res.json({
       status: securityReady ? 'ok' : 'degraded',
       securityReady,
       durablePersistence,
       persistenceProvider: persistence.provider,
+      ownerConfigState,
+      catalogState,
       service: 'echox-store-api',
       timestamp: new Date().toISOString(),
     });
@@ -764,6 +775,8 @@ app.get('/api/health', async (req: Request, res: Response) => {
     securityReady,
     hmacConfigured: hmacStatus.valid,
     ownerCredentialsReady,
+    ownerConfigState,
+    catalogState,
     service: 'echox-store-api',
     uptimeSeconds: Math.floor(process.uptime()),
     storageMode: persistence.storageMode,
@@ -1309,6 +1322,7 @@ interface CentralSecurityConfig {
 }
 
 let centralSecurityConfig: CentralSecurityConfig | null = null;
+let centralSecurityCloudStatus: CloudDocumentStatus = 'uncheckable';
 let lastSecurityCloudSyncAt = 0;
 
 async function persistCentralSecurityConfig(
@@ -1339,7 +1353,21 @@ function requireCentralSecurityConfig(res: Response): CentralSecurityConfig | nu
 
 function normalizeCentralSecurityRecord(raw: unknown): CentralSecurityConfig | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Record<string, unknown>;
+  let obj = raw as Record<string, unknown>;
+  const hasTopLevelAuthFields =
+    typeof obj.access_code_argon2 === 'string' ||
+    typeof obj.accessCodeArgon2 === 'string' ||
+    typeof obj.access_code_hash === 'string' ||
+    typeof obj.accessCodeHash === 'string';
+  if (!hasTopLevelAuthFields) {
+    for (const nestedKey of ['centralSecurityConfig', 'central_security_config']) {
+      const nested = obj[nestedKey];
+      if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+        obj = nested as Record<string, unknown>;
+        break;
+      }
+    }
+  }
   const rawAccess =
     typeof obj.access_code_argon2 === 'string'
       ? obj.access_code_argon2
@@ -1378,11 +1406,24 @@ function normalizeCentralSecurityRecord(raw: unknown): CentralSecurityConfig | n
   };
 }
 
+function classifySecurityCloudMeta(
+  cloudMeta: { ok?: boolean; exists?: boolean; docStatus?: CloudDocumentStatus; data: unknown },
+  normalized: CentralSecurityConfig | null
+): CloudDocumentStatus {
+  if (cloudMeta.ok === false || cloudMeta.docStatus === 'uncheckable') return 'uncheckable';
+  if (cloudMeta.docStatus === 'confirmed_missing' || cloudMeta.exists === false) return 'confirmed_missing';
+  if (cloudMeta.exists === true) {
+    return normalized ? 'readable' : 'exists_unreadable';
+  }
+  return 'uncheckable';
+}
+
 async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null> {
   let cloudReadFailed = false;
   if (isCloudPersistenceEnabled()) {
     const cloudMeta = await loadCloudJsonWithMeta<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
     const cloudCfg = normalizeCentralSecurityRecord(cloudMeta.data);
+    centralSecurityCloudStatus = classifySecurityCloudMeta(cloudMeta, cloudCfg);
     lastSecurityCloudSyncAt = Date.now();
     if (cloudMeta.ok === false) {
       cloudReadFailed = true;
@@ -1397,6 +1438,8 @@ async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null
       } catch {}
       return cloudCfg;
     }
+  } else {
+    centralSecurityCloudStatus = 'uncheckable';
   }
 
   try {
@@ -1444,10 +1487,14 @@ async function syncCentralSecurityIfStale(force = false, maxAgeMs = 3000): Promi
     await initCentralSecurityConfig();
     return;
   }
-  if (!isCloudPersistenceEnabled()) return;
+  if (!isCloudPersistenceEnabled()) {
+    centralSecurityCloudStatus = 'uncheckable';
+    return;
+  }
   if (!force && Date.now() - lastSecurityCloudSyncAt < maxAgeMs) return;
-  const rawCloudCfg = await loadCloudJson<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
-  const cloudCfg = normalizeCentralSecurityRecord(rawCloudCfg);
+  const cloudMeta = await loadCloudJsonWithMeta<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
+  const cloudCfg = normalizeCentralSecurityRecord(cloudMeta.data);
+  centralSecurityCloudStatus = classifySecurityCloudMeta(cloudMeta, cloudCfg);
   lastSecurityCloudSyncAt = Date.now();
   if (cloudCfg && cloudCfg.access_code_argon2 && cloudCfg.pin_argon2) {
     centralSecurityConfig = cloudCfg;

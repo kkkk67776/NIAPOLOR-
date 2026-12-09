@@ -1014,11 +1014,18 @@ function buildFirestoreDocUrl(creds: ServiceAccountCreds, key: string): string {
   return `${origin}/v1/projects/${encodeURIComponent(creds.projectId)}/databases/${encodeURIComponent(databaseId)}/documents/echox_system_state/${encodeURIComponent(docId)}`;
 }
 
+export type CloudDocumentStatus =
+  | 'readable'
+  | 'exists_unreadable'
+  | 'confirmed_missing'
+  | 'uncheckable';
+
 export interface LoadCloudMetaResult<T> {
   data: T | null;
   updateTime?: string;
   exists?: boolean;
   ok?: boolean;
+  docStatus?: CloudDocumentStatus;
   error?: string;
 }
 
@@ -1027,12 +1034,48 @@ export interface SaveCloudOptions {
   expectedExists?: boolean;
 }
 
+function classifyFirestoreNotFoundBody(bodyText: string): 'database_missing' | 'doc_missing' | 'unknown_404' {
+  const trimmed = bodyText.trim();
+  if (!trimmed || trimmed.startsWith('<')) {
+    return 'unknown_404';
+  }
+  if (/(database|project) .* does not exist|does not exist for project|api .* has not been used|disabled/i.test(trimmed)) {
+    return 'database_missing';
+  }
+  try {
+    const parsed = JSON.parse(trimmed) as { error?: { status?: string; message?: string } };
+    if (!parsed || typeof parsed !== 'object' || !parsed.error || typeof parsed.error !== 'object') {
+      return 'unknown_404';
+    }
+    const code = (parsed.error as { code?: unknown }).code;
+    const status = String(parsed.error.status || '').trim();
+    const msg = String(parsed.error.message || '').trim();
+    if (/(database|project) .* does not exist|does not exist for project/i.test(msg)) {
+      return 'database_missing';
+    }
+    if (/\b(route|endpoint|url)\b/i.test(msg)) {
+      return 'unknown_404';
+    }
+    if (
+      status === 'NOT_FOUND' &&
+      ((/\bdocument\b/i.test(msg) && /\bnot found\b/i.test(msg)) ||
+        (code === 404 && /^not found\.?$/i.test(msg)))
+    ) {
+      return 'doc_missing';
+    }
+    return 'unknown_404';
+  } catch {
+    return 'unknown_404';
+  }
+}
+
 async function loadFromFirestoreWithMeta<T>(key: string): Promise<LoadCloudMetaResult<T>> {
   const creds = parseServiceAccountFromEnv();
   if (!creds) {
     return {
       data: null,
       ok: false,
+      docStatus: 'uncheckable',
       error: lastCloudError || 'Firestore service account credentials not configured.',
     };
   }
@@ -1047,17 +1090,23 @@ async function loadFromFirestoreWithMeta<T>(key: string): Promise<LoadCloudMetaR
       signal: controller.signal,
     });
     if (res.status === 404) {
-      // Distinguish "document not created yet" from "Firestore database does not exist"
+      // Distinguish "document not created yet" from "Firestore database/endpoint error"
       const bodyText = await res.text().catch(() => '');
-      if (/database .* does not exist|project .* does not exist/i.test(bodyText)) {
+      const kind = classifyFirestoreNotFoundBody(bodyText);
+      if (kind === 'database_missing') {
         lastCloudVerified = false;
         lastCloudError = 'قاعدة بيانات Firestore المحددة غير موجودة أو المعرّف (firestoreDatabaseId) غير مطابق.';
         console.error(`[CloudPersistence][Firestore] Database mismatch for ${key}`);
-        return { data: null, ok: false, error: lastCloudError };
+        return { data: null, ok: false, docStatus: 'uncheckable', error: lastCloudError };
+      }
+      if (kind === 'unknown_404') {
+        lastCloudVerified = false;
+        lastCloudError = 'تعذر التحقق من مستند Firestore بسبب استجابة 404 غير متوقعة من الخادم.';
+        return { data: null, ok: false, docStatus: 'uncheckable', error: lastCloudError };
       }
       lastCloudVerified = true;
       lastCloudError = null;
-      return { data: null, exists: false, ok: true };
+      return { data: null, exists: false, ok: true, docStatus: 'confirmed_missing' };
     }
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -1071,14 +1120,14 @@ async function loadFromFirestoreWithMeta<T>(key: string): Promise<LoadCloudMetaR
     };
     const decoded = extractPayloadFromFirestoreDoc<T>(doc?.fields);
     if (decoded === null) {
-      return { data: null, updateTime: doc?.updateTime, exists: true, ok: true };
+      return { data: null, updateTime: doc?.updateTime, exists: true, ok: true, docStatus: 'exists_unreadable' };
     }
-    return { data: decoded, updateTime: doc?.updateTime, exists: true, ok: true };
+    return { data: decoded, updateTime: doc?.updateTime, exists: true, ok: true, docStatus: 'readable' };
   } catch (err) {
     lastCloudVerified = false;
     lastCloudError = sanitizeSafeErrorMessage(err, 'فشل الاتصال أو صلاحيات القراءة في Firestore');
     console.warn(`[CloudPersistence][Firestore] Notice loading ${key}:`, lastCloudError);
-    return { data: null, ok: false, error: lastCloudError };
+    return { data: null, ok: false, docStatus: 'uncheckable', error: lastCloudError };
   } finally {
     clearTimeout(timer);
   }
@@ -1132,17 +1181,21 @@ function decodeFirestoreRestFields(
 }
 
 function parseJsonObjectSafe<T>(raw: string): T | null {
-  let parsed: unknown = JSON.parse(raw);
-  if (typeof parsed === 'string') {
-    const inner = parsed.trim();
-    if (inner.startsWith('{')) {
-      parsed = JSON.parse(inner);
+  try {
+    let parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === 'string') {
+      const inner = parsed.trim();
+      if (inner.startsWith('{')) {
+        parsed = JSON.parse(inner);
+      }
     }
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as T;
+  } catch {
     return null;
   }
-  return parsed as T;
 }
 
 function extractPayloadFromFirestoreDoc<T>(
@@ -1153,22 +1206,27 @@ function extractPayloadFromFirestoreDoc<T>(
   // 1. Primary format written by saveToFirestore(): fields.payloadJson.stringValue
   const rawPayloadJson = fields.payloadJson?.stringValue;
   if (typeof rawPayloadJson === 'string' && rawPayloadJson.trim().length > 0) {
-    return parseJsonObjectSafe<T>(rawPayloadJson);
+    const parsedPrimary = parseJsonObjectSafe<T>(rawPayloadJson);
+    if (parsedPrimary !== null) return parsedPrimary;
   }
 
-  // 2. Fallback: payloadJson / payload / data / config stored as mapValue or JSON stringValue
+  // 2. Verified fallback: payloadJson / payload / data / config stored as mapValue or JSON stringValue
   for (const wrapperKey of ['payloadJson', 'payload', 'data', 'config']) {
     const wrapperVal = fields[wrapperKey];
     if (!wrapperVal) continue;
     if (typeof wrapperVal.stringValue === 'string' && wrapperVal.stringValue.trim().startsWith('{')) {
-      return parseJsonObjectSafe<T>(wrapperVal.stringValue);
+      const parsedWrapper = parseJsonObjectSafe<T>(wrapperVal.stringValue);
+      if (parsedWrapper !== null) return parsedWrapper;
     }
     if (wrapperVal.mapValue?.fields) {
-      return decodeFirestoreRestFields(wrapperVal.mapValue.fields) as T;
+      const decodedMap = decodeFirestoreRestFields(wrapperVal.mapValue.fields);
+      if (Object.keys(decodedMap).length > 0) {
+        return decodedMap as T;
+      }
     }
   }
 
-  // 3. Fallback: direct top-level Firestore document fields (excluding metadata/empty-wrapper docs)
+  // 3. Verified fallback: direct top-level Firestore document fields (excluding metadata/empty-wrapper docs)
   const nonMetaKeys = Object.keys(fields).filter(
     (k) => k !== 'key' && k !== 'updatedAt' && k !== 'payloadJson' && k !== 'payload' && k !== 'data' && k !== 'config'
   );
@@ -1210,7 +1268,7 @@ export async function probeCloudPersistenceConnection(): Promise<{
         return { ok: true, provider: 'firestore' };
       }
       const errText = await res.text().catch(() => '');
-      if (res.status === 404 && !/database .* does not exist|project .* does not exist/i.test(errText)) {
+      if (res.status === 404 && classifyFirestoreNotFoundBody(errText) === 'doc_missing') {
         lastCloudVerified = true;
         lastCloudError = null;
         return { ok: true, provider: 'firestore' };
@@ -1342,8 +1400,8 @@ async function deleteFromFirestore(key: string): Promise<{ ok: boolean; error?: 
   }
 }
 
-async function loadFromUpstash<T>(key: string): Promise<T | null> {
-  if (!isUpstashEnabled()) return null;
+async function loadFromUpstashWithMeta<T>(key: string): Promise<LoadCloudMetaResult<T>> {
+  if (!isUpstashEnabled()) return { data: null, ok: false, docStatus: 'uncheckable' };
   const url = process.env.UPSTASH_REDIS_REST_URL!.trim().replace(/\/$/, '');
   const token = process.env.UPSTASH_REDIS_REST_TOKEN!.trim();
 
@@ -1355,15 +1413,25 @@ async function loadFromUpstash<T>(key: string): Promise<T | null> {
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
     });
-    if (!res.ok) return null;
-    const payload = (await res.json()) as { result?: string | null };
-    if (!payload || typeof payload.result !== 'string' || !payload.result) {
-      return null;
+    if (!res.ok) {
+      return { data: null, ok: false, docStatus: 'uncheckable', error: `Upstash HTTP ${res.status}` };
     }
-    return JSON.parse(payload.result) as T;
+    const payload = (await res.json()) as { result?: string | null };
+    if (!payload || payload.result === null || payload.result === undefined || payload.result === '') {
+      return { data: null, exists: false, ok: true, docStatus: 'confirmed_missing' };
+    }
+    if (typeof payload.result !== 'string') {
+      return { data: null, exists: true, ok: true, docStatus: 'exists_unreadable' };
+    }
+    const parsed = parseJsonObjectSafe<T>(payload.result);
+    if (parsed === null) {
+      return { data: null, exists: true, ok: true, docStatus: 'exists_unreadable' };
+    }
+    return { data: parsed, exists: true, ok: true, docStatus: 'readable' };
   } catch (err) {
-    console.warn(`[CloudPersistence][Upstash] Notice loading ${key}:`, (err as Error)?.message || err);
-    return null;
+    const msg = (err as Error)?.message || String(err);
+    console.warn(`[CloudPersistence][Upstash] Notice loading ${key}:`, msg);
+    return { data: null, ok: false, docStatus: 'uncheckable', error: msg };
   } finally {
     clearTimeout(timer);
   }
@@ -1431,10 +1499,9 @@ export async function loadCloudJsonWithMeta<T>(key: string): Promise<LoadCloudMe
     return loadFromFirestoreWithMeta<T>(key);
   }
   if (isUpstashEnabled()) {
-    const data = await loadFromUpstash<T>(key);
-    return { data };
+    return loadFromUpstashWithMeta<T>(key);
   }
-  return { data: null };
+  return { data: null, ok: false, docStatus: 'uncheckable' };
 }
 
 export async function loadCloudJson<T>(key: string): Promise<T | null> {
