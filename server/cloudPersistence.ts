@@ -483,7 +483,7 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     process.env.FIREBASE_SERVICE_ACCOUNT_JSON !== undefined ||
     process.env.FIREBASE_SERVICE_ACCOUNT_BASE64 !== undefined;
 
-  const signature = `${fallbackProject}|${explicitProjectId}|${databaseId}|${rawJsonEnvInput}|${rawB64EnvInput}|${rawEmailInput}|${rawKeyInput}|${rawCredPath}|${hasAnyJsonVarDefined}`;
+  const signature = `${fallbackProject}|${explicitProjectId}|${databaseId}|${rawJsonEnvInput}|${rawB64EnvInput}|${rawEmailInput}|${rawKeyInput}|${rawCredPath}|${hasAnyJsonVarDefined}|${process.env.ECHOX_SECRETS_DIR ?? ''}`;
   if (signature === cachedEnvCredsSignature) {
     if (cachedEnvCredsError && !lastCloudError) {
       lastCloudError = cachedEnvCredsError;
@@ -680,6 +680,41 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
           'تعذر قراءة ملف GOOGLE_APPLICATION_CREDENTIALS على الخادم.'
         );
       }
+    }
+  }
+
+  // 5. Dedicated platform Secret Files mount fallback (e.g. Render /etc/secrets/<service-account>.json)
+  if (!rawJsonEnv && !rawB64Env && !clientEmail && !rawPrivateKey && !credPathRaw) {
+    const secretsDir = (process.env.ECHOX_SECRETS_DIR || '/etc/secrets').trim();
+    try {
+      if (secretsDir && fs.existsSync(secretsDir) && fs.statSync(secretsDir).isDirectory()) {
+        const jsonFiles = fs
+          .readdirSync(secretsDir)
+          .filter((name) => name.toLowerCase().endsWith('.json') && !name.startsWith('.'))
+          .sort();
+        for (const filename of jsonFiles) {
+          const candidatePath = path.join(secretsDir, filename);
+          if (!fs.statSync(candidatePath).isFile()) continue;
+          const parsed = tryParseJsonObject(fs.readFileSync(candidatePath, 'utf-8'));
+          if (!parsed || parsed.type !== 'service_account') continue;
+          const validated = validateParsedServiceAccountObject(
+            parsed,
+            fallbackProject,
+            explicitProjectId,
+            'Render Secret File'
+          );
+          if (validated.ok) {
+            cachedEnvCredsResult = validated.creds;
+            cachedEnvDiagnosticCode = 'OK';
+            cachedEnvCredentialSource = 'file';
+            cachedEnvProjectIdMismatch = validated.projectMismatch;
+            lastCloudError = null;
+            return validated.creds;
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable secrets directory and keep Fail-Closed status
     }
   }
 
