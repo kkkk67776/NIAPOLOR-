@@ -744,7 +744,9 @@ app.get('/api/health', async (req: Request, res: Response) => {
   const session = resolveSessionRecord(req);
   const isAdmin = Boolean(session && isAuthorizedOwnerEmail(session.email) && session.owner && session.codeVerified);
   const ownerCredentialsReady = Boolean(
-    centralSecurityConfig?.access_code_argon2 && centralSecurityConfig?.pin_argon2
+    centralSecurityConfig &&
+      isValidArgon2idHash(centralSecurityConfig.access_code_argon2) &&
+      isValidArgon2idHash(centralSecurityConfig.pin_argon2)
   );
   const securityReady = hmacStatus.valid && ownerCredentialsReady;
   if (!isAdmin) {
@@ -1335,11 +1337,52 @@ function requireCentralSecurityConfig(res: Response): CentralSecurityConfig | nu
   return null;
 }
 
+function normalizeCentralSecurityRecord(raw: unknown): CentralSecurityConfig | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const rawAccess =
+    typeof obj.access_code_argon2 === 'string'
+      ? obj.access_code_argon2
+      : typeof obj.accessCodeArgon2 === 'string'
+      ? obj.accessCodeArgon2
+      : typeof obj.access_code_hash === 'string'
+      ? obj.access_code_hash
+      : typeof obj.accessCodeHash === 'string'
+      ? obj.accessCodeHash
+      : '';
+  const rawPin =
+    typeof obj.pin_argon2 === 'string'
+      ? obj.pin_argon2
+      : typeof obj.pinArgon2 === 'string'
+      ? obj.pinArgon2
+      : typeof obj.pin_hash === 'string'
+      ? obj.pin_hash
+      : typeof obj.pinHash === 'string'
+      ? obj.pinHash
+      : '';
+  const accessHash = rawAccess.trim();
+  const pinHash = rawPin.trim();
+  if (!isValidArgon2idHash(accessHash) || !isValidArgon2idHash(pinHash)) return null;
+  const minValidAfter =
+    typeof obj.min_session_valid_after === 'number' && Number.isFinite(obj.min_session_valid_after)
+      ? obj.min_session_valid_after
+      : undefined;
+  return {
+    access_code_argon2: accessHash,
+    pin_argon2: pinHash,
+    updated_at: typeof obj.updated_at === 'string' && obj.updated_at ? obj.updated_at : new Date().toISOString(),
+    ...(minValidAfter !== undefined ? { min_session_valid_after: minValidAfter } : {}),
+    history: Array.isArray(obj.history)
+      ? (obj.history as Array<{ type: string; timestamp: string }>)
+      : [],
+  };
+}
+
 async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null> {
   let cloudReadFailed = false;
   if (isCloudPersistenceEnabled()) {
     const cloudMeta = await loadCloudJsonWithMeta<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
-    const cloudCfg = cloudMeta.data;
+    const cloudCfg = normalizeCentralSecurityRecord(cloudMeta.data);
     lastSecurityCloudSyncAt = Date.now();
     if (cloudMeta.ok === false) {
       cloudReadFailed = true;
@@ -1358,7 +1401,8 @@ async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null
 
   try {
     if (fs.existsSync(CENTRAL_SECURITY_FILE)) {
-      const data = JSON.parse(fs.readFileSync(CENTRAL_SECURITY_FILE, 'utf-8'));
+      const parsedLocal = JSON.parse(fs.readFileSync(CENTRAL_SECURITY_FILE, 'utf-8'));
+      const data = normalizeCentralSecurityRecord(parsedLocal);
       if (data && data.access_code_argon2 && data.pin_argon2) {
         centralSecurityConfig = data;
         if (isCloudPersistenceEnabled() && !cloudReadFailed) {
@@ -1402,7 +1446,8 @@ async function syncCentralSecurityIfStale(force = false, maxAgeMs = 3000): Promi
   }
   if (!isCloudPersistenceEnabled()) return;
   if (!force && Date.now() - lastSecurityCloudSyncAt < maxAgeMs) return;
-  const cloudCfg = await loadCloudJson<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
+  const rawCloudCfg = await loadCloudJson<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
+  const cloudCfg = normalizeCentralSecurityRecord(rawCloudCfg);
   lastSecurityCloudSyncAt = Date.now();
   if (cloudCfg && cloudCfg.access_code_argon2 && cloudCfg.pin_argon2) {
     centralSecurityConfig = cloudCfg;

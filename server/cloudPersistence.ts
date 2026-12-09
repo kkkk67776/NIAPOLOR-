@@ -686,16 +686,27 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
   // 5. Dedicated platform Secret Files mount fallback (e.g. Render /etc/secrets/<service-account>.json)
   if (!rawJsonEnv && !rawB64Env && !clientEmail && !rawPrivateKey && !credPathRaw) {
     const secretsDir = (process.env.ECHOX_SECRETS_DIR || '/etc/secrets').trim();
+    const targetProject = explicitProjectId || fallbackProject;
     try {
       if (secretsDir && fs.existsSync(secretsDir) && fs.statSync(secretsDir).isDirectory()) {
-        const jsonFiles = fs
+        const entries = fs
           .readdirSync(secretsDir)
-          .filter((name) => name.toLowerCase().endsWith('.json') && !name.startsWith('.'))
-          .sort();
-        for (const filename of jsonFiles) {
+          .filter((name) => !name.startsWith('.'))
+          .sort((a, b) => {
+            const aJson = a.toLowerCase().endsWith('.json') ? 0 : 1;
+            const bJson = b.toLowerCase().endsWith('.json') ? 0 : 1;
+            return aJson !== bJson ? aJson - bJson : a.localeCompare(b);
+          });
+        let firstFallback: { creds: ServiceAccountCreds; projectMismatch: boolean } | null = null;
+        for (const filename of entries) {
           const candidatePath = path.join(secretsDir, filename);
-          if (!fs.statSync(candidatePath).isFile()) continue;
-          const parsed = tryParseJsonObject(fs.readFileSync(candidatePath, 'utf-8'));
+          const stat = fs.statSync(candidatePath);
+          if (!stat.isFile() || stat.size === 0 || stat.size > 65536) continue;
+          const rawContent = fs.readFileSync(candidatePath, 'utf-8');
+          if (!filename.toLowerCase().endsWith('.json') && !rawContent.trimStart().startsWith('{')) {
+            continue;
+          }
+          const parsed = tryParseJsonObject(rawContent);
           if (!parsed || parsed.type !== 'service_account') continue;
           const validated = validateParsedServiceAccountObject(
             parsed,
@@ -703,7 +714,9 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
             explicitProjectId,
             'Render Secret File'
           );
-          if (validated.ok) {
+          if (!validated.ok) continue;
+          const saProj = typeof parsed.project_id === 'string' ? parsed.project_id.trim() : '';
+          if (saProj && targetProject && saProj === targetProject) {
             cachedEnvCredsResult = validated.creds;
             cachedEnvDiagnosticCode = 'OK';
             cachedEnvCredentialSource = 'file';
@@ -711,6 +724,17 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
             lastCloudError = null;
             return validated.creds;
           }
+          if (!firstFallback) {
+            firstFallback = { creds: validated.creds, projectMismatch: validated.projectMismatch };
+          }
+        }
+        if (firstFallback) {
+          cachedEnvCredsResult = firstFallback.creds;
+          cachedEnvDiagnosticCode = 'OK';
+          cachedEnvCredentialSource = 'file';
+          cachedEnvProjectIdMismatch = firstFallback.projectMismatch;
+          lastCloudError = null;
+          return firstFallback.creds;
         }
       }
     } catch {
@@ -1043,13 +1067,13 @@ async function loadFromFirestoreWithMeta<T>(key: string): Promise<LoadCloudMetaR
     lastCloudError = null;
     const doc = (await res.json()) as {
       updateTime?: string;
-      fields?: { payloadJson?: { stringValue?: string } };
+      fields?: Record<string, FirestoreRestValue>;
     };
-    const raw = doc?.fields?.payloadJson?.stringValue;
-    if (!raw || typeof raw !== 'string') {
+    const decoded = extractPayloadFromFirestoreDoc<T>(doc?.fields);
+    if (decoded === null) {
       return { data: null, updateTime: doc?.updateTime, exists: true, ok: true };
     }
-    return { data: JSON.parse(raw) as T, updateTime: doc?.updateTime, exists: true, ok: true };
+    return { data: decoded, updateTime: doc?.updateTime, exists: true, ok: true };
   } catch (err) {
     lastCloudVerified = false;
     lastCloudError = sanitizeSafeErrorMessage(err, 'فشل الاتصال أو صلاحيات القراءة في Firestore');
@@ -1058,6 +1082,100 @@ async function loadFromFirestoreWithMeta<T>(key: string): Promise<LoadCloudMetaR
   } finally {
     clearTimeout(timer);
   }
+}
+
+interface FirestoreRestValue {
+  nullValue?: null;
+  booleanValue?: boolean;
+  integerValue?: string | number;
+  doubleValue?: number;
+  timestampValue?: string;
+  stringValue?: string;
+  bytesValue?: string;
+  referenceValue?: string;
+  arrayValue?: { values?: FirestoreRestValue[] };
+  mapValue?: { fields?: Record<string, FirestoreRestValue> };
+}
+
+function decodeFirestoreRestValue(val: FirestoreRestValue | undefined): unknown {
+  if (!val || typeof val !== 'object') return undefined;
+  if ('stringValue' in val && typeof val.stringValue === 'string') return val.stringValue;
+  if ('booleanValue' in val && typeof val.booleanValue === 'boolean') return val.booleanValue;
+  if ('integerValue' in val && val.integerValue !== undefined) {
+    const num = Number(val.integerValue);
+    return Number.isSafeInteger(num) ? num : String(val.integerValue);
+  }
+  if ('doubleValue' in val && typeof val.doubleValue === 'number') return val.doubleValue;
+  if ('timestampValue' in val && typeof val.timestampValue === 'string') return val.timestampValue;
+  if ('nullValue' in val) return null;
+  if (val.arrayValue && Array.isArray(val.arrayValue.values)) {
+    return val.arrayValue.values.map((item) => decodeFirestoreRestValue(item));
+  }
+  if (val.mapValue) {
+    return decodeFirestoreRestFields(val.mapValue.fields);
+  }
+  return undefined;
+}
+
+function decodeFirestoreRestFields(
+  fields: Record<string, FirestoreRestValue> | undefined
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [k, v] of Object.entries(fields)) {
+    const decoded = decodeFirestoreRestValue(v);
+    if (decoded !== undefined) {
+      out[k] = decoded;
+    }
+  }
+  return out;
+}
+
+function parseJsonObjectSafe<T>(raw: string): T | null {
+  let parsed: unknown = JSON.parse(raw);
+  if (typeof parsed === 'string') {
+    const inner = parsed.trim();
+    if (inner.startsWith('{')) {
+      parsed = JSON.parse(inner);
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  return parsed as T;
+}
+
+function extractPayloadFromFirestoreDoc<T>(
+  fields: Record<string, FirestoreRestValue> | undefined
+): T | null {
+  if (!fields || typeof fields !== 'object') return null;
+
+  // 1. Primary format written by saveToFirestore(): fields.payloadJson.stringValue
+  const rawPayloadJson = fields.payloadJson?.stringValue;
+  if (typeof rawPayloadJson === 'string' && rawPayloadJson.trim().length > 0) {
+    return parseJsonObjectSafe<T>(rawPayloadJson);
+  }
+
+  // 2. Fallback: payloadJson / payload / data / config stored as mapValue or JSON stringValue
+  for (const wrapperKey of ['payloadJson', 'payload', 'data', 'config']) {
+    const wrapperVal = fields[wrapperKey];
+    if (!wrapperVal) continue;
+    if (typeof wrapperVal.stringValue === 'string' && wrapperVal.stringValue.trim().startsWith('{')) {
+      return parseJsonObjectSafe<T>(wrapperVal.stringValue);
+    }
+    if (wrapperVal.mapValue?.fields) {
+      return decodeFirestoreRestFields(wrapperVal.mapValue.fields) as T;
+    }
+  }
+
+  // 3. Fallback: direct top-level Firestore document fields (excluding metadata/empty-wrapper docs)
+  const nonMetaKeys = Object.keys(fields).filter(
+    (k) => k !== 'key' && k !== 'updatedAt' && k !== 'payloadJson' && k !== 'payload' && k !== 'data' && k !== 'config'
+  );
+  if (nonMetaKeys.length === 0) return null;
+  const decodedTop = decodeFirestoreRestFields(fields);
+  if (Object.keys(decodedTop).length === 0) return null;
+  return decodedTop as T;
 }
 
 async function loadFromFirestore<T>(key: string): Promise<T | null> {
