@@ -15,12 +15,11 @@ import { handleEdgeStoreRoute } from '../_lib/storeEdge';
 import { handleEdgeCustomerRoute } from '../_lib/customerEdge';
 import { handleEdgeLegalRoute } from '../_lib/legalEdge';
 
-const LEGACY_RENDER_SUFFIX = '.onrender.com';
+const RETIRED_RENDER_HOSTNAMES = new Set(['onrender.com', 'echoxstore.onrender.com', 'echox-store.onrender.com']);
 const textDecoder = new TextDecoder('utf-8', { fatal: false });
 
 function isLegacyRenderHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return lower === 'onrender.com' || lower.endsWith(LEGACY_RENDER_SUFFIX);
+  return RETIRED_RENDER_HOSTNAMES.has(hostname.toLowerCase());
 }
 
 function resolveAuthoritativeBackendOrigin(env: EdgeEnv): string {

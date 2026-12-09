@@ -20,7 +20,7 @@ export function resolveApiBaseUrl(): string {
   if (configured) {
     try {
       const host = new URL(configured).hostname.toLowerCase();
-      if (host !== 'onrender.com' && !host.endsWith('.onrender.com')) {
+      if (host !== 'echoxstore.onrender.com' && host !== 'echox-store.onrender.com') {
         return configured;
       }
     } catch {
@@ -33,6 +33,8 @@ export function resolveApiBaseUrl(): string {
     if (
       host === 'echox-store-final-production.up.railway.app' ||
       host.endsWith('.up.railway.app') ||
+      host === 'echox-store-final.onrender.com' ||
+      host.endsWith('.onrender.com') ||
       /^ais-(dev|pre)-[a-z0-9-]+\.([a-z0-9-]+\.)?run\.app$/i.test(host) ||
       host === 'niapolor.pages.dev' ||
       host.endsWith('.niapolor.pages.dev') ||

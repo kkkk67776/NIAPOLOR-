@@ -1159,7 +1159,7 @@ async function run(): Promise<void> {
       assertTrue(Array.isArray(edgeStoreRes.data.products) && edgeStoreRes.data.products.length > 0, 'Edge /api/store/state returns products');
       assertEq(edgeStoreRes.data.updatedAt, new Date(0).toISOString(), 'Edge /api/store/state served directly by Edge Firestore');
 
-      // Verify static repo backend consistency across Cloudflare/Railway config files
+      // Verify static repo backend consistency across Cloudflare/Railway/Render config files
       const repoRoot = process.cwd();
       for (const rel of [
         'wrangler.toml',
@@ -1172,18 +1172,25 @@ async function run(): Promise<void> {
         'server/paymentEngine.ts',
       ]) {
         const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
-        assertTrue(!text.includes('echox-store.onrender.com'), `${rel} has zero stale echox-store.onrender.com references`);
-        assertTrue(!text.includes('echox-store-final.onrender.com'), `${rel} has zero conflicting echox-store-final.onrender.com references`);
+        assertTrue(!text.includes('echox-store.onrender.com'), `${rel} has zero retired echox-store.onrender.com references`);
+        assertTrue(!text.includes('echoxstore.onrender.com'), `${rel} has zero retired echoxstore.onrender.com references`);
         assertTrue(
           text.includes('https://echox-store-final-production.up.railway.app'),
-          `${rel} references authoritative https://echox-store-final-production.up.railway.app`
+          `${rel} retains authoritative https://echox-store-final-production.up.railway.app`
+        );
+      }
+      for (const rel of ['server.ts', 'functions/_middleware.ts', 'public/_headers', '.env.example', 'render.yaml']) {
+        const text = fs.readFileSync(path.join(repoRoot, rel), 'utf8');
+        assertTrue(
+          text.includes('https://echox-store-final.onrender.com'),
+          `${rel} preserves independent Render backend support (https://echox-store-final.onrender.com)`
         );
       }
       const sitemapFnText = fs.readFileSync(path.join(repoRoot, 'functions/sitemap.xml.ts'), 'utf8');
       assertTrue(sitemapFnText.includes('DEFAULT_BACKEND_ORIGIN'), 'functions/sitemap.xml.ts reuses DEFAULT_BACKEND_ORIGIN');
-      assertTrue(!sitemapFnText.includes('echox-store-final.onrender.com'), 'functions/sitemap.xml.ts has zero conflicting Render URLs');
+      assertTrue(!sitemapFnText.includes('echox-store.onrender.com'), 'functions/sitemap.xml.ts blocks retired echox-store.onrender.com');
       const renderYamlText = fs.readFileSync(path.join(repoRoot, 'render.yaml'), 'utf8');
-      assertTrue(!renderYamlText.includes('echox-store.onrender.com'), 'render.yaml preserved without stale echox-store.onrender.com references');
+      assertTrue(!renderYamlText.includes('echox-store.onrender.com'), 'render.yaml preserved without retired echox-store.onrender.com references');
 
       // Silence unused warning reference check
       assertTrue(Boolean(winnerKey.credentialId), 'Winner device credential verified');
