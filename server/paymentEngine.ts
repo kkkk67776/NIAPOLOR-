@@ -30,7 +30,12 @@ import type {
   PaymentStatus,
   PaymentSystemPublicConfig,
   PaymentTransaction,
+  PrivateSellerInfo,
   Product,
+  ProductCondition,
+  ProductDeliveryInfo,
+  ProductInventoryLocation,
+  SellerType,
   VendorLedgerEntry,
   VendorSubOrder,
   RefundRequest,
@@ -77,6 +82,15 @@ interface ProductCatalogEntry {
   companyId: string;
   companyName: string;
   active: boolean;
+  governorate?: string;
+  delegation?: string;
+  sellerType?: SellerType;
+  condition?: ProductCondition;
+  priceNegotiable?: boolean;
+  inventoryLocation?: ProductInventoryLocation;
+  requiresSellerConfirmation?: boolean;
+  deliveryInfo?: ProductDeliveryInfo;
+  privateSellerInfo?: PrivateSellerInfo;
 }
 
 interface RecentCheckoutEntry {
@@ -903,6 +917,15 @@ export async function syncCatalogSnapshot(
     companyId?: string;
     companyName?: string;
     active?: boolean;
+    governorate?: string;
+    delegation?: string;
+    sellerType?: SellerType;
+    condition?: ProductCondition;
+    priceNegotiable?: boolean;
+    inventoryLocation?: ProductInventoryLocation;
+    requiresSellerConfirmation?: boolean;
+    deliveryInfo?: ProductDeliveryInfo;
+    privateSellerInfo?: PrivateSellerInfo;
   }>,
   options?: { replaceAll?: boolean; allowEphemeral?: boolean }
 ): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
@@ -935,6 +958,25 @@ export async function syncCatalogSnapshot(
         companyId: p.companyId || prev?.companyId || 'comp_echox',
         companyName: p.companyName || prev?.companyName || 'NIAPOLOR Distribution Tunisie',
         active: p.active !== false,
+        ...(p.governorate || prev?.governorate ? { governorate: p.governorate || prev?.governorate } : {}),
+        ...(p.delegation || prev?.delegation ? { delegation: p.delegation || prev?.delegation } : {}),
+        ...(p.sellerType || prev?.sellerType ? { sellerType: p.sellerType || prev?.sellerType } : {}),
+        ...(p.condition || prev?.condition ? { condition: p.condition || prev?.condition } : {}),
+        ...(typeof p.priceNegotiable === 'boolean'
+          ? { priceNegotiable: p.priceNegotiable }
+          : typeof prev?.priceNegotiable === 'boolean'
+          ? { priceNegotiable: prev.priceNegotiable }
+          : {}),
+        ...(p.inventoryLocation || prev?.inventoryLocation
+          ? { inventoryLocation: p.inventoryLocation || prev?.inventoryLocation }
+          : {}),
+        ...(typeof p.requiresSellerConfirmation === 'boolean'
+          ? { requiresSellerConfirmation: p.requiresSellerConfirmation }
+          : typeof prev?.requiresSellerConfirmation === 'boolean'
+          ? { requiresSellerConfirmation: prev.requiresSellerConfirmation }
+          : {}),
+        ...(p.deliveryInfo || prev?.deliveryInfo ? { deliveryInfo: p.deliveryInfo || prev?.deliveryInfo } : {}),
+        ...(p.privateSellerInfo ? { privateSellerInfo: p.privateSellerInfo } : prev?.privateSellerInfo ? { privateSellerInfo: prev.privateSellerInfo } : {}),
       };
     }
     if (options?.replaceAll) {
@@ -1662,9 +1704,84 @@ function decryptRecoveryTrackingToken(cipherText?: string): string | undefined {
   }
 }
 
-export function stripOrderSecrets(order: Order): Order {
+function stripItemSellerSecrets(item: OrderItem): OrderItem {
+  const { privateSellerSnapshot: _omitPrivateSeller, ...safeItem } = item;
+  return safeItem;
+}
+
+function enrichItemWithAdminSellerInfo(item: OrderItem, storeProductsById: Map<string, Product>): OrderItem {
+  const liveProd = storeProductsById.get(item.productId);
+  const catProd = paymentDb.catalog[item.productId];
+  const privateSeller =
+    item.privateSellerSnapshot || liveProd?.privateSellerInfo || catProd?.privateSellerInfo;
+  const prodGov = item.productGovernorate || liveProd?.governorate || catProd?.governorate;
+  const prodDel = item.productDelegation || liveProd?.delegation || catProd?.delegation;
+  const sellerType = item.sellerType || liveProd?.sellerType || catProd?.sellerType;
+  const condition = item.condition || liveProd?.condition || catProd?.condition;
+  const priceNegotiable =
+    typeof item.priceNegotiable === 'boolean'
+      ? item.priceNegotiable
+      : liveProd?.priceNegotiable ?? catProd?.priceNegotiable;
+  const inventoryLocation =
+    item.inventoryLocation || liveProd?.inventoryLocation || catProd?.inventoryLocation;
+  const requiresSellerConfirmation =
+    typeof item.requiresSellerConfirmation === 'boolean'
+      ? item.requiresSellerConfirmation
+      : liveProd?.requiresSellerConfirmation ?? catProd?.requiresSellerConfirmation;
+  const deliveryInfo = item.deliveryInfo || liveProd?.deliveryInfo || catProd?.deliveryInfo;
+  return {
+    ...item,
+    ...(prodGov ? { productGovernorate: prodGov } : {}),
+    ...(prodDel ? { productDelegation: prodDel } : {}),
+    ...(sellerType ? { sellerType } : {}),
+    ...(condition ? { condition } : {}),
+    ...(typeof priceNegotiable === 'boolean' ? { priceNegotiable } : {}),
+    ...(inventoryLocation ? { inventoryLocation } : {}),
+    ...(typeof requiresSellerConfirmation === 'boolean' ? { requiresSellerConfirmation } : {}),
+    ...(deliveryInfo ? { deliveryInfo } : {}),
+    ...(privateSeller ? { privateSellerSnapshot: privateSeller } : {}),
+  };
+}
+
+export function stripOrderSecrets(
+  order: Order,
+  options?: { includeAdminSellerInfo?: boolean }
+): Order {
   const { trackingTokenHash: _omitHash, trackingToken: _omitTok, ...clean } = order;
-  return clean;
+  if (options?.includeAdminSellerInfo) {
+    const storeProductsById = new Map<string, Product>();
+    if (storeProductBridge) {
+      try {
+        for (const sp of storeProductBridge.getProducts()) {
+          if (sp?.id) storeProductsById.set(sp.id, sp);
+        }
+      } catch {}
+    }
+    return {
+      ...clean,
+      items: (clean.items || []).map((it) => enrichItemWithAdminSellerInfo(it, storeProductsById)),
+      ...(Array.isArray(clean.subOrders)
+        ? {
+            subOrders: clean.subOrders.map((sub) => ({
+              ...sub,
+              items: (sub.items || []).map((it) => enrichItemWithAdminSellerInfo(it, storeProductsById)),
+            })),
+          }
+        : {}),
+    };
+  }
+  return {
+    ...clean,
+    items: (clean.items || []).map(stripItemSellerSecrets),
+    ...(Array.isArray(clean.subOrders)
+      ? {
+          subOrders: clean.subOrders.map((sub) => ({
+            ...sub,
+            items: (sub.items || []).map(stripItemSellerSecrets),
+          })),
+        }
+      : {}),
+  };
 }
 
 function appendInventoryAudit(entry: Omit<InventoryAuditEntry, 'id' | 'timestamp'>): void {
@@ -1947,6 +2064,19 @@ export function calculateServerOrderQuote(input: ServerQuoteInput): {
       unitPrice: catalogItem.price,
       quantity: qty,
       totalPrice: round3(catalogItem.price * qty),
+      ...(catalogItem.governorate ? { productGovernorate: catalogItem.governorate } : {}),
+      ...(catalogItem.delegation ? { productDelegation: catalogItem.delegation } : {}),
+      ...(catalogItem.sellerType ? { sellerType: catalogItem.sellerType } : {}),
+      ...(catalogItem.condition ? { condition: catalogItem.condition } : {}),
+      ...(typeof catalogItem.priceNegotiable === 'boolean'
+        ? { priceNegotiable: catalogItem.priceNegotiable }
+        : {}),
+      ...(catalogItem.inventoryLocation ? { inventoryLocation: catalogItem.inventoryLocation } : {}),
+      ...(typeof catalogItem.requiresSellerConfirmation === 'boolean'
+        ? { requiresSellerConfirmation: catalogItem.requiresSellerConfirmation }
+        : {}),
+      ...(catalogItem.deliveryInfo ? { deliveryInfo: catalogItem.deliveryInfo } : {}),
+      ...(catalogItem.privateSellerInfo ? { privateSellerSnapshot: catalogItem.privateSellerInfo } : {}),
     });
   }
 
@@ -2153,6 +2283,17 @@ export async function processServerCheckout(input: ServerCheckoutInput): Promise
               companyId: sp.companyId || 'comp_echox',
               companyName: sp.companyName || 'NIAPOLOR Distribution Tunisie',
               active: sp.active !== false,
+              ...(sp.governorate ? { governorate: sp.governorate } : {}),
+              ...(sp.delegation ? { delegation: sp.delegation } : {}),
+              ...(sp.sellerType ? { sellerType: sp.sellerType } : {}),
+              ...(sp.condition ? { condition: sp.condition } : {}),
+              ...(typeof sp.priceNegotiable === 'boolean' ? { priceNegotiable: sp.priceNegotiable } : {}),
+              ...(sp.inventoryLocation ? { inventoryLocation: sp.inventoryLocation } : {}),
+              ...(typeof sp.requiresSellerConfirmation === 'boolean'
+                ? { requiresSellerConfirmation: sp.requiresSellerConfirmation }
+                : {}),
+              ...(sp.deliveryInfo ? { deliveryInfo: sp.deliveryInfo } : {}),
+              ...(sp.privateSellerInfo ? { privateSellerInfo: sp.privateSellerInfo } : {}),
             };
           }
         }
@@ -2842,7 +2983,11 @@ export async function adminVerifyPayment(payload: {
     if (!saved.ok) {
       return { ok: false, statusCode: saved.statusCode || 503, error: saved.error };
     }
-    return { ok: true, order: order ? stripOrderSecrets(order) : undefined, transaction: txn };
+    return {
+      ok: true,
+      order: order ? stripOrderSecrets(order, { includeAdminSellerInfo: true }) : undefined,
+      transaction: txn,
+    };
   });
 }
 
@@ -2916,7 +3061,7 @@ export async function adminProcessRefundOrCancel(payload: {
       if (!savedReject.ok) {
         return { ok: false, statusCode: savedReject.statusCode || 503, error: savedReject.error };
       }
-      return { ok: true, order: stripOrderSecrets(order) };
+      return { ok: true, order: stripOrderSecrets(order, { includeAdminSellerInfo: true }) };
     }
 
     const isRefund = payload.action === 'refund';
@@ -3007,7 +3152,7 @@ export async function adminProcessRefundOrCancel(payload: {
     if (storeProductBridge && restoredAdjustments.length > 0) {
       await storeProductBridge.adjustStockBatch(restoredAdjustments).catch(() => {});
     }
-    return { ok: true, order: stripOrderSecrets(order) };
+    return { ok: true, order: stripOrderSecrets(order, { includeAdminSellerInfo: true }) };
   });
 }
 
@@ -3066,6 +3211,18 @@ export function canOrderShip(order: Pick<Order, 'paymentMethod' | 'paymentStatus
   return order.paymentStatus === 'Paid' || order.paymentStatus === 'paid';
 }
 
+const VALID_ORDER_STATUSES = new Set<OrderStatus>([
+  'new',
+  'awaiting_seller_confirmation',
+  'seller_confirmed',
+  'under_confirmation',
+  'buyer_confirmed',
+  'preparing',
+  'out_for_delivery',
+  'delivered',
+  'cancelled',
+]);
+
 export async function adminUpdateOrderStatus(
   orderId: string,
   status: OrderStatus,
@@ -3077,6 +3234,9 @@ export async function adminUpdateOrderStatus(
   error?: string;
   order?: Order;
 }> {
+  if (!VALID_ORDER_STATUSES.has(status)) {
+    return { ok: false, statusCode: 400, error: 'حالة الطلب المحددة غير صالحة.' };
+  }
   return withPaymentMutationLock(async () => {
     await syncPaymentDbIfStale(true);
     const order = paymentDb.orders.find(o => o.id === orderId || o.trackingNumber === orderId);
@@ -3182,7 +3342,7 @@ export async function adminUpdateOrderStatus(
     if (storeProductBridge && restoredAdjustments.length > 0) {
       await storeProductBridge.adjustStockBatch(restoredAdjustments).catch(() => {});
     }
-    return { ok: true, order: stripOrderSecrets(order) };
+    return { ok: true, order: stripOrderSecrets(order, { includeAdminSellerInfo: true }) };
   });
 }
 
@@ -3480,11 +3640,10 @@ export function trackPublicOrder(
     return { ok: false, statusCode: 404, error: 'لم يتم العثور على طلب بهذا الرمز.' };
   }
 
-  const cleanFound = stripOrderSecrets(found);
-
   if (options?.isAdmin) {
-    return { ok: true, order: cleanFound };
+    return { ok: true, order: stripOrderSecrets(found, { includeAdminSellerInfo: true }) };
   }
+  const cleanFound = stripOrderSecrets(found);
 
   const ownsByCustomer = Boolean(
     options?.customerId && found.customerId && found.customerId === options.customerId
@@ -3551,7 +3710,7 @@ export function getAdminOrdersFiltered(filters?: {
   const payFilter = String(filters?.paymentStatus || '').trim().toLowerCase();
 
   return paymentDb.orders
-    .map(stripOrderSecrets)
+    .map((o) => stripOrderSecrets(o, { includeAdminSellerInfo: true }))
     .filter((o) => {
       if (statusFilter && statusFilter !== 'all' && o.status.toLowerCase() !== statusFilter) {
         return false;
@@ -3592,7 +3751,7 @@ export function getAdminPaymentOverview() {
 
   return {
     config: getAdminPaymentConfig(),
-    orders: paymentDb.orders.map(stripOrderSecrets),
+    orders: paymentDb.orders.map((o) => stripOrderSecrets(o, { includeAdminSellerInfo: true })),
     transactions: paymentDb.transactions,
     vendorLedgers: paymentDb.vendorLedgers,
     vendorSummaries,
@@ -4204,7 +4363,7 @@ export function getCustomerScopedOrders(customerId: string): Order[] {
   if (!cleanId) return [];
   return paymentDb.orders
     .filter((o) => Boolean(o.customerId && o.customerId === cleanId))
-    .map(stripOrderSecrets)
+    .map((o) => stripOrderSecrets(o))
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
 

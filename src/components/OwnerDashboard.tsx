@@ -50,7 +50,22 @@ import {
   Layers,
   Settings2,
 } from 'lucide-react';
-import { Product, Company, Order, OrderStatus, CategoryItem, PromoBanner, SiteSettings, LegalConsentAuditEntry } from '../types';
+import {
+  Product,
+  Company,
+  Order,
+  OrderStatus,
+  CategoryItem,
+  PromoBanner,
+  SiteSettings,
+  LegalConsentAuditEntry,
+  SellerType,
+  ProductCondition,
+  ProductAvailabilityStatus,
+  ProductInventoryLocation,
+  DeliveryHandledBy,
+  PrivateSellerInfo,
+} from '../types';
 import { INITIAL_SITE_SETTINGS } from '../data/initialData';
 import {
   getCategoryDescendantIds,
@@ -65,6 +80,7 @@ import { SecretControlRoom } from './security/SecretControlRoom';
 import { OwnerSecurityCenter } from './security/OwnerSecurityCenter';
 import { HomepageSectionsManagerTab } from './admin/HomepageSectionsManagerTab';
 import { SiteSettingsManagerTab } from './admin/SiteSettingsManagerTab';
+import { SearchableTunisianLocation } from './admin/SearchableTunisianLocation';
 import {
   canOrderShipClient,
   fetchAdminLegalConsents,
@@ -84,7 +100,13 @@ import {
   NotificationSettings,
   showLocalNotificationFallback,
 } from '../lib/notifications';
-import { TUNISIAN_GOVERNORATES, getDelegationsForGovernorate, getGovernorateName } from '../data/governorates';
+import {
+  TUNISIAN_GOVERNORATES,
+  getDelegationsForGovernorate,
+  getGovernorateName,
+  isValidGovernorate,
+  normalizeTunisianPhone,
+} from '../data/governorates';
 import { 
   getAuthorizedOwnerEmail, 
   setAuthorizedOwnerEmail, 
@@ -369,8 +391,32 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [prodCategory, setProdCategory] = useState('power_tools');
   const [prodCompanyId, setProdCompanyId] = useState(companies[0]?.id || 'comp_echox');
   const [prodGov, setProdGov] = useState('tunis');
+  const [prodDelegation, setProdDelegation] = useState(() => getDelegationsForGovernorate('tunis')[0] || '');
   const [prodImagesText, setProdImagesText] = useState('');
   const [prodFeatured, setProdFeatured] = useState(false);
+
+  // Citizen Seller, Product Condition & Delivery Brokerage States
+  const [prodSellerType, setProdSellerType] = useState<SellerType>('company');
+  const [showOptionalSellerFields, setShowOptionalSellerFields] = useState(false);
+  const [prodSellerName, setProdSellerName] = useState('');
+  const [prodSellerPhone, setProdSellerPhone] = useState('');
+  const [prodSellerGov, setProdSellerGov] = useState('tunis');
+  const [prodSellerDelegation, setProdSellerDelegation] = useState(() => getDelegationsForGovernorate('tunis')[0] || '');
+  const [prodSellerApproxAddress, setProdSellerApproxAddress] = useState('');
+  const [prodSellerApproved, setProdSellerApproved] = useState(false);
+  const [prodSellerRegisteredAt, setProdSellerRegisteredAt] = useState(() => new Date().toISOString().slice(0, 10));
+  const [prodSellerLastConfirmedAt, setProdSellerLastConfirmedAt] = useState(() => new Date().toISOString().slice(0, 10));
+  const [prodCondition, setProdCondition] = useState<ProductCondition>('new');
+  const [prodPriceNegotiable, setProdPriceNegotiable] = useState(false);
+  const [prodAvailabilityStatus, setProdAvailabilityStatus] = useState<ProductAvailabilityStatus>('available');
+  const [prodInventoryLocation, setProdInventoryLocation] = useState<ProductInventoryLocation>('niapolor_warehouse');
+  const [prodRequiresSellerConfirmation, setProdRequiresSellerConfirmation] = useState(false);
+  const [prodSellerConfirmedQty, setProdSellerConfirmedQty] = useState('10');
+  const [prodDeliveryAvailable, setProdDeliveryAvailable] = useState(true);
+  const [prodDirectPickupAvailable, setProdDirectPickupAvailable] = useState(false);
+  const [prodDeliveryCost, setProdDeliveryCost] = useState('');
+  const [prodPrepDays, setProdPrepDays] = useState('2');
+  const [prodDeliveryHandledBy, setProdDeliveryHandledBy] = useState<DeliveryHandledBy>('niapolor');
   const [prodImgInspecting, setProdImgInspecting] = useState(false);
   const [prodImgUploading, setProdImgUploading] = useState(false);
   const [prodImgUploadProgress, setProdImgUploadProgress] = useState(0);
@@ -1117,12 +1163,110 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
   };
 
+  const resetProductForm = (defaultSellerType: SellerType = 'company') => {
+    const today = new Date().toISOString().slice(0, 10);
+    const defaultDel = getDelegationsForGovernorate('tunis')[0] || '';
+    setEntityModalError('');
+    setEditingProd(null);
+    setProdNameAr('');
+    setProdNameFr('');
+    setProdDescAr('');
+    setProdPrice('');
+    setProdOriginalPrice('');
+    setProdCategory('power_tools');
+    setProdCompanyId(companies[0]?.id || 'comp_echox');
+    setProdGov('tunis');
+    setProdDelegation(defaultDel);
+    setProdImagesText('');
+    setProdFeatured(false);
+
+    setProdSellerType(defaultSellerType);
+    setShowOptionalSellerFields(false);
+    setProdSellerName('');
+    setProdSellerPhone('');
+    setProdSellerGov('tunis');
+    setProdSellerDelegation(defaultDel);
+    setProdSellerApproxAddress('');
+    setProdSellerApproved(defaultSellerType !== 'citizen');
+    setProdSellerRegisteredAt(today);
+    setProdSellerLastConfirmedAt(today);
+    setProdCondition('new');
+    setProdPriceNegotiable(false);
+    setProdAvailabilityStatus(defaultSellerType === 'citizen' ? 'needs_confirmation' : 'available');
+    setProdInventoryLocation(defaultSellerType === 'citizen' ? 'original_seller' : 'niapolor_warehouse');
+    setProdRequiresSellerConfirmation(defaultSellerType === 'citizen');
+    setProdStock(defaultSellerType === 'citizen' ? '1' : '10');
+    setProdSellerConfirmedQty(defaultSellerType === 'citizen' ? '1' : '10');
+    setProdDeliveryAvailable(true);
+    setProdDirectPickupAvailable(defaultSellerType === 'citizen');
+    setProdDeliveryCost('');
+    setProdPrepDays('2');
+    setProdDeliveryHandledBy(defaultSellerType === 'citizen' ? 'seller_coordinated' : 'niapolor');
+
+    setProdImgDomStatus({});
+    setProdImgInspections({});
+    setProdImgUploadProgress(0);
+    setProdImgUploadStage('idle');
+    setProdImgUploadFileName('');
+    setProdImgUploadError('');
+    setProdImgUploadInfo(null);
+  };
+
+  const handleSellerTypeChange = (nextType: SellerType) => {
+    setProdSellerType(nextType);
+    if (!editingProd) {
+      if (nextType === 'citizen') {
+        // Citizen items NEVER default to NIAPOLOR warehouse stock or auto-publish without owner consent
+        setProdInventoryLocation('original_seller');
+        setProdAvailabilityStatus('needs_confirmation');
+        setProdRequiresSellerConfirmation(true);
+        setProdDeliveryHandledBy('seller_coordinated');
+        setProdDirectPickupAvailable(true);
+        setProdSellerApproved(false);
+        if (prodStock === '10' || !prodStock) {
+          setProdStock('1');
+          setProdSellerConfirmedQty('1');
+        }
+      } else {
+        setProdInventoryLocation('niapolor_warehouse');
+        setProdAvailabilityStatus('available');
+        setProdRequiresSellerConfirmation(false);
+        setProdDeliveryHandledBy('niapolor');
+        setProdDirectPickupAvailable(false);
+        if (prodStock === '1' || !prodStock) {
+          setProdStock('10');
+          setProdSellerConfirmedQty('10');
+        }
+      }
+    }
+  };
+
   // Handlers for Products
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!prodNameAr.trim() || !prodPrice) return;
     if (prodImgUploading) {
       setEntityModalError('يرجى انتظار اكتمال رفع الصورة وتأكيد تخزينها أولاً.');
+      return;
+    }
+
+    // Validate citizen seller required private fields
+    if (prodSellerType === 'citizen') {
+      if (!prodSellerName.trim()) {
+        setEntityModalError('يرجى إدخال اسم صاحب المنتج (المواطن البائع).');
+        return;
+      }
+      const phoneCheck = normalizeTunisianPhone(prodSellerPhone);
+      if (!phoneCheck.valid) {
+        setEntityModalError('يرجى إدخال رقم هاتف تونسي صحيح للبائع (8 أرقام، مثال: 21511162).');
+        return;
+      }
+      if (!isValidGovernorate(prodSellerGov)) {
+        setEntityModalError('يرجى اختيار الولاية التونسية لصاحب المنتج.');
+        return;
+      }
+    } else if (prodSellerPhone.trim() && !normalizeTunisianPhone(prodSellerPhone).valid) {
+      setEntityModalError('صيغة رقم هاتف البائع غير صالحة (يجب أن يكون رقماً تونسياً من 8 أرقام).');
       return;
     }
 
@@ -1158,35 +1302,94 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
 
     const selectedComp = companies.find(c => c.id === prodCompanyId);
+    const parsedPrepDays = Math.max(0, parseInt(prodPrepDays, 10) || 2);
+    const parsedStockRaw = Math.max(0, parseInt(prodStock, 10) || 0);
+    const parsedConfirmedQty = Math.max(0, parseInt(prodSellerConfirmedQty, 10) || parsedStockRaw);
+    const effectiveStock = prodAvailabilityStatus === 'out_of_stock' ? 0 : parsedStockRaw;
+    const parsedDeliveryCost = prodDeliveryCost.trim() ? Math.max(0, parseFloat(prodDeliveryCost) || 0) : undefined;
+
+    const cleanPhoneNorm = prodSellerPhone.trim() ? normalizeTunisianPhone(prodSellerPhone) : null;
+    const hasSellerBlock =
+      prodSellerType === 'citizen' ||
+      showOptionalSellerFields ||
+      Boolean(prodSellerName.trim() || prodSellerPhone.trim() || prodSellerApproxAddress.trim());
+
+    const privateSellerPayload: PrivateSellerInfo | undefined = hasSellerBlock
+      ? {
+          sellerName: prodSellerName.trim() || selectedComp?.name || '',
+          sellerPhone: cleanPhoneNorm?.valid
+            ? cleanPhoneNorm.normalized
+            : prodSellerPhone.trim() || selectedComp?.phone || '',
+          governorate: prodSellerGov || prodGov,
+          ...(prodSellerDelegation ? { delegation: prodSellerDelegation } : {}),
+          ...(prodSellerApproxAddress.trim() ? { approximateAddress: prodSellerApproxAddress.trim() } : {}),
+          approvedForListing: prodSellerType === 'citizen' ? prodSellerApproved : true,
+          registeredAt: prodSellerRegisteredAt || new Date().toISOString().slice(0, 10),
+          lastAvailabilityConfirmedAt: prodSellerLastConfirmedAt || new Date().toISOString().slice(0, 10),
+        }
+      : undefined;
+
+    const deliveryInfoPayload = {
+      deliveryAvailable: prodDeliveryAvailable,
+      directPickupAvailable: prodDirectPickupAvailable,
+      governorate: prodGov,
+      ...(prodDelegation ? { delegation: prodDelegation } : {}),
+      ...(parsedDeliveryCost !== undefined ? { deliveryCost: parsedDeliveryCost } : {}),
+      preparationTimeDays: parsedPrepDays,
+      deliveryHandledBy: prodDeliveryHandledBy,
+    };
+
+    // Never expose citizen's personal name via public companyName; never publish citizen listing without consent
+    const publicCompanyId =
+      prodSellerType === 'citizen' ? 'niapolor_citizen_mediation' : prodCompanyId;
+    const publicCompanyName =
+      prodSellerType === 'citizen'
+        ? 'وساطة NIAPOLOR الموثوقة'
+        : selectedComp?.name || editingProd?.companyName || 'NIAPOLOR Distribution';
+    const nextActive =
+      prodSellerType === 'citizen'
+        ? Boolean(prodSellerApproved)
+        : editingProd
+        ? editingProd.active
+        : true;
+
+    const sharedFields: Partial<Product> = {
+      name: { ar: prodNameAr, fr: prodNameFr || prodNameAr, en: prodNameAr },
+      description: {
+        ar: prodDescAr || editingProd?.description.ar || '',
+        fr: prodDescAr || editingProd?.description.fr || '',
+        en: prodDescAr || editingProd?.description.en || '',
+      },
+      category: prodCategory,
+      price: parseFloat(prodPrice) || 0,
+      originalPrice: prodOriginalPrice ? parseFloat(prodOriginalPrice) : undefined,
+      stock: effectiveStock,
+      companyId: publicCompanyId,
+      companyName: publicCompanyName,
+      governorate: prodGov,
+      ...(prodDelegation ? { delegation: prodDelegation } : {}),
+      featured: prodFeatured,
+      active: nextActive,
+      deliveryTimeDays: parsedPrepDays,
+      sellerType: prodSellerType,
+      condition: prodCondition,
+      priceNegotiable: prodPriceNegotiable,
+      availabilityStatus: prodAvailabilityStatus,
+      inventoryLocation: prodInventoryLocation,
+      requiresSellerConfirmation: prodRequiresSellerConfirmation,
+      sellerConfirmedQuantity: parsedConfirmedQty,
+      deliveryInfo: deliveryInfoPayload,
+      ...(privateSellerPayload ? { privateSellerInfo: privateSellerPayload } : {}),
+    };
 
     const res = editingProd
       ? await updateProduct(editingProd.id, {
-          name: { ar: prodNameAr, fr: prodNameFr || prodNameAr, en: prodNameAr },
-          description: { ar: prodDescAr || editingProd.description.ar, fr: prodDescAr, en: prodDescAr },
-          price: parseFloat(prodPrice) || 0,
-          originalPrice: prodOriginalPrice ? parseFloat(prodOriginalPrice) : undefined,
-          stock: parseInt(prodStock) || 0,
-          category: prodCategory,
-          companyId: prodCompanyId,
-          companyName: selectedComp?.name || editingProd.companyName,
-          governorate: prodGov,
+          ...sharedFields,
           images: normalizedImgs.length > 0 ? normalizedImgs : editingProd.images,
-          featured: prodFeatured
         })
       : await addProduct({
-          name: { ar: prodNameAr, fr: prodNameFr || prodNameAr, en: prodNameAr },
-          description: { ar: prodDescAr, fr: prodDescAr, en: prodDescAr },
-          category: prodCategory,
-          price: parseFloat(prodPrice) || 0,
-          originalPrice: prodOriginalPrice ? parseFloat(prodOriginalPrice) : undefined,
-          stock: parseInt(prodStock) || 0,
-          companyId: prodCompanyId,
-          companyName: selectedComp?.name || 'NIAPOLOR Distribution',
-          governorate: prodGov,
+          ...(sharedFields as Omit<Product, 'id' | 'reviews' | 'rating' | 'reviewCount'>),
           images: normalizedImgs.length > 0 ? normalizedImgs : ['/assets/images/niapolor-badge.webp'],
-          featured: prodFeatured,
-          active: true,
-          deliveryTimeDays: 2
         });
 
     setEntitySaving(false);
@@ -1196,25 +1399,25 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
 
     setShowAddProdModal(false);
-    setEditingProd(null);
-    setProdNameAr('');
-    setProdNameFr('');
-    setProdDescAr('');
-    setProdPrice('');
-    setProdOriginalPrice('');
-    setProdStock('10');
-    setProdImagesText('');
-    setProdFeatured(false);
-    setProdImgDomStatus({});
-    setProdImgInspections({});
-    setProdImgUploadProgress(0);
-    setProdImgUploadStage('idle');
-    setProdImgUploadFileName('');
-    setProdImgUploadError('');
-    setProdImgUploadInfo(null);
+    resetProductForm('company');
   };
 
   const openEditProduct = (p: Product) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const inferredSellerType: SellerType = p.sellerType || 'company';
+    const prodGovVal = p.deliveryInfo?.governorate || p.governorate || 'tunis';
+    const prodDelVal =
+      p.deliveryInfo?.delegation ||
+      p.delegation ||
+      getDelegationsForGovernorate(prodGovVal)[0] ||
+      '';
+    const sellerGovVal = p.privateSellerInfo?.governorate || prodGovVal;
+    const sellerDelVal =
+      p.privateSellerInfo?.delegation ||
+      prodDelVal ||
+      getDelegationsForGovernorate(sellerGovVal)[0] ||
+      '';
+
     setEntityModalError('');
     setEditingProd(p);
     setProdNameAr(p.name.ar);
@@ -1224,10 +1427,64 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     setProdOriginalPrice(p.originalPrice ? p.originalPrice.toString() : '');
     setProdStock(p.stock.toString());
     setProdCategory(p.category);
-    setProdCompanyId(p.companyId);
-    setProdGov(p.governorate);
+    setProdCompanyId(
+      inferredSellerType === 'citizen'
+        ? companies[0]?.id || p.companyId
+        : p.companyId
+    );
+    setProdGov(prodGovVal);
+    setProdDelegation(prodDelVal);
     setProdImagesText(p.images.join('\n'));
     setProdFeatured(!!p.featured);
+
+    setProdSellerType(inferredSellerType);
+    setShowOptionalSellerFields(Boolean(p.privateSellerInfo) && inferredSellerType !== 'citizen');
+    setProdSellerName(p.privateSellerInfo?.sellerName || '');
+    setProdSellerPhone(p.privateSellerInfo?.sellerPhone || '');
+    setProdSellerGov(sellerGovVal);
+    setProdSellerDelegation(sellerDelVal);
+    setProdSellerApproxAddress(p.privateSellerInfo?.approximateAddress || '');
+    setProdSellerApproved(
+      p.privateSellerInfo ? Boolean(p.privateSellerInfo.approvedForListing) : inferredSellerType !== 'citizen'
+    );
+    setProdSellerRegisteredAt(p.privateSellerInfo?.registeredAt || today);
+    setProdSellerLastConfirmedAt(p.privateSellerInfo?.lastAvailabilityConfirmedAt || today);
+
+    setProdCondition(p.condition || 'new');
+    setProdPriceNegotiable(Boolean(p.priceNegotiable));
+    setProdAvailabilityStatus(
+      p.availabilityStatus || (p.stock > 0 ? 'available' : 'out_of_stock')
+    );
+    setProdInventoryLocation(
+      p.inventoryLocation ||
+        (inferredSellerType === 'citizen' ? 'original_seller' : 'niapolor_warehouse')
+    );
+    setProdRequiresSellerConfirmation(
+      typeof p.requiresSellerConfirmation === 'boolean'
+        ? p.requiresSellerConfirmation
+        : inferredSellerType === 'citizen'
+    );
+    setProdSellerConfirmedQty(
+      (p.sellerConfirmedQuantity !== undefined ? p.sellerConfirmedQuantity : p.stock).toString()
+    );
+
+    setProdDeliveryAvailable(
+      p.deliveryInfo ? p.deliveryInfo.deliveryAvailable : true
+    );
+    setProdDirectPickupAvailable(
+      p.deliveryInfo ? p.deliveryInfo.directPickupAvailable : false
+    );
+    setProdDeliveryCost(
+      p.deliveryInfo?.deliveryCost !== undefined ? p.deliveryInfo.deliveryCost.toString() : ''
+    );
+    setProdPrepDays(
+      (p.deliveryInfo?.preparationTimeDays ?? p.deliveryTimeDays ?? 2).toString()
+    );
+    setProdDeliveryHandledBy(
+      p.deliveryInfo?.deliveryHandledBy ||
+        (inferredSellerType === 'citizen' ? 'seller_coordinated' : 'niapolor')
+    );
+
     setProdImgDomStatus({});
     setProdImgInspections({});
     setProdImgUploadProgress(0);
@@ -1645,11 +1902,23 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   };
 
   // Filtered lists
-  const filteredProducts = products.filter(p => 
-    p.name.ar.toLowerCase().includes(prodSearch.toLowerCase()) || 
-    p.name.fr.toLowerCase().includes(prodSearch.toLowerCase()) ||
-    p.companyName.toLowerCase().includes(prodSearch.toLowerCase())
-  );
+  const filteredProducts = products.filter(p => {
+    const q = prodSearch.trim().toLowerCase();
+    if (!q) return true;
+    const govNameAr = getGovernorateName(p.governorate, 'ar').toLowerCase();
+    const govNameFr = getGovernorateName(p.governorate, 'fr').toLowerCase();
+    return (
+      p.name.ar.toLowerCase().includes(q) ||
+      p.name.fr.toLowerCase().includes(q) ||
+      p.companyName.toLowerCase().includes(q) ||
+      p.governorate.toLowerCase().includes(q) ||
+      govNameAr.includes(q) ||
+      govNameFr.includes(q) ||
+      (p.delegation && p.delegation.toLowerCase().includes(q)) ||
+      (p.privateSellerInfo?.sellerName && p.privateSellerInfo.sellerName.toLowerCase().includes(q)) ||
+      (p.privateSellerInfo?.sellerPhone && p.privateSellerInfo.sellerPhone.toLowerCase().includes(q))
+    );
+  });
 
   const filteredOrders = orders.filter(o => {
     const q = orderSearch.trim().toLowerCase();
@@ -1657,7 +1926,14 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       o.trackingNumber.toLowerCase().includes(q) ||
       o.customerName.toLowerCase().includes(q) ||
       o.customerPhone.includes(q) ||
-      (o.paymentReference && o.paymentReference.toLowerCase().includes(q));
+      (o.paymentReference && o.paymentReference.toLowerCase().includes(q)) ||
+      o.items.some(item =>
+        (item.productName.ar && item.productName.ar.toLowerCase().includes(q)) ||
+        (item.productName.fr && item.productName.fr.toLowerCase().includes(q)) ||
+        (item.productGovernorate && item.productGovernorate.toLowerCase().includes(q)) ||
+        (item.privateSellerSnapshot?.sellerName && item.privateSellerSnapshot.sellerName.toLowerCase().includes(q)) ||
+        (item.privateSellerSnapshot?.sellerPhone && item.privateSellerSnapshot.sellerPhone.includes(q))
+      );
     const matchStatus = orderStatusFilter === 'all' || o.status === orderStatusFilter;
     const matchPayment = orderPaymentFilter === 'all' || o.paymentStatus === orderPaymentFilter;
     return matchSearch && matchStatus && matchPayment;
@@ -3862,7 +4138,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               <Search className="w-4 h-4 text-[#7A756D] dark:text-[#8E8980] absolute right-3 top-3" />
               <input
                 type="text"
-                placeholder="ابحث بالاسم أو الشركة..."
+                placeholder="ابحث بالاسم، الشركة، اسم البائع، الهاتف، أو الولاية..."
                 value={prodSearch}
                 onChange={e => setProdSearch(e.target.value)}
                 className="w-full text-xs py-2.5 pr-9 pl-3 rounded-2xl border border-[#E6E2D8] dark:border-[#23232A] bg-[#F3F1EC] dark:bg-[#18181D] text-[#111113] dark:text-[#F7F6F3] outline-none focus:border-[#FF6B00]"
@@ -3871,18 +4147,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
             <button
               type="button"
               onClick={() => {
-                setEntityModalError('');
-                setEditingProd(null);
-                setProdNameAr('');
-                setProdNameFr('');
-                setProdDescAr('');
-                setProdPrice('');
-                setProdOriginalPrice('');
-                setProdStock('10');
-                setProdImagesText('');
-                setProdFeatured(false);
-                setProdImgDomStatus({});
-                setProdImgInspections({});
+                resetProductForm('company');
                 setShowAddProdModal(true);
               }}
               className="px-4 py-2.5 rounded-2xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 shrink-0"
@@ -3896,6 +4161,17 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {filteredProducts.map(p => {
               const prodName = p.name[language] || p.name.ar;
+              const sellerTypeLabel =
+                p.sellerType === 'citizen'
+                  ? 'مواطن بائع'
+                  : p.sellerType === 'store'
+                  ? 'متجر'
+                  : p.sellerType === 'distributor'
+                  ? 'موزع'
+                  : 'شركة';
+              const isOriginalSellerStock =
+                p.inventoryLocation === 'original_seller' || p.sellerType === 'citizen';
+              const govDisplay = getGovernorateName(p.governorate, 'ar');
               return (
                 <div 
                   key={p.id}
@@ -3911,12 +4187,40 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                       className="w-14 h-14 rounded-xl object-contain bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] p-1 shrink-0"
                     />
                     <div className="min-w-0">
-                      <h4 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">
-                        {prodName}
-                      </h4>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <h4 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">
+                          {prodName}
+                        </h4>
+                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded-md ${
+                          p.sellerType === 'citizen'
+                            ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                            : 'bg-black/5 dark:bg-white/10 text-[#5A5854] dark:text-[#B5B0A8]'
+                        }`}>
+                          {sellerTypeLabel}
+                        </span>
+                        {p.condition === 'used' && (
+                          <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                            مستعمل
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block truncate">
-                        {p.companyName} • {p.stock > 0 ? `المخزون: ${p.stock}` : 'نفد المخزون'}
+                        {p.sellerType === 'citizen' && p.privateSellerInfo?.sellerName
+                          ? `${p.privateSellerInfo.sellerName} (${govDisplay}${p.delegation ? ` - ${p.delegation}` : ''})`
+                          : `${p.companyName} • ${govDisplay}`}{' '}
+                        •{' '}
+                        {isOriginalSellerStock
+                          ? `لدى البائع الأصلي (${p.sellerConfirmedQuantity ?? p.stock})`
+                          : p.stock > 0
+                          ? `مخزون NIAPOLOR: ${p.stock}`
+                          : 'نفد المخزون'}
                       </span>
+                      {p.sellerType === 'citizen' && p.privateSellerInfo && (
+                        <span className="text-[10px] text-[#5A5854] dark:text-[#B5B0A8] block truncate font-mono" dir="ltr">
+                          {p.privateSellerInfo.sellerPhone}{' '}
+                          {!p.privateSellerInfo.approvedForListing && '• [بانتظار موافقة البائع]'}
+                        </span>
+                      )}
                       <div className="flex items-center gap-2 mt-0.5">
                         <span className="text-xs font-black text-[#FF6B00] font-mono">
                           {p.price.toFixed(3)} د.ت
@@ -3924,6 +4228,11 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                         {p.originalPrice && p.originalPrice > p.price && (
                           <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] line-through">
                             {p.originalPrice.toFixed(3)}
+                          </span>
+                        )}
+                        {p.priceNegotiable && (
+                          <span className="text-[9px] font-bold text-emerald-700 dark:text-emerald-400">
+                            قابل للتفاوض
                           </span>
                         )}
                       </div>
@@ -3935,6 +4244,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                       type="button"
                       onClick={async () => {
                         setTabActionError('');
+                        if (
+                          p.sellerType === 'citizen' &&
+                          !p.active &&
+                          p.privateSellerInfo?.approvedForListing !== true
+                        ) {
+                          setTabActionError(
+                            'لا يمكن نشر منتج مواطن بائع قبل تفعيل موافقة البائع من زر التعديل.'
+                          );
+                          return;
+                        }
                         const res = await toggleProductActive(p.id);
                         if (!res.ok) setTabActionError(res.error || 'تعذر تحديث حالة المنتج على الخادم.');
                       }}
@@ -4529,18 +4848,29 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           {/* Status & Payment Status Filters */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-              {['all', 'new', 'under_confirmation', 'preparing', 'out_for_delivery', 'delivered', 'cancelled'].map(st => (
+              {[
+                { id: 'all', label: 'كافة الحالات' },
+                { id: 'new', label: 'طلب جديد' },
+                { id: 'awaiting_seller_confirmation', label: 'بانتظار تأكيد البائع' },
+                { id: 'seller_confirmed', label: 'تم تأكيد التوفر' },
+                { id: 'buyer_confirmed', label: 'تم تأكيد المشتري' },
+                { id: 'under_confirmation', label: 'قيد التأكيد الهاتفي' },
+                { id: 'preparing', label: 'قيد التنسيق والتوصيل' },
+                { id: 'out_for_delivery', label: 'خرج للتسليم' },
+                { id: 'delivered', label: 'تم التسليم' },
+                { id: 'cancelled', label: 'ملغى' },
+              ].map(st => (
                 <button
-                  key={st}
+                  key={st.id}
                   type="button"
-                  onClick={() => setOrderStatusFilter(st)}
+                  onClick={() => setOrderStatusFilter(st.id)}
                   className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer ${
-                    orderStatusFilter === st
+                    orderStatusFilter === st.id
                       ? 'bg-[#111113] dark:bg-[#F7F6F3] text-white dark:text-[#111113]'
                       : 'bg-[#F3F1EC] dark:bg-[#18181D] text-[#5A5854] dark:text-[#B5B0A8] border border-[#E6E2D8] dark:border-[#23232A]'
                   }`}
                 >
-                  {st === 'all' ? 'كافة الحالات' : st}
+                  {st.label}
                 </button>
               ))}
             </div>
@@ -4648,7 +4978,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
                   <div className="text-xs space-y-1 pt-1">
                     <div className="flex items-center justify-between">
-                      <span className="font-bold">{o.customerName}</span>
+                      <span className="font-bold">المشتري: {o.customerName}</span>
                       <a href={`tel:${o.customerPhone}`} dir="ltr" className="font-mono text-[#FF6B00] hover:underline">
                         {o.customerPhone}
                       </a>
@@ -4659,23 +4989,164 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                       {o.shippingAddress?.street ? ` • ${o.shippingAddress.street}` : ''} • وسيلة الدفع: <strong className="font-mono">{o.paymentMethod}</strong>
                       {o.paymentReference && <> • المرجع: <strong className="font-mono">{o.paymentReference}</strong></>}
                     </p>
+
+                    {/* Linked Products + Product Location + Admin-Only Original Seller Brokerage Details */}
                     {Array.isArray(o.items) && o.items.length > 0 && (
-                      <div className="flex flex-wrap gap-1.5 pt-1">
-                        {o.items.map((it, idx) => (
-                          <span
-                            key={`${o.id}_it_${idx}`}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] text-[11px] text-[#5A5854] dark:text-[#B5B0A8]"
-                          >
-                            <span className="font-bold text-[#FF6B00] font-mono">{it.quantity}×</span>
-                            <span className="truncate max-w-[200px]">
-                              {typeof it.productName === 'string'
-                                ? it.productName
-                                : it.productName?.ar || it.productName?.fr || it.productName?.en || it.productId}
-                            </span>
-                          </span>
-                        ))}
+                      <div className="space-y-2 pt-2">
+                        {o.items.map((it, idx) => {
+                          const linkedProd = products.find((p) => p.id === it.productId);
+                          const linkedComp = companies.find(
+                            (c) => c.id === (it.companyId || linkedProd?.companyId)
+                          );
+                          const privSeller = it.privateSellerSnapshot || linkedProd?.privateSellerInfo;
+                          const prodGovId =
+                            it.productGovernorate ||
+                            linkedProd?.governorate ||
+                            privSeller?.governorate ||
+                            linkedComp?.governorate ||
+                            '';
+                          const prodDel =
+                            it.productDelegation ||
+                            linkedProd?.delegation ||
+                            privSeller?.delegation ||
+                            '';
+                          const effSellerType = it.sellerType || linkedProd?.sellerType || 'company';
+                          const sellerTypeText =
+                            effSellerType === 'citizen'
+                              ? 'مواطن بائع فردي'
+                              : effSellerType === 'store'
+                              ? 'متجر'
+                              : effSellerType === 'distributor'
+                              ? 'موزع'
+                              : 'شركة';
+                          const sellerDisplayName =
+                            privSeller?.sellerName ||
+                            linkedComp?.name ||
+                            it.companyName ||
+                            'NIAPOLOR';
+                          const sellerContactPhone =
+                            privSeller?.sellerPhone || linkedComp?.phone || '';
+                          const cleanWaDigits = sellerContactPhone.replace(/\D/g, '');
+                          const itemImg =
+                            it.productImage ||
+                            linkedProd?.images?.[0] ||
+                            '/assets/images/niapolor-badge.webp';
+                          const prodTitle =
+                            typeof it.productName === 'string'
+                              ? it.productName
+                              : it.productName?.ar || it.productName?.fr || it.productName?.en || it.productId;
+                          const effCondition = it.condition || linkedProd?.condition;
+                          const effInvLoc =
+                            it.inventoryLocation ||
+                            linkedProd?.inventoryLocation ||
+                            (effSellerType === 'citizen' ? 'original_seller' : 'niapolor_warehouse');
+                          const effNegotiable =
+                            typeof it.priceNegotiable === 'boolean'
+                              ? it.priceNegotiable
+                              : linkedProd?.priceNegotiable;
+
+                          return (
+                            <div
+                              key={`${o.id}_it_${idx}`}
+                              className="p-2.5 rounded-2xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2.5">
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <img
+                                    src={itemImg}
+                                    alt={prodTitle}
+                                    referrerPolicy="no-referrer"
+                                    onError={handleStoreImageError}
+                                    onLoad={handleStoreImageLoad}
+                                    className="w-11 h-11 rounded-xl object-contain bg-[#FAF9F7] dark:bg-[#0D0D10] border border-[#E6E2D8] dark:border-[#23232A] shrink-0 p-0.5"
+                                  />
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-bold text-[#FF6B00] font-mono">{it.quantity}×</span>
+                                      <span className="font-bold text-[#111113] dark:text-[#F7F6F3] truncate max-w-[230px]">
+                                        {prodTitle}
+                                      </span>
+                                      {effCondition && (
+                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-black/5 dark:bg-white/10">
+                                          {effCondition === 'used' ? 'مستعمل' : 'جديد'}
+                                        </span>
+                                      )}
+                                      {effNegotiable && (
+                                        <span className="text-[9px] font-black px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                                          السعر قابل للتفاوض
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">
+                                      موقع المنتج:{' '}
+                                      <strong>
+                                        {prodGovId ? `ولاية ${getGovernorateName(prodGovId, 'ar')}` : 'غير محدد'}
+                                        {prodDel ? ` — ${prodDel}` : ''}
+                                      </strong>{' '}
+                                      •{' '}
+                                      {effInvLoc === 'original_seller' ? 'لدى البائع الأصلي' : 'مستودع NIAPOLOR'}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <span className="font-mono font-black text-xs text-[#111113] dark:text-[#F7F6F3] shrink-0">
+                                  {(it.unitPrice || 0).toFixed(3)} د.ت
+                                </span>
+                              </div>
+
+                              {/* Admin-Only Original Seller Contact Box */}
+                              <div className="p-2 rounded-xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#262630] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px]">
+                                <div className="space-y-0.5 min-w-0">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span className="px-1.5 py-0.5 rounded-md bg-[#FF6B00]/15 text-[#FF6B00] text-[9px] font-black">
+                                      بيانات البائع الأصلي (للمسؤول فقط)
+                                    </span>
+                                    <span className="font-bold text-[#111113] dark:text-[#F7F6F3]">
+                                      {sellerDisplayName}
+                                    </span>
+                                    <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">
+                                      ({sellerTypeText})
+                                    </span>
+                                  </div>
+                                  <p className="text-[10px] text-[#6B665F] dark:text-[#9A958E] truncate">
+                                    {privSeller?.approximateAddress || linkedComp?.address || 'بدون عنوان إضافي'}
+                                    {privSeller?.lastAvailabilityConfirmedAt &&
+                                      ` • آخر تأكيد توفر: ${privSeller.lastAvailabilityConfirmedAt}`}
+                                  </p>
+                                </div>
+
+                                {sellerContactPhone && (
+                                  <div className="flex items-center gap-1.5 shrink-0">
+                                    <a
+                                      href={`tel:${sellerContactPhone.replace(/[^+\d]/g, '')}`}
+                                      dir="ltr"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#FF6B00] hover:bg-[#E05E00] text-white text-[10px] font-bold"
+                                    >
+                                      <Phone className="w-3 h-3" />
+                                      <span>{sellerContactPhone}</span>
+                                    </a>
+                                    {cleanWaDigits && (
+                                      <a
+                                        href={`https://wa.me/${cleanWaDigits.startsWith('216') ? cleanWaDigits : `216${cleanWaDigits}`}?text=${encodeURIComponent(
+                                          `مرحباً ${sellerDisplayName}، معك إدارة NIAPOLOR بخصوص طلب جديد #${o.trackingNumber} على منتج "${prodTitle}" بسعر ${(it.unitPrice || 0).toFixed(3)} د.ت. هل المنتج متوفر حالياً؟`
+                                        )}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold"
+                                      >
+                                        <MessageCircle className="w-3 h-3" />
+                                        <span>واتساب البائع</span>
+                                      </a>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
+
                     {o.notes && (
                       <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980] italic">
                         ملاحظة: {o.notes}
@@ -4696,9 +5167,64 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                     </div>
                   )}
 
-                  {/* Status Selection */}
-                  <div className="pt-2 border-t border-[#E6E2D8] dark:border-[#23232A] flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-[#7A756D] dark:text-[#8E8980]">حالة الشحن:</span>
+                  {/* Quick Brokerage Workflow & Status Selection */}
+                  <div className="pt-2 border-t border-[#E6E2D8] dark:border-[#23232A] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setOrderStatusError(null);
+                          setOrderStatusSuccess(null);
+                          const res = await updateOrderStatus(
+                            o.id,
+                            'awaiting_seller_confirmation',
+                            'تم تعليق الطلب بانتظار تأكيد توفر المنتج والسعر من البائع الأصلي'
+                          );
+                          if (!res.ok) setOrderStatusError(res.error || 'تعذر تحديث حالة الطلب');
+                          else setOrderStatusSuccess(`تم تعليق الطلب ${o.trackingNumber} بانتظار تأكيد البائع`);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-amber-500/12 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-bold cursor-pointer"
+                      >
+                        تعليق بانتظار البائع
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setOrderStatusError(null);
+                          setOrderStatusSuccess(null);
+                          const res = await updateOrderStatus(
+                            o.id,
+                            'seller_confirmed',
+                            'تم التواصل مع البائع وتأكيد توفر المنتج والسعر'
+                          );
+                          if (!res.ok) setOrderStatusError(res.error || 'تعذر تحديث حالة الطلب');
+                          else setOrderStatusSuccess(`تم تأكيد توفر المنتج للطلب ${o.trackingNumber}`);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-emerald-500/12 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold cursor-pointer"
+                      >
+                        تأكيد توفر المنتج
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setOrderStatusError(null);
+                          setOrderStatusSuccess(null);
+                          const res = await updateOrderStatus(
+                            o.id,
+                            'buyer_confirmed',
+                            'تم تأكيد الطلب النهائي مع المشتري'
+                          );
+                          if (!res.ok) setOrderStatusError(res.error || 'تعذر تحديث حالة الطلب');
+                          else setOrderStatusSuccess(`تم تأكيد الطلب ${o.trackingNumber} مع المشتري`);
+                        }}
+                        className="px-2 py-1 rounded-lg bg-blue-500/12 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 text-[10px] font-bold cursor-pointer"
+                      >
+                        تأكيد مع المشتري
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold text-[#7A756D] dark:text-[#8E8980]">حالة الطلب:</span>
                       <select
                         value={o.status}
                         onChange={async e => {
@@ -4719,15 +5245,19 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                         }}
                         className="text-xs py-1 px-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-bold text-[#111113] dark:text-[#F7F6F3] cursor-pointer"
                       >
-                        <option value="new" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">جديد (New)</option>
-                        <option value="under_confirmation" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">قيد التأكيد (Confirmation)</option>
-                        <option value="preparing" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">قيد التجهيز (Preparing)</option>
-                        <option value="out_for_delivery" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">خرج للتسليم (Out for delivery)</option>
-                        <option value="delivered" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">تم التسليم (Delivered)</option>
-                        <option value="cancelled" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">ملغى (Cancelled)</option>
+                        <option value="new" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">طلب جديد</option>
+                        <option value="awaiting_seller_confirmation" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">بانتظار تأكيد البائع</option>
+                        <option value="seller_confirmed" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">تم تأكيد توفر المنتج</option>
+                        <option value="under_confirmation" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">قيد التأكيد الهاتفي</option>
+                        <option value="buyer_confirmed" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">تم تأكيد الطلب مع المشتري</option>
+                        <option value="preparing" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">قيد التنسيق والتوصيل</option>
+                        <option value="out_for_delivery" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">خرج للتسليم</option>
+                        <option value="delivered" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">تم التسليم</option>
+                        <option value="cancelled" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">تم إلغاء الطلب</option>
                       </select>
                     </div>
                   </div>
+                </div>
                 );
               })
             )}
@@ -4807,12 +5337,17 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-lg bg-white dark:bg-[#141418] rounded-3xl p-5 border border-[#E6E2D8] dark:border-[#23232A] shadow-2xl space-y-4 my-auto max-h-[90vh] overflow-y-auto"
+            className="w-full max-w-2xl bg-white dark:bg-[#141418] rounded-3xl p-5 border border-[#E6E2D8] dark:border-[#23232A] shadow-2xl space-y-4 my-auto max-h-[92vh] overflow-y-auto"
           >
-            <div className="flex items-center justify-between pb-2 border-b border-[#E6E2D8] dark:border-[#23232A]">
-              <h3 className="text-sm font-black">
-                {editingProd ? 'تعديل بيانات المنتج' : '+ إضافة منتج جديد للكاتالوج'}
-              </h3>
+            <div className="flex items-center justify-between pb-2.5 border-b border-[#E6E2D8] dark:border-[#23232A]">
+              <div>
+                <h3 className="text-sm font-black">
+                  {editingProd ? 'تعديل بيانات المنتج' : '+ إضافة منتج جديد للكاتالوج'}
+                </h3>
+                <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980] mt-0.5">
+                  يدعم الشركات، المتاجر، الموزعين، والمواطنين البائعين عبر وساطة NIAPOLOR
+                </p>
+              </div>
               <button
                 type="button"
                 disabled={entitySaving}
@@ -4820,131 +5355,552 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   setEntityModalError('');
                   setShowAddProdModal(false);
                 }}
-                className="p-1 rounded-full text-[#7A756D] dark:text-[#8E8980] hover:text-[#111113] dark:hover:text-[#F7F6F3] cursor-pointer disabled:opacity-50"
+                className="p-1.5 rounded-full text-[#7A756D] dark:text-[#8E8980] hover:text-[#111113] dark:hover:text-[#F7F6F3] cursor-pointer disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveProduct} className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-xs font-bold block">اسم المنتج بالعربية *</label>
-                <input
-                  type="text"
-                  required
-                  value={prodNameAr}
-                  onChange={e => setProdNameAr(e.target.value)}
-                  placeholder="مثال: مثقاب احترافي لاسلكي 20V..."
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
-                />
+            <form onSubmit={handleSaveProduct} className="space-y-4">
+              {/* 1. Seller Type Selector */}
+              <div className="p-3.5 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-xs font-black flex items-center gap-1.5">
+                    <Building2 className="w-3.5 h-3.5 text-[#FF6B00]" />
+                    <span>نوع البائع *</span>
+                  </label>
+                  <span className="text-[10px] font-bold text-[#7A756D] dark:text-[#8E8980]">
+                    {prodSellerType === 'citizen'
+                      ? 'وضع الوساطة: تبقى بيانات المواطن سرية للإدارة فقط'
+                      : 'مرتبط بشركة أو متجر شريك في NIAPOLOR'}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(
+                    [
+                      { id: 'citizen', label: 'مواطن بائع فردي', sub: 'وساطة خاصة' },
+                      { id: 'store', label: 'متجر', sub: 'نقطة بيع' },
+                      { id: 'company', label: 'شركة', sub: 'مؤسسة / مصنع' },
+                      { id: 'distributor', label: 'موزع', sub: 'توزيع جهوي' },
+                    ] as Array<{ id: SellerType; label: string; sub: string }>
+                  ).map((opt) => {
+                    const isSelected = prodSellerType === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => handleSellerTypeChange(opt.id)}
+                        className={`p-2.5 rounded-xl border text-right transition-all cursor-pointer ${
+                          isSelected
+                            ? 'border-[#FF6B00] bg-[#FF6B00]/10 text-[#FF6B00] shadow-xs'
+                            : 'border-[#D6D0C4] dark:border-[#2A2A34] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] hover:border-[#FF6B00]/50'
+                        }`}
+                      >
+                        <div className="text-xs font-black">{opt.label}</div>
+                        <div className="text-[10px] opacity-75">{opt.sub}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {prodSellerType !== 'citizen' && (
+                  <div className="pt-1 space-y-2">
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold block">الشركة المصنعة أو الموزعة</label>
+                      <select
+                        value={prodCompanyId}
+                        onChange={e => setProdCompanyId(e.target.value)}
+                        className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
+                      >
+                        {companies.map(c => (
+                          <option key={c.id} value={c.id} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">{c.name}</option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowOptionalSellerFields(prev => !prev)}
+                      className="text-[11px] font-bold text-[#FF6B00] hover:underline cursor-pointer flex items-center gap-1"
+                    >
+                      <Lock className="w-3 h-3" />
+                      <span>
+                        {showOptionalSellerFields
+                          ? 'إخفاء بيانات صاحب المنتج / التواصل المباشر (اختياري)'
+                          : '+ تسجيل بيانات صاحب المنتج / التواصل المباشر (اختياري)'}
+                      </span>
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold block">اسم المنتج بالفرنسية (اختياري)</label>
-                <input
-                  type="text"
-                  value={prodNameFr}
-                  onChange={e => setProdNameFr(e.target.value)}
-                  placeholder="Ex: Perceuse Sans Fil 20V..."
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
-                />
-              </div>
+              {/* 2. Private Product Owner Data (Admin-Only — NEVER Public) */}
+              {(prodSellerType === 'citizen' || showOptionalSellerFields) && (
+                <div className="p-3.5 rounded-2xl bg-amber-500/5 border border-amber-500/30 space-y-3">
+                  <div className="flex items-start justify-between gap-2 flex-wrap">
+                    <div className="space-y-0.5">
+                      <h4 className="text-xs font-black text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                        <Lock className="w-3.5 h-3.5 shrink-0" />
+                        <span>بيانات صاحب المنتج (خاصة بالإدارة فقط — لا تظهر للعامة)</span>
+                      </h4>
+                      <p className="text-[10px] text-[#7A756D] dark:text-[#A5A097]">
+                        لا تُعرض هذه المعلومات أبداً في واجهة المشتري أو الكتالوج العام، وتُستخدم فقط للتنسيق وإتمام الوساطة.
+                      </p>
+                    </div>
+                  </div>
 
-              <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold block">
+                        اسم صاحب المنتج {prodSellerType === 'citizen' ? '*' : '(اختياري)'}
+                      </label>
+                      <input
+                        type="text"
+                        required={prodSellerType === 'citizen'}
+                        value={prodSellerName}
+                        onChange={e => setProdSellerName(e.target.value)}
+                        placeholder="الاسم الكامل لصاحب المنتج..."
+                        className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] outline-none focus:border-[#FF6B00]"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold block">
+                        رقم هاتف البائع {prodSellerType === 'citizen' ? '*' : '(اختياري)'}
+                      </label>
+                      <input
+                        type="tel"
+                        dir="ltr"
+                        required={prodSellerType === 'citizen'}
+                        value={prodSellerPhone}
+                        onChange={e => setProdSellerPhone(e.target.value)}
+                        placeholder="+216 21 511 162 أو 21511162"
+                        className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-mono outline-none focus:border-[#FF6B00]"
+                      />
+                      {prodSellerPhone.trim() && (
+                        <p
+                          className={`text-[10px] font-bold ${
+                            normalizeTunisianPhone(prodSellerPhone).valid
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-red-600 dark:text-red-400'
+                          }`}
+                        >
+                          {normalizeTunisianPhone(prodSellerPhone).valid
+                            ? `✓ رقم تونسي صالح: ${normalizeTunisianPhone(prodSellerPhone).normalized}`
+                            : 'صيغة غير مكتملة — أدخل 8 أرقام تونسية صالحة'}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <SearchableTunisianLocation
+                    governorate={prodSellerGov}
+                    delegation={prodSellerDelegation}
+                    govLabel={`ولاية البائع ${prodSellerType === 'citizen' ? '*' : ''}`}
+                    delegationLabel="معتمدية البائع"
+                    required={prodSellerType === 'citizen'}
+                    onChange={({ governorate, delegation }) => {
+                      const prevSellerGov = prodSellerGov;
+                      setProdSellerGov(governorate);
+                      setProdSellerDelegation(delegation);
+                      if (!editingProd && prodGov === prevSellerGov) {
+                        setProdGov(governorate);
+                        setProdDelegation(delegation);
+                      }
+                    }}
+                  />
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">العنوان التقريبي للمنتج (خاص بالإدارة)</label>
+                    <input
+                      type="text"
+                      value={prodSellerApproxAddress}
+                      onChange={e => setProdSellerApproxAddress(e.target.value)}
+                      placeholder="مثال: حي النصر 2 قرب محطة الحافلات..."
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="space-y-1">
+                      <label className="text-xs font-bold block">تاريخ تسجيل المنتج</label>
+                      <input
+                        type="date"
+                        value={prodSellerRegisteredAt}
+                        onChange={e => setProdSellerRegisteredAt(e.target.value)}
+                        className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-mono outline-none focus:border-[#FF6B00]"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold block">آخر تأكيد للتوفر</label>
+                        <button
+                          type="button"
+                          onClick={() => setProdSellerLastConfirmedAt(new Date().toISOString().slice(0, 10))}
+                          className="text-[10px] font-bold text-[#FF6B00] hover:underline cursor-pointer"
+                        >
+                          تأكيد اليوم
+                        </button>
+                      </div>
+                      <input
+                        type="date"
+                        value={prodSellerLastConfirmedAt}
+                        onChange={e => setProdSellerLastConfirmedAt(e.target.value)}
+                        className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-mono outline-none focus:border-[#FF6B00]"
+                      />
+                    </div>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 p-2.5 rounded-xl bg-white dark:bg-[#141418] border border-amber-500/30 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={prodSellerApproved}
+                      onChange={e => setProdSellerApproved(e.target.checked)}
+                      className="mt-0.5 accent-[#FF6B00] w-4 h-4 shrink-0 cursor-pointer"
+                    />
+                    <div className="space-y-0.5">
+                      <span className="text-xs font-black block">
+                        موافقة البائع على العرض عبر وساطة NIAPOLOR
+                      </span>
+                      <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">
+                        {prodSellerApproved
+                          ? 'مفعّل — يُسمح بعرض المنتج للعامة ضمن منصة NIAPOLOR.'
+                          : 'غير مفعّل — سيبقى المنتج محفوظاً للإدارة كمسودة ولن يظهر للمشترين حتى تفعيل الموافقة.'}
+                      </span>
+                    </div>
+                  </label>
+                </div>
+              )}
+
+              {/* 3. Basic Product Information (All Original Fields Preserved) */}
+              <div className="space-y-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-bold block">السعر (د.ت) *</label>
+                  <label className="text-xs font-bold block">اسم المنتج بالعربية *</label>
                   <input
-                    type="number"
-                    step="0.001"
+                    type="text"
                     required
-                    value={prodPrice}
-                    onChange={e => setProdPrice(e.target.value)}
-                    placeholder="345.000"
-                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                    value={prodNameAr}
+                    onChange={e => setProdNameAr(e.target.value)}
+                    placeholder="مثال: مثقاب احترافي لاسلكي 20V..."
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-bold block">السعر قبل التخفيض (اختياري)</label>
+                  <label className="text-xs font-bold block">اسم المنتج بالفرنسية (اختياري)</label>
                   <input
-                    type="number"
-                    step="0.001"
-                    value={prodOriginalPrice}
-                    onChange={e => setProdOriginalPrice(e.target.value)}
-                    placeholder="420.000"
-                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                    type="text"
+                    value={prodNameFr}
+                    onChange={e => setProdNameFr(e.target.value)}
+                    placeholder="Ex: Perceuse Sans Fil 20V..."
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
                   />
                 </div>
-              </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1">
-                  <label className="text-xs font-bold block">القسم / التصنيف *</label>
-                  <select
-                    value={prodCategory}
-                    onChange={e => setProdCategory(e.target.value)}
-                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
-                  >
-                    {(() => {
-                      const mains = sortCategories(categories.filter((c) => c.id !== 'all' && !c.parentId));
-                      const hasCurrent = categories.some((c) => c.id === prodCategory);
-                      return (
-                        <>
-                          {!hasCurrent && prodCategory && (
-                            <option value={prodCategory}>{prodCategory}</option>
-                          )}
-                          {mains.map((main) => {
-                            const subs = sortCategories(categories.filter((s) => s.parentId === main.id));
-                            return (
-                              <React.Fragment key={main.id}>
-                                <option
-                                  value={main.id}
-                                  className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold"
-                                >
-                                  {main.icon ? `${main.icon} ` : ''}{main.labels?.ar || main.label}
-                                </option>
-                                {subs.map((sub) => (
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">السعر (د.ت) *</label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      required
+                      value={prodPrice}
+                      onChange={e => setProdPrice(e.target.value)}
+                      placeholder="345.000"
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">السعر قبل التخفيض (اختياري)</label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      value={prodOriginalPrice}
+                      onChange={e => setProdOriginalPrice(e.target.value)}
+                      placeholder="420.000"
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">القسم / التصنيف *</label>
+                    <select
+                      value={prodCategory}
+                      onChange={e => setProdCategory(e.target.value)}
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
+                    >
+                      {(() => {
+                        const mains = sortCategories(categories.filter((c) => c.id !== 'all' && !c.parentId));
+                        const hasCurrent = categories.some((c) => c.id === prodCategory);
+                        return (
+                          <>
+                            {!hasCurrent && prodCategory && (
+                              <option value={prodCategory}>{prodCategory}</option>
+                            )}
+                            {mains.map((main) => {
+                              const subs = sortCategories(categories.filter((s) => s.parentId === main.id));
+                              return (
+                                <React.Fragment key={main.id}>
                                   <option
-                                    key={sub.id}
-                                    value={sub.id}
-                                    className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]"
+                                    value={main.id}
+                                    className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold"
                                   >
-                                    {'\u00A0\u00A0↳ '} {sub.labels?.ar || sub.label}
+                                    {main.icon ? `${main.icon} ` : ''}{main.labels?.ar || main.label}
                                   </option>
-                                ))}
-                              </React.Fragment>
-                            );
-                          })}
-                        </>
-                      );
-                    })()}
-                  </select>
-                </div>
+                                  {subs.map((sub) => (
+                                    <option
+                                      key={sub.id}
+                                      value={sub.id}
+                                      className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]"
+                                    >
+                                      {'\u00A0\u00A0↳ '} {sub.labels?.ar || sub.label}
+                                    </option>
+                                  ))}
+                                </React.Fragment>
+                              );
+                            })}
+                          </>
+                        );
+                      })()}
+                    </select>
+                  </div>
 
-                <div className="space-y-1">
-                  <label className="text-xs font-bold block">الكمية المتوفرة بالمخزون</label>
-                  <input
-                    type="number"
-                    value={prodStock}
-                    onChange={e => setProdStock(e.target.value)}
-                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
-                  />
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">
+                      {prodInventoryLocation === 'original_seller' || prodSellerType === 'citizen'
+                        ? 'الكمية المتوفرة (لدى البائع)'
+                        : 'الكمية المتوفرة بالمخزون'}
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={prodStock}
+                      onChange={e => {
+                        const val = e.target.value;
+                        setProdStock(val);
+                        if (!editingProd || prodSellerConfirmedQty === prodStock) {
+                          setProdSellerConfirmedQty(val);
+                        }
+                      }}
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold block">الشركة المصنعة أو الموزعة</label>
-                <select
-                  value={prodCompanyId}
-                  onChange={e => setProdCompanyId(e.target.value)}
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
-                >
-                  {companies.map(c => (
-                    <option key={c.id} value={c.id} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">{c.name}</option>
-                  ))}
-                </select>
+              {/* 4. Product Condition, Availability & Inventory Location */}
+              <div className="p-3.5 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] space-y-3">
+                <h4 className="text-xs font-black flex items-center gap-1.5">
+                  <Package className="w-3.5 h-3.5 text-[#FF6B00]" />
+                  <span>حالة المنتج والتوفر والمخزون</span>
+                </h4>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">حالة المنتج</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          { id: 'new', label: 'جديد' },
+                          { id: 'used', label: 'مستعمل' },
+                        ] as Array<{ id: ProductCondition; label: string }>
+                      ).map(opt => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setProdCondition(opt.id)}
+                          className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                            prodCondition === opt.id
+                              ? 'border-[#FF6B00] bg-[#FF6B00]/10 text-[#FF6B00]'
+                              : 'border-[#D6D0C4] dark:border-[#2A2A34] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">هل السعر قابل للتفاوض؟</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setProdPriceNegotiable(true)}
+                        className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                          prodPriceNegotiable
+                            ? 'border-[#FF6B00] bg-[#FF6B00]/10 text-[#FF6B00]'
+                            : 'border-[#D6D0C4] dark:border-[#2A2A34] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]'
+                        }`}
+                      >
+                        نعم
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProdPriceNegotiable(false)}
+                        className={`py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer transition-colors ${
+                          !prodPriceNegotiable
+                            ? 'border-[#FF6B00] bg-[#FF6B00]/10 text-[#FF6B00]'
+                            : 'border-[#D6D0C4] dark:border-[#2A2A34] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]'
+                        }`}
+                      >
+                        لا (سعر ثابت)
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">حالة التوفر</label>
+                    <select
+                      value={prodAvailabilityStatus}
+                      onChange={e => setProdAvailabilityStatus(e.target.value as ProductAvailabilityStatus)}
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
+                    >
+                      <option value="available">متوفر حاليًا</option>
+                      <option value="needs_confirmation">يحتاج تأكيد من البائع</option>
+                      <option value="out_of_stock">غير متوفر حالياً</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">مكان وجود المنتج الفعلي</label>
+                    <select
+                      value={prodInventoryLocation}
+                      onChange={e => setProdInventoryLocation(e.target.value as ProductInventoryLocation)}
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
+                    >
+                      <option value="original_seller">موجود لدى البائع الأصلي</option>
+                      <option value="niapolor_warehouse">موجود لدى مخزن NIAPOLOR</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#141418] border border-[#D6D0C4] dark:border-[#2A2A34] cursor-pointer">
+                    <span className="text-xs font-bold">يتطلب تأكيد البائع قبل قبول الطلب؟</span>
+                    <input
+                      type="checkbox"
+                      checked={prodRequiresSellerConfirmation}
+                      onChange={e => setProdRequiresSellerConfirmation(e.target.checked)}
+                      className="accent-[#FF6B00] w-4 h-4 shrink-0 cursor-pointer"
+                    />
+                  </label>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">الكمية المؤكدة لدى البائع</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={prodSellerConfirmedQty}
+                      onChange={e => setProdSellerConfirmedQty(e.target.value)}
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-mono outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+                </div>
               </div>
 
+              {/* 5. Delivery, Pickup & Product Governorate/Delegation */}
+              <div className="p-3.5 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] space-y-3">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h4 className="text-xs font-black flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#FF6B00]" />
+                    <span>معلومات الموقع والتوصيل والاستلام</span>
+                  </h4>
+                  {(prodSellerType === 'citizen' || showOptionalSellerFields) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProdGov(prodSellerGov);
+                        setProdDelegation(prodSellerDelegation);
+                      }}
+                      className="text-[10px] font-bold text-[#FF6B00] hover:underline cursor-pointer"
+                    >
+                      نسخ موقع البائع
+                    </button>
+                  )}
+                </div>
+
+                <SearchableTunisianLocation
+                  governorate={prodGov}
+                  delegation={prodDelegation}
+                  govLabel="الولاية الموجود بها المنتج *"
+                  delegationLabel="المعتمدية الموجود بها المنتج"
+                  required
+                  onChange={({ governorate, delegation }) => {
+                    setProdGov(governorate);
+                    setProdDelegation(delegation);
+                  }}
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#141418] border border-[#D6D0C4] dark:border-[#2A2A34] cursor-pointer">
+                    <span className="text-xs font-bold">التوصيل متاح؟</span>
+                    <input
+                      type="checkbox"
+                      checked={prodDeliveryAvailable}
+                      onChange={e => setProdDeliveryAvailable(e.target.checked)}
+                      className="accent-[#FF6B00] w-4 h-4 shrink-0 cursor-pointer"
+                    />
+                  </label>
+
+                  <label className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white dark:bg-[#141418] border border-[#D6D0C4] dark:border-[#2A2A34] cursor-pointer">
+                    <span className="text-xs font-bold">الاستلام المباشر متاح؟</span>
+                    <input
+                      type="checkbox"
+                      checked={prodDirectPickupAvailable}
+                      onChange={e => setProdDirectPickupAvailable(e.target.checked)}
+                      className="accent-[#FF6B00] w-4 h-4 shrink-0 cursor-pointer"
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">تكلفة التوصيل (د.ت — اختياري)</label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      min="0"
+                      value={prodDeliveryCost}
+                      onChange={e => setProdDeliveryCost(e.target.value)}
+                      placeholder="افتراضي المتجر"
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-mono outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">مدة التجهيز / التسليم (أيام)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={prodPrepDays}
+                      onChange={e => setProdPrepDays(e.target.value)}
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-mono outline-none focus:border-[#FF6B00]"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-xs font-bold block">جهة تنفيذ التوصيل</label>
+                    <select
+                      value={prodDeliveryHandledBy}
+                      onChange={e => setProdDeliveryHandledBy(e.target.value as DeliveryHandledBy)}
+                      className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
+                    >
+                      <option value="seller_coordinated">بالتنسيق مع البائع</option>
+                      <option value="niapolor">عن طريق NIAPOLOR</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
+              {/* 6. Product Images & Upload */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <label className="text-xs font-bold block">روابط الصور المباشرة (JPEG / PNG / WebP — رابط في كل سطر)</label>
@@ -5123,15 +6079,28 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 )}
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold block">الوصف والمواصفات</label>
-                <textarea
-                  rows={2}
-                  value={prodDescAr}
-                  onChange={e => setProdDescAr(e.target.value)}
-                  placeholder="أدخل تفاصيل ومميزات المنتج والضمان..."
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
-                />
+              {/* 7. Description & Featured Flag */}
+              <div className="space-y-2">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">الوصف والمواصفات</label>
+                  <textarea
+                    rows={2}
+                    value={prodDescAr}
+                    onChange={e => setProdDescAr(e.target.value)}
+                    placeholder="أدخل تفاصيل ومميزات المنتج والضمان..."
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+
+                <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={prodFeatured}
+                    onChange={e => setProdFeatured(e.target.checked)}
+                    className="accent-[#FF6B00] w-4 h-4 cursor-pointer"
+                  />
+                  <span>عرض المنتج ضمن العروض المميزة (Featured)</span>
+                </label>
               </div>
 
               {entityModalError && (
@@ -5141,7 +6110,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E6E2D8] dark:border-[#23232A]">
                 <button
                   type="button"
                   disabled={entitySaving}

@@ -5256,7 +5256,9 @@ const handleTrackOrderRequest = async (req: Request, res: Response) => {
   res.setHeader('Cache-Control', 'no-store');
   await syncPaymentDbIfStale(true).catch(() => {});
   const sess = resolveSessionRecord(req);
-  const isAdmin = Boolean(sess && sess.codeVerified);
+  const isAdmin = Boolean(
+    sess && isAuthorizedOwnerEmail(sess.email) && sess.owner && sess.codeVerified
+  );
   const custSess = resolveCustomerSession(req);
   const code = String(req.params.code || req.body?.trackingNumber || req.body?.code || '').trim();
   const trackingToken = String(
