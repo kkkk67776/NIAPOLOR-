@@ -1,9 +1,9 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Home, LayoutGrid, Search, ShoppingBag, X, ChevronLeft, ArrowRight, Sparkles, TrendingUp, Star } from 'lucide-react';
+import { Home, LayoutGrid, Search, ShoppingBag, X, ChevronLeft, ArrowRight, Sparkles, TrendingUp } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Product } from '../types';
 import { verifyAccessCodeServer } from '../lib/security';
-import { handleStoreImageError } from '../lib/imageFallback';
+import { ProductCard } from './ProductCard';
 
 interface BottomNavigationProps {
   onOpenVault?: () => void;
@@ -446,49 +446,19 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
 
             {/* نتائج البحث المباشرة */}
             {localSearchInput.trim() && searchResults.length > 0 && (
-              <div className="space-y-2.5">
-                <span className="text-xs font-bold text-[#6B665F] dark:text-[#A19E97] block mb-2">
+              <div className="space-y-3">
+                <span className="text-xs font-bold text-[#6B665F] dark:text-[#A19E97] block">
                   {t.bottomNav?.foundMatches || 'عثرنا على'} ({searchResults.length}) {t.bottomNav?.matchingProductsSuffix || 'منتج مطابق:'}
                 </span>
-                {searchResults.map((product) => {
-                  const prodName = product.name[language] || product.name.ar;
-                  return (
-                    <div
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                  {searchResults.map((product) => (
+                    <ProductCard
                       key={product.id}
-                      onClick={() => handleSelectProduct(product)}
-                      className="p-3 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#27272E] hover:border-[#FF6B00] flex items-center justify-between gap-3 cursor-pointer group transition-all"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-12 h-12 rounded-lg bg-[#FAF9F7] dark:bg-[#1C1C22] border border-[#E6E2D8] dark:border-[#27272E] p-1 shrink-0 flex items-center justify-center overflow-hidden">
-                          <img
-                            src={product.images[0] || '/assets/images/niapolor-badge.webp'}
-                            alt={prodName}
-                            referrerPolicy="no-referrer"
-                            onError={handleStoreImageError}
-                            className="w-full h-full object-contain"
-                          />
-                        </div>
-                        <div className="min-w-0">
-                          <h4 className="text-xs sm:text-sm font-bold text-[#111113] dark:text-[#F7F6F3] truncate group-hover:text-[#FF6B00] transition-colors">
-                            {prodName}
-                          </h4>
-                          <span className="text-[10px] text-[#6B665F] dark:text-[#A19E97] block truncate">{product.companyName}</span>
-                          <div className="flex items-center gap-1 text-[10px] text-[#C8A25A] mt-0.5">
-                            <Star className="w-3 h-3 fill-[#FF6B00] text-[#FF6B00]" />
-                            <span className="font-bold text-[#111113] dark:text-[#F7F6F3]">{product.rating || '4.9'}</span>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="text-end shrink-0">
-                        <span className="text-xs sm:text-sm font-black text-[#FF6B00] tabular-nums font-mono block">
-                          {product.price.toFixed(3)}
-                        </span>
-                        <span className="text-[9px] text-[#6B665F] dark:text-[#A19E97] font-bold">{t.cart.currency}</span>
-                      </div>
-                    </div>
-                  );
-                })}
+                      product={product}
+                      onSelectProduct={handleSelectProduct}
+                    />
+                  ))}
+                </div>
               </div>
             )}
 

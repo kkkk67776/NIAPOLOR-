@@ -7,7 +7,6 @@ import {
   Heart,
   Plus,
   LogOut,
-  ShoppingBag,
   Trash2,
   Phone,
   Mail,
@@ -40,10 +39,10 @@ import {
   getPaymentStatusTone,
   submitCustomerPrivacyRequest,
 } from '../lib/payments';
-import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
 import { LEGAL_TRANSLATIONS } from '../data/legalTranslations';
 import { resolveLegalDisclosures } from '../lib/legal';
 import { LegalPreviewModal, type LegalPreviewTopic } from './LegalPreviewModal';
+import { ProductCard } from './ProductCard';
 
 export const CustomerPortal: React.FC = () => {
   const {
@@ -60,9 +59,6 @@ export const CustomerPortal: React.FC = () => {
     orders,
     products,
     wishlist,
-    toggleWishlist,
-    addToCart,
-    setSelectedProductId,
     setCurrentView,
     currentView,
     language,
@@ -481,48 +477,9 @@ export const CustomerPortal: React.FC = () => {
                 {authT.wishlistTab} ({wishlistedProducts.length})
               </span>
             </h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
               {wishlistedProducts.map((prod) => (
-                <div
-                  key={prod.id}
-                  className="bg-white dark:bg-[#141418] p-4 rounded-2xl border border-[#E6E2D8] dark:border-[#23232A] space-y-3 flex flex-col justify-between"
-                >
-                  <div className="flex gap-3 cursor-pointer" onClick={() => setSelectedProductId(prod.id)}>
-                    <img
-                      src={prod.images[0] || '/assets/images/niapolor-badge.webp'}
-                      alt={prod.name[language]}
-                      referrerPolicy="no-referrer"
-                      onError={handleStoreImageError}
-                      onLoad={handleStoreImageLoad}
-                      className="w-16 h-16 rounded-xl object-cover bg-[#F3F1EC] dark:bg-[#18181D] shrink-0"
-                    />
-                    <div className="overflow-hidden">
-                      <h4 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">
-                        {prod.name[language]}
-                      </h4>
-                      <p className="text-xs font-black text-[#FF6B00] tabular-nums mt-1">
-                        {prod.price.toFixed(3)} {t.cart.currency}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 pt-2 border-t border-[#E6E2D8] dark:border-[#23232A]">
-                    <button
-                      type="button"
-                      onClick={() => addToCart(prod, 1)}
-                      className="flex-1 py-2 bg-[#111113] dark:bg-[#FF6B00] hover:bg-[#FF6B00] text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                    >
-                      <ShoppingBag className="w-3.5 h-3.5" />
-                      <span>{t.product.addToCart}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleWishlist(prod.id)}
-                      className="p-2 border border-[#E6E2D8] dark:border-[#32323C] hover:text-red-600 rounded-xl cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
+                <ProductCard key={prod.id} product={prod} />
               ))}
             </div>
           </div>
@@ -861,49 +818,9 @@ export const CustomerPortal: React.FC = () => {
               {authT.emptyWishlist}
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
               {wishlistedProducts.map((prod) => (
-                <div
-                  key={prod.id}
-                  className="bg-white dark:bg-[#141418] p-4 rounded-2xl border border-[#E6E2D8] dark:border-[#23232A] space-y-3 flex flex-col justify-between"
-                >
-                  <div className="flex gap-3 cursor-pointer" onClick={() => setSelectedProductId(prod.id)}>
-                    <img
-                      src={prod.images[0] || '/assets/images/niapolor-badge.webp'}
-                      alt={prod.name[language]}
-                      referrerPolicy="no-referrer"
-                      onError={handleStoreImageError}
-                      onLoad={handleStoreImageLoad}
-                      className="w-16 h-16 rounded-xl object-cover bg-[#F3F1EC] dark:bg-[#18181D] shrink-0"
-                    />
-                    <div className="overflow-hidden">
-                      <h4 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">
-                        {prod.name[language]}
-                      </h4>
-                      <p className="text-xs font-black text-[#FF6B00] tabular-nums mt-1">
-                        {prod.price.toFixed(3)} {t.cart.currency}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 pt-2 border-t border-[#E6E2D8] dark:border-[#23232A]">
-                    <button
-                      type="button"
-                      onClick={() => addToCart(prod, 1)}
-                      className="flex-1 py-2 bg-[#111113] dark:bg-[#FF6B00] hover:bg-[#FF6B00] dark:hover:bg-[#e05e00] text-white text-xs font-bold rounded-xl flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                    >
-                      <ShoppingBag className="w-3.5 h-3.5" />
-                      <span>{t.product.addToCart}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => toggleWishlist(prod.id)}
-                      className="p-2 border border-[#E6E2D8] dark:border-[#32323C] hover:text-red-600 rounded-xl cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
+                <ProductCard key={prod.id} product={prod} />
               ))}
             </div>
           )}

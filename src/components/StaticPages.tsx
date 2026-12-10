@@ -23,6 +23,7 @@ import {
 } from '../lib/payments';
 import { isOwnerUnlocked } from '../lib/security';
 import { handleStoreImageError } from '../lib/imageFallback';
+import { ProductCard } from './ProductCard';
 
 // 1. The Promise Page (الوعد)
 export const PromiseView: React.FC = () => {
@@ -97,7 +98,7 @@ export const PromiseView: React.FC = () => {
 
 // 2. Partner Companies Page (الشركات)
 export const CompaniesView: React.FC = () => {
-  const { companies, products, language, t, setSelectedProductId, setCurrentView, isOnline } = useStore();
+  const { companies, products, language, t, setCurrentView, isOnline } = useStore();
   const [selectedVendorName, setSelectedVendorName] = useState<string>('');
   const [vendorFinancials, setVendorFinancials] = useState<ScopedVendorFinancialsResponse | null>(null);
   const [loadingVendor, setLoadingVendor] = useState(false);
@@ -201,25 +202,9 @@ export const CompaniesView: React.FC = () => {
                   <h3 className="text-xs font-bold text-[#7A756D] dark:text-[#8E8980] uppercase tracking-wider">
                     {t.staticExtras.companyProductsPrefix} {comp.name}:
                   </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    {compProducts.map(p => (
-                      <div 
-                        key={p.id}
-                        onClick={() => setSelectedProductId(p.id)}
-                        className="p-3 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00] cursor-pointer flex items-center gap-3 transition-all"
-                      >
-                        <img 
-                          src={p.images[0] || '/assets/images/niapolor-badge.webp'} 
-                          alt={p.name[language] || 'product'} 
-                          referrerPolicy="no-referrer"
-                          onError={handleStoreImageError}
-                          className="w-12 h-12 rounded-xl object-cover bg-white shrink-0" 
-                        />
-                        <div className="overflow-hidden">
-                          <p className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">{p.name[language]}</p>
-                          <p className="text-xs font-black text-[#FF6B00] tabular-nums">{p.price.toFixed(3)} {t.cart.currency}</p>
-                        </div>
-                      </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
+                    {compProducts.map((p) => (
+                      <ProductCard key={p.id} product={p} />
                     ))}
                   </div>
                 </div>
