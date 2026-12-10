@@ -52,7 +52,7 @@ function isAuthoritativeSecurityRoute(pathname: string): boolean {
 
 // Conflicting Edge owner/security/health interception intentionally removed:
 // All /api/health, /api/createOwnerSession, /api/owner/*, /api/owner-security/*, /api/security/*, and /api/admin/security/*
-// routes proxy directly to the authoritative Railway backend (BACKEND_ORIGIN = https://echox-store-final-production.up.railway.app)
+// routes proxy directly to the authoritative Railway backend (BACKEND_ORIGIN = https://echoxstore-production.up.railway.app)
 // so Stage 2 WebAuthn, session/refresh revocation, CSRF, backup/restore, fail-closed HMAC, and backend health cannot be bypassed or spoofed.
 
 async function proxyToUpstreamBackend(
@@ -79,6 +79,7 @@ async function proxyToUpstreamBackend(
   headers.set('x-forwarded-host', incomingUrl.host);
   headers.set('x-forwarded-proto', 'https');
   headers.delete('host');
+  headers.delete('content-length');
 
   const isIdempotentRead = request.method === 'GET' || request.method === 'HEAD';
   const isRetryableAuthPost =

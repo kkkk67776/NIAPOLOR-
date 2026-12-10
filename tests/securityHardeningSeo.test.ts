@@ -86,7 +86,9 @@ async function run(): Promise<void> {
   assertIncludes(headersDist, 'Permissions-Policy: geolocation=(), microphone=(), camera=()', 'dist/_headers sets Permissions-Policy');
   assertIncludes(headersDist, 'Cross-Origin-Opener-Policy: same-origin', 'dist/_headers sets COOP');
   assertIncludes(headersDist, 'Access-Control-Allow-Origin: https://niapolor.pages.dev', 'dist/_headers scopes ACAO to niapolor.pages.dev');
-  assertNotIncludes(headersDist, 'echoxstore', 'dist/_headers has zero echoxstore references');
+  assertNotIncludes(headersDist, 'echoxstore.pages.dev', 'dist/_headers has zero echoxstore.pages.dev references');
+  assertNotIncludes(headersDist, 'echoxstore.onrender.com', 'dist/_headers has zero echoxstore.onrender.com references');
+  assertIncludes(headersDist, 'https://echoxstore-production.up.railway.app', 'dist/_headers CSP allows active Railway backend');
   assertNotIncludes(headersDist, "'unsafe-eval'", 'dist/_headers CSP forbids unsafe-eval');
   const cspLine = headersDist.split('\n').find((l) => l.includes('Content-Security-Policy:')) || '';
   const scriptSrcMatch = cspLine.match(/script-src\s+([^;]+)/);

@@ -7,10 +7,10 @@ pages_build_output_dir = "dist"
 ENVIRONMENT = "production"
 VITE_SITE_URL = "https://niapolor.pages.dev"
 # Authoritative Node backend (Railway) for all Owner Auth, WebAuthn, Security, Health, Email & Durable Persistence
-BACKEND_ORIGIN = "https://echox-store-final-production.up.railway.app"
+BACKEND_ORIGIN = "https://echoxstore-production.up.railway.app"
 EDGE_MODE_DISABLED = "true"
 
 # Security & Secret Separation (IMPORTANT — avoid duplicate or conflicting secrets):
 # - Do NOT set FIREBASE_SERVICE_ACCOUNT_JSON or ECHOX_SECURITY_HMAC_SECRET on Cloudflare Pages.
-# - Those secrets belong exclusively on the authoritative Railway backend (https://echox-store-final-production.up.railway.app),
+# - Those secrets belong exclusively on the authoritative Railway backend (https://echoxstore-production.up.railway.app),
 #   and all /api/* traffic proxies directly there.

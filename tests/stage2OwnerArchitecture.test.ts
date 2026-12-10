@@ -1175,8 +1175,8 @@ async function run(): Promise<void> {
         assertTrue(!text.includes('echox-store.onrender.com'), `${rel} has zero retired echox-store.onrender.com references`);
         assertTrue(!text.includes('echoxstore.onrender.com'), `${rel} has zero retired echoxstore.onrender.com references`);
         assertTrue(
-          text.includes('https://echox-store-final-production.up.railway.app'),
-          `${rel} retains authoritative https://echox-store-final-production.up.railway.app`
+          text.includes('https://echoxstore-production.up.railway.app'),
+          `${rel} retains authoritative https://echoxstore-production.up.railway.app`
         );
       }
       for (const rel of ['server.ts', 'functions/_middleware.ts', 'public/_headers', '.env.example', 'render.yaml']) {

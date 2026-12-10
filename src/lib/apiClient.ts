@@ -1,4 +1,4 @@
-export const PRODUCTION_API_ORIGIN = 'https://echox-store-final-production.up.railway.app';
+export const PRODUCTION_API_ORIGIN = 'https://echoxstore-production.up.railway.app';
 
 export const STORE_FETCH_ERROR_MESSAGE = 'تعذر الاتصال بالخادم. يرجى المحاولة لاحقاً.';
 
@@ -31,7 +31,7 @@ export function resolveApiBaseUrl(): string {
   if (typeof window !== 'undefined') {
     const host = window.location.hostname.toLowerCase();
     if (
-      host === 'echox-store-final-production.up.railway.app' ||
+      host === 'echoxstore-production.up.railway.app' ||
       host.endsWith('.up.railway.app') ||
       host === 'echox-store-final.onrender.com' ||
       host.endsWith('.onrender.com') ||

@@ -1330,7 +1330,7 @@ export async function testOnlineGatewayConnection(): Promise<{ ok: boolean; mess
 }
 
 function sanitizeOrigin(rawOrigin?: string): string {
-  const fallback = (process.env.SITE_URL || process.env.VITE_SITE_URL || 'https://echox-store-final-production.up.railway.app').trim().replace(/\/$/, '');
+  const fallback = (process.env.SITE_URL || process.env.VITE_SITE_URL || 'https://echoxstore-production.up.railway.app').trim().replace(/\/$/, '');
   if (!rawOrigin || typeof rawOrigin !== 'string') return fallback;
   try {
     const u = new URL(rawOrigin.trim());
