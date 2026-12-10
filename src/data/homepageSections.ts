@@ -270,6 +270,8 @@ export const VALID_SECTION_SORT_BY = new Set<HomepageSectionSortBy>([
   'manual_order',
 ]);
 
+export const HOMEPAGE_BEST_SELLERS_MAX_ITEMS = 3;
+
 /**
  * Default read-only fallback mirroring the exact existing 4 NIAPOLOR homepage sections.
  * Used ONLY when no `homepageSections` have been saved yet in production persistence.
@@ -323,7 +325,7 @@ export const DEFAULT_HOMEPAGE_SECTIONS: HomepageSectionConfig[] = [
     visible: true,
     order: 3,
     layout: 'ranked_grid',
-    maxItems: 6,
+    maxItems: HOMEPAGE_BEST_SELLERS_MAX_ITEMS,
     selectionMode: 'auto',
     viewAllRoute: 'best-sellers',
   },
@@ -421,11 +423,19 @@ export function sanitizeHomepageSections(raw: unknown): HomepageSectionConfig[] 
     const hasBadge = Boolean(badgeText.ar || badgeText.fr || badgeText.en);
 
     const maxItemsRaw = Number(item.maxItems);
-    const maxItems = Number.isFinite(maxItemsRaw)
+    const defaultMaxItems =
+      type === 'shop_by_category'
+        ? 12
+        : type === 'best_sellers' || id === 'sec_best_sellers'
+        ? HOMEPAGE_BEST_SELLERS_MAX_ITEMS
+        : 6;
+    const parsedMaxItems = Number.isFinite(maxItemsRaw)
       ? Math.max(1, Math.min(24, Math.round(maxItemsRaw)))
-      : type === 'shop_by_category'
-      ? 12
-      : 6;
+      : defaultMaxItems;
+    const maxItems =
+      type === 'best_sellers' || id === 'sec_best_sellers'
+        ? Math.min(parsedMaxItems, HOMEPAGE_BEST_SELLERS_MAX_ITEMS)
+        : parsedMaxItems;
 
     const orderRaw = Number(item.order);
     const order = Number.isFinite(orderRaw) ? Math.round(orderRaw) : i + 1;
@@ -574,7 +584,12 @@ export function resolveSectionProducts(
   const active = allProducts.filter((p) => p && p.active && (!hideOutOfStock || p.stock > 0));
   if (active.length === 0) return [];
 
-  const limit = Math.max(1, Math.min(24, section.maxItems || 6));
+  const rawLimit = Math.max(1, Math.min(24, section.maxItems || 6));
+  const isBestSellersSection =
+    section.type === 'best_sellers' || section.id === 'sec_best_sellers';
+  const limit = isBestSellersSection
+    ? Math.min(rawLimit, HOMEPAGE_BEST_SELLERS_MAX_ITEMS)
+    : rawLimit;
 
   // Strict manual selection: return ONLY explicitly selected active products (empty stays hidden on storefront)
   if (section.selectionMode === 'manual') {

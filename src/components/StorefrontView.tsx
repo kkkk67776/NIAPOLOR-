@@ -28,6 +28,7 @@ import {
   getCategoryDescendantIds,
 } from '../data/marketplaceCategories';
 import {
+  HOMEPAGE_BEST_SELLERS_MAX_ITEMS,
   resolveMlText,
   resolveSectionProducts,
   sortHomepageSections,
@@ -420,13 +421,18 @@ export const StorefrontView: React.FC = () => {
     }
 
     // Resolve products for all product-based section types (16 types)
-    const sectionProducts = resolveSectionProducts(
+    const resolvedSectionProducts = resolveSectionProducts(
       section,
       products,
       allBackendCategories,
       recentlyViewedIds,
       hideOutOfStock
     );
+    const isBestSellersSection =
+      section.type === 'best_sellers' || section.id === 'sec_best_sellers';
+    const sectionProducts = isBestSellersSection
+      ? resolvedSectionProducts.slice(0, HOMEPAGE_BEST_SELLERS_MAX_ITEMS)
+      : resolvedSectionProducts;
     if (sectionProducts.length === 0) return null;
 
     // 2. Ranked Grid Layout (e.g. Best Sellers / Trending)
