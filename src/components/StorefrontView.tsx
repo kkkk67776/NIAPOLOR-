@@ -3,6 +3,7 @@ import { useStore } from '../context/StoreContext';
 import { ProductCard } from './ProductCard';
 import {
   ArrowLeft,
+  Star,
   MapPin,
   Sparkles,
   TrendingUp,
@@ -10,11 +11,14 @@ import {
   Truck,
   CreditCard,
   Store,
+  Check,
+  Plus,
   WifiOff,
   RefreshCw,
 } from 'lucide-react';
 import { TUNISIAN_GOVERNORATES } from '../data/governorates';
-import { CategoryItem, HomepageSectionConfig } from '../types';
+import { CategoryItem, HomepageSectionConfig, Product } from '../types';
+import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
 import {
   MARKETPLACE_MAIN_CATEGORIES,
   MARKETPLACE_TEMPLATE_MAP,
@@ -38,7 +42,9 @@ export const StorefrontView: React.FC = () => {
     searchQuery,
     selectedCategory,
     setSelectedCategory,
+    setSelectedProductId,
     setCurrentView,
+    addToCart,
     banners,
     homepageSections,
     recentlyViewedIds,
@@ -50,7 +56,17 @@ export const StorefrontView: React.FC = () => {
   } = useStore();
 
   const [selectedGovFilter, setSelectedGovFilter] = useState<string>('all');
+  const [addedItemIds, setAddedItemIds] = useState<Record<string, boolean>>({});
   const [failedCatImages, setFailedCatImages] = useState<Record<string, boolean>>({});
+
+  const handleQuickAdd = (e: React.MouseEvent, product: Product) => {
+    e.stopPropagation();
+    addToCart(product, 1);
+    setAddedItemIds((prev) => ({ ...prev, [product.id]: true }));
+    setTimeout(() => {
+      setAddedItemIds((prev) => ({ ...prev, [product.id]: false }));
+    }, 1200);
+  };
 
   const appearance = siteSettings.appearance;
   const showHero = appearance?.showHero !== false;
@@ -61,6 +77,10 @@ export const StorefrontView: React.FC = () => {
 
   const productDisplay = siteSettings.productDisplay;
   const hideOutOfStock = productDisplay?.hideOutOfStock === true;
+  const showDiscountBadge = productDisplay?.showDiscountBadge !== false;
+  const showCompanyName = productDisplay?.showCompanyName !== false;
+  const showRatings = productDisplay?.showRatings !== false;
+  const showQuickAdd = productDisplay?.showQuickAdd !== false;
   const defaultSort = productDisplay?.defaultSort || 'featured';
   const enableRecentlyViewed = siteSettings.customerExperience?.enableRecentlyViewed !== false;
 
@@ -409,7 +429,7 @@ export const StorefrontView: React.FC = () => {
     );
     if (sectionProducts.length === 0) return null;
 
-    // 2. Ranked Grid Layout (e.g. Best Sellers / Trending) — uses unified NIAPOLOR ProductCard
+    // 2. Ranked Grid Layout (e.g. Best Sellers / Trending)
     if (section.layout === 'ranked_grid') {
       return (
         <section key={section.id} className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full">
@@ -432,20 +452,89 @@ export const StorefrontView: React.FC = () => {
             {getSectionActionLink(section)}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
-            {sectionProducts.map((product, index) => (
-              <ProductCard
-                key={`${section.id}-${product.id}`}
-                product={product}
-                rankNumber={index + 1}
-              />
-            ))}
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {sectionProducts.map((product, index) => {
+              const prodName = product.name[language] || product.name.ar;
+              const isAdded = addedItemIds[product.id];
+              return (
+                <div
+                  key={`${section.id}-${product.id}`}
+                  onClick={() => setSelectedProductId(product.id)}
+                  className="p-3 rounded-2xl bg-white dark:bg-[#131317] border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/55 flex items-center justify-between gap-3 cursor-pointer group transition-all hover:shadow-md"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <span className="w-6 text-xs font-black text-[#C8A25A] tabular-nums text-center shrink-0">
+                      {index + 1 < 10 ? `0${index + 1}` : index + 1}
+                    </span>
+
+                    <div className="w-14 h-14 rounded-xl bg-[#F5F3EE] dark:bg-[#0D0D10] border border-[#ECE8DF] dark:border-[#1E1E26] p-1.5 shrink-0 flex items-center justify-center overflow-hidden">
+                      <img
+                        src={product.images[0] || '/assets/images/niapolor-badge.webp'}
+                        alt={prodName}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={handleStoreImageError}
+                        onLoad={handleStoreImageLoad}
+                        className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                      />
+                    </div>
+
+                    <div className="min-w-0 flex-1">
+                      <h4
+                        title={prodName}
+                        className="text-xs sm:text-sm font-bold text-[#111113] dark:text-[#F7F6F3] line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors"
+                      >
+                        {prodName}
+                      </h4>
+                      <div className="flex items-center gap-1.5 text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold min-w-0 mt-0.5">
+                        {showCompanyName && (
+                          <span className="text-[#FF6B00] truncate" title={product.companyName}>
+                            {product.companyName}
+                          </span>
+                        )}
+                        {showCompanyName && showRatings && (
+                          <span aria-hidden="true" className="shrink-0">·</span>
+                        )}
+                        {showRatings && (
+                          <span className="flex items-center gap-0.5 shrink-0">
+                            <Star className="w-3 h-3 fill-[#FF6B00] text-[#FF6B00]" />
+                            <span className="text-[#111113] dark:text-[#F7F6F3] tabular-nums">{product.rating || '4.9'}</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 shrink-0">
+                    <div className="text-end">
+                      <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums block leading-none">
+                        {product.price.toFixed(3)}
+                      </span>
+                      <span className="text-[9px] font-bold text-[#FF6B00]">{t.cart.currency}</span>
+                    </div>
+                    {showQuickAdd && (
+                      <button
+                        type="button"
+                        onClick={(e) => handleQuickAdd(e, product)}
+                        className={`min-w-[44px] min-h-[44px] px-3.5 py-2 rounded-xl text-[11px] font-black flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                          isAdded
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-[#FF6B00] hover:bg-[#E05E00] text-white'
+                        }`}
+                      >
+                        {isAdded ? t.storefront?.quickAdded : t.storefront?.quickAdd}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
       );
     }
 
-    // 3. Compact Carousel Layout (e.g. Recommended For You, Recently Viewed) — uses unified NIAPOLOR ProductCard
+    // 3. Compact Carousel Layout (e.g. Recommended For You)
     if (section.layout === 'compact_carousel') {
       return (
         <section key={section.id} className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full overflow-hidden">
@@ -464,19 +553,69 @@ export const StorefrontView: React.FC = () => {
           </div>
 
           <div className="w-full overflow-hidden">
-            <div className="flex gap-4 sm:gap-5 overflow-x-auto pb-2 scrollbar-none snap-x snap-mandatory w-full">
-              {sectionProducts.map((product) => (
-                <div
-                  key={`${section.id}-${product.id}`}
-                  className={`${
-                    sectionProducts.length === 1
-                      ? 'w-full sm:w-[290px] lg:w-[300px]'
-                      : 'w-[88%] max-w-[380px] sm:w-[290px] lg:w-[300px]'
-                  } shrink-0 snap-start`}
-                >
-                  <ProductCard product={product} />
-                </div>
-              ))}
+            <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-2 scrollbar-none snap-x w-full">
+              {sectionProducts.map((product) => {
+                const prodName = product.name[language] || product.name.ar;
+                const isAdded = addedItemIds[product.id];
+                const matchedCat = allBackendCategories.find((c) => c.id === product.category);
+                const catLabel = matchedCat
+                  ? resolveCategoryLabel(matchedCat, language, tCategoriesMap)
+                  : tCategoriesMap[product.category] || product.category;
+                return (
+                  <div
+                    key={`${section.id}-${product.id}`}
+                    onClick={() => setSelectedProductId(product.id)}
+                    className="w-44 sm:w-52 shrink-0 snap-start bg-white dark:bg-[#131317] rounded-2xl border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/60 p-3 flex flex-col justify-between cursor-pointer group transition-all hover:shadow-lg"
+                  >
+                    <div>
+                      <div className="aspect-[4/3] w-full bg-[#F5F3EE] dark:bg-[#0D0D10] rounded-xl overflow-hidden p-3 flex items-center justify-center border border-[#ECE8DF] dark:border-[#1E1E26]">
+                        <img
+                          src={product.images[0] || '/assets/images/niapolor-badge.webp'}
+                          alt={prodName}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          onError={handleStoreImageError}
+                          onLoad={handleStoreImageLoad}
+                          className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                        />
+                      </div>
+
+                      <div className="pt-2.5 space-y-1">
+                        <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold block truncate">
+                          {catLabel}
+                        </span>
+                        <h3
+                          title={prodName}
+                          className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors min-h-[2rem]"
+                        >
+                          {prodName}
+                        </h3>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 mt-1.5 border-t border-[#ECE8DF] dark:border-[#1E1E26] flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums block leading-none">
+                          {product.price.toFixed(3)}
+                        </span>
+                        <span className="text-[9px] text-[#FF6B00] font-bold">{t.cart.currency}</span>
+                      </div>
+                      {showQuickAdd && (
+                        <button
+                          type="button"
+                          onClick={(e) => handleQuickAdd(e, product)}
+                          aria-label={t.product.addToCart}
+                          className={`w-11 h-11 rounded-xl flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                            isAdded ? 'bg-emerald-600 text-white' : 'bg-[#FF6B00] hover:bg-[#E05E00] text-white'
+                          }`}
+                        >
+                          {isAdded ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </section>
@@ -500,7 +639,7 @@ export const StorefrontView: React.FC = () => {
             </div>
             {getSectionActionLink(section)}
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 lg:gap-5">
             {sectionProducts.map((product) => (
               <ProductCard key={`${section.id}-${product.id}`} product={product} />
             ))}
@@ -509,7 +648,7 @@ export const StorefrontView: React.FC = () => {
       );
     }
 
-    // 5. Default Carousel Layout (e.g. Featured & Exclusive Offers, Flash Deals, New Arrivals, etc.) — uses unified NIAPOLOR ProductCard
+    // 5. Default Carousel Layout (e.g. Featured & Exclusive Offers, Flash Deals, New Arrivals, etc.)
     return (
       <section key={section.id} className="max-w-7xl mx-auto px-3 sm:px-6 space-y-4 w-full overflow-hidden">
         <div className="flex items-end justify-between gap-4">
@@ -527,19 +666,96 @@ export const StorefrontView: React.FC = () => {
         </div>
 
         <div className="w-full overflow-hidden">
-          <div className="flex gap-4 sm:gap-5 overflow-x-auto pb-2 scrollbar-none snap-x snap-mandatory w-full">
-            {sectionProducts.map((product) => (
-              <div
-                key={`${section.id}-${product.id}`}
-                className={`${
-                  sectionProducts.length === 1
-                    ? 'w-full sm:w-[290px] lg:w-[300px]'
-                    : 'w-[88%] max-w-[380px] sm:w-[290px] lg:w-[300px]'
-                } shrink-0 snap-start`}
-              >
-                <ProductCard product={product} />
-              </div>
-            ))}
+          <div className="flex gap-3 sm:gap-4 overflow-x-auto pb-2 scrollbar-none snap-x w-full">
+            {sectionProducts.map((product) => {
+              const prodName = product.name[language] || product.name.ar;
+              const isAdded = addedItemIds[product.id];
+              const discountPct =
+                product.originalPrice && product.originalPrice > product.price
+                  ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
+                  : 0;
+
+              return (
+                <div
+                  key={`${section.id}-${product.id}`}
+                  onClick={() => setSelectedProductId(product.id)}
+                  className="w-44 sm:w-56 shrink-0 snap-start bg-white dark:bg-[#131317] rounded-2xl border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/65 overflow-hidden flex flex-col justify-between cursor-pointer group transition-all duration-200 hover:shadow-xl"
+                >
+                  <div>
+                    <div className="relative aspect-[4/3] w-full bg-[#F5F3EE] dark:bg-[#0D0D10] overflow-hidden p-3.5 flex items-center justify-center border-b border-[#ECE8DF] dark:border-[#1E1E26]">
+                      <img
+                        src={product.images[0] || '/assets/images/niapolor-badge.webp'}
+                        alt={prodName}
+                        loading="lazy"
+                        referrerPolicy="no-referrer"
+                        onError={handleStoreImageError}
+                        onLoad={handleStoreImageLoad}
+                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                      />
+                      {showDiscountBadge && discountPct > 0 && (
+                        <span
+                          dir="ltr"
+                          className={`absolute top-2.5 ${language === 'ar' ? 'right-2.5' : 'left-2.5'} bg-[#FF6B00] text-white text-[10px] font-black px-2 py-0.5 rounded-md tabular-nums inline-block`}
+                        >
+                          -{discountPct}%
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="p-3 pb-1 space-y-1">
+                      {showCompanyName && (
+                        <span
+                          className="text-[10px] font-semibold text-[#FF6B00] block truncate"
+                          title={product.companyName}
+                        >
+                          {product.companyName}
+                        </span>
+                      )}
+                      <h3
+                        title={prodName}
+                        className="text-xs sm:text-sm font-bold text-[#111113] dark:text-[#F7F6F3] line-clamp-2 leading-snug group-hover:text-[#FF6B00] transition-colors min-h-[2.2rem]"
+                      >
+                        {prodName}
+                      </h3>
+                      <div className="flex items-baseline gap-1.5 pt-0.5 flex-wrap">
+                        <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums">
+                          {product.price.toFixed(3)} <span className="text-[#FF6B00]">{t.cart.currency}</span>
+                        </span>
+                        {product.originalPrice && product.originalPrice > product.price && (
+                          <span className="text-[10px] text-[#8A857C] dark:text-[#6E6A63] line-through tabular-nums">
+                            {product.originalPrice.toFixed(3)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {showQuickAdd && (
+                    <div className="p-3 pt-2">
+                      <button
+                        type="button"
+                        onClick={(e) => handleQuickAdd(e, product)}
+                        className={`w-full min-h-[44px] py-2 rounded-xl text-[11px] font-extrabold flex items-center justify-center gap-1 transition-all cursor-pointer active:scale-95 ${
+                          isAdded ? 'bg-emerald-600 text-white' : 'bg-[#FF6B00] hover:bg-[#E05E00] text-white'
+                        }`}
+                      >
+                        {isAdded ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{t.storefront?.quickAdded}</span>
+                          </>
+                        ) : (
+                          <>
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{t.product?.addToCart}</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       </section>
@@ -716,7 +932,7 @@ export const StorefrontView: React.FC = () => {
               />
             ))}
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
             {Array.from({ length: 8 }).map((_, idx) => (
               <div
                 key={`prod-sk-${idx}`}
@@ -875,7 +1091,7 @@ export const StorefrontView: React.FC = () => {
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4 lg:gap-5">
             {filteredProducts.map((product) => (
               <ProductCard key={product.id} product={product} />
             ))}

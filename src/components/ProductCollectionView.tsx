@@ -105,17 +105,17 @@ export const ProductCollectionView: React.FC<ProductCollectionViewProps> = ({ se
         </div>
       </div>
 
-      {/* Responsive Product Grid (1 comfortable card per row on mobile) */}
+      {/* 2-Column Vertical Scrollable Grid */}
       <div className="max-w-7xl mx-auto">
         {isStoreLoading && sectionProducts.length === 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5 p-4 sm:px-6">
+          <div className="grid grid-cols-2 gap-4 p-4">
             {Array.from({ length: 6 }).map((_, idx) => (
               <div
                 key={idx}
                 className="rounded-2xl overflow-hidden bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232C] animate-pulse"
               >
                 <div className="aspect-[4/3] w-full bg-[#ECE8DF] dark:bg-[#1F1F28]" />
-                <div className="p-4 space-y-2.5">
+                <div className="p-3.5 space-y-2">
                   <div className="h-3.5 w-4/5 rounded bg-[#ECE8DF] dark:bg-[#1F1F28]" />
                   <div className="h-4 w-2/5 rounded bg-[#FF6B00]/20" />
                 </div>
@@ -141,7 +141,7 @@ export const ProductCollectionView: React.FC<ProductCollectionViewProps> = ({ se
             </button>
           </div>
         ) : sectionProducts.length > 0 ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-5 p-4 sm:px-6">
+          <div className="grid grid-cols-2 gap-4 p-4">
             {sectionProducts.map((product) => (
               <ProductCard key={product.id} product={product} />
             ))}

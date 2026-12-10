@@ -17,7 +17,6 @@ import {
 } from 'lucide-react';
 import { getGovernorateName } from '../data/governorates';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
-import { ProductCard } from './ProductCard';
 
 export const ProductDetailModal: React.FC = () => {
   const { 
@@ -530,16 +529,28 @@ export const ProductDetailModal: React.FC = () => {
           {relatedProducts.length > 0 && (
             <div className="pt-6 border-t border-[#E6E2D8] dark:border-[#23232C] space-y-4">
               <h2 className="text-base font-bold text-[#111113] dark:text-[#F7F6F3]">{t.product.relatedProducts}</h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-                {relatedProducts.map((rel) => (
-                  <ProductCard
-                    key={rel.id}
-                    product={rel}
-                    onSelectProduct={(selected) => {
-                      setSelectedProductId(selected.id);
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                {relatedProducts.map(rel => (
+                  <div 
+                    key={rel.id} 
+                    onClick={() => {
+                      setSelectedProductId(rel.id);
                       setActiveImageIndex(0);
                     }}
-                  />
+                    className="p-3 rounded-xl border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00] bg-[#FAF9F7] dark:bg-[#18181E] cursor-pointer transition-all flex items-center gap-3"
+                  >
+                    <img 
+                      src={rel.images[0] || '/assets/images/niapolor-badge.webp'} 
+                      alt={rel.name[language]} 
+                      referrerPolicy="no-referrer"
+                      onError={handleStoreImageError}
+                      className="w-14 h-14 rounded-lg object-cover bg-white dark:bg-[#131317] shrink-0" 
+                    />
+                    <div className="overflow-hidden">
+                      <p className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">{rel.name[language]}</p>
+                      <p className="text-xs font-black text-[#FF6B00] tabular-nums">{rel.price.toFixed(3)} {t.cart.currency}</p>
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>
