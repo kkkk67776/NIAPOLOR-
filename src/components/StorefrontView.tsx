@@ -467,7 +467,7 @@ export const StorefrontView: React.FC = () => {
                       {index + 1 < 10 ? `0${index + 1}` : index + 1}
                     </span>
 
-                    <div className="w-14 h-14 rounded-xl bg-[#F5F3EE] dark:bg-[#0D0D10] border border-[#ECE8DF] dark:border-[#1E1E26] p-1.5 shrink-0 flex items-center justify-center overflow-hidden">
+                    <div className="w-24 aspect-[4/3] sm:w-28 rounded-xl bg-[#F5F3EE] dark:bg-[#0D0D10] border border-[#ECE8DF] dark:border-[#1E1E26] shrink-0 overflow-hidden">
                       <img
                         src={product.images[0] || '/assets/images/niapolor-badge.webp'}
                         alt={prodName}
@@ -475,7 +475,7 @@ export const StorefrontView: React.FC = () => {
                         referrerPolicy="no-referrer"
                         onError={handleStoreImageError}
                         onLoad={handleStoreImageLoad}
-                        className="w-full h-full object-contain group-hover:scale-105 transition-transform"
+                        className="w-full h-full object-cover object-center block group-hover:scale-105 transition-transform duration-300"
                       />
                     </div>
 
@@ -505,7 +505,7 @@ export const StorefrontView: React.FC = () => {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2.5 shrink-0">
+                  <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1.5 sm:gap-2.5 shrink-0">
                     <div className="text-end">
                       <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums block leading-none">
                         {product.price.toFixed(3)}
@@ -565,10 +565,10 @@ export const StorefrontView: React.FC = () => {
                   <div
                     key={`${section.id}-${product.id}`}
                     onClick={() => setSelectedProductId(product.id)}
-                    className="w-44 sm:w-52 shrink-0 snap-start bg-white dark:bg-[#131317] rounded-2xl border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/60 p-3 flex flex-col justify-between cursor-pointer group transition-all hover:shadow-lg"
+                    className="w-44 sm:w-52 shrink-0 snap-start bg-white dark:bg-[#131317] rounded-2xl border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/60 overflow-hidden flex flex-col justify-between cursor-pointer group transition-all hover:shadow-lg"
                   >
                     <div>
-                      <div className="aspect-[4/3] w-full bg-[#F5F3EE] dark:bg-[#0D0D10] rounded-xl overflow-hidden p-3 flex items-center justify-center border border-[#ECE8DF] dark:border-[#1E1E26]">
+                      <div className="aspect-[4/3] w-full bg-[#F5F3EE] dark:bg-[#0D0D10] overflow-hidden border-b border-[#ECE8DF] dark:border-[#1E1E26]">
                         <img
                           src={product.images[0] || '/assets/images/niapolor-badge.webp'}
                           alt={prodName}
@@ -576,11 +576,11 @@ export const StorefrontView: React.FC = () => {
                           referrerPolicy="no-referrer"
                           onError={handleStoreImageError}
                           onLoad={handleStoreImageLoad}
-                          className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                          className="w-full h-full object-cover object-center block group-hover:scale-105 transition-transform duration-300"
                         />
                       </div>
 
-                      <div className="pt-2.5 space-y-1">
+                      <div className="px-3 pt-2.5 space-y-1">
                         <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold block truncate">
                           {catLabel}
                         </span>
@@ -593,25 +593,27 @@ export const StorefrontView: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="pt-2 mt-1.5 border-t border-[#ECE8DF] dark:border-[#1E1E26] flex items-center justify-between gap-2">
-                      <div>
-                        <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums block leading-none">
-                          {product.price.toFixed(3)}
-                        </span>
-                        <span className="text-[9px] text-[#FF6B00] font-bold">{t.cart.currency}</span>
+                    <div className="px-3 pb-3">
+                      <div className="pt-2 mt-1.5 border-t border-[#ECE8DF] dark:border-[#1E1E26] flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums block leading-none">
+                            {product.price.toFixed(3)}
+                          </span>
+                          <span className="text-[9px] text-[#FF6B00] font-bold">{t.cart.currency}</span>
+                        </div>
+                        {showQuickAdd && (
+                          <button
+                            type="button"
+                            onClick={(e) => handleQuickAdd(e, product)}
+                            aria-label={t.product.addToCart}
+                            className={`w-11 h-11 rounded-xl flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
+                              isAdded ? 'bg-emerald-600 text-white' : 'bg-[#FF6B00] hover:bg-[#E05E00] text-white'
+                            }`}
+                          >
+                            {isAdded ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+                          </button>
+                        )}
                       </div>
-                      {showQuickAdd && (
-                        <button
-                          type="button"
-                          onClick={(e) => handleQuickAdd(e, product)}
-                          aria-label={t.product.addToCart}
-                          className={`w-11 h-11 rounded-xl flex items-center justify-center transition-all cursor-pointer active:scale-95 ${
-                            isAdded ? 'bg-emerald-600 text-white' : 'bg-[#FF6B00] hover:bg-[#E05E00] text-white'
-                          }`}
-                        >
-                          {isAdded ? <Check className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-                        </button>
-                      )}
                     </div>
                   </div>
                 );
@@ -682,7 +684,7 @@ export const StorefrontView: React.FC = () => {
                   className="w-44 sm:w-56 shrink-0 snap-start bg-white dark:bg-[#131317] rounded-2xl border border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/65 overflow-hidden flex flex-col justify-between cursor-pointer group transition-all duration-200 hover:shadow-xl"
                 >
                   <div>
-                    <div className="relative aspect-[4/3] w-full bg-[#F5F3EE] dark:bg-[#0D0D10] overflow-hidden p-3.5 flex items-center justify-center border-b border-[#ECE8DF] dark:border-[#1E1E26]">
+                    <div className="relative aspect-[4/3] w-full bg-[#F5F3EE] dark:bg-[#0D0D10] overflow-hidden border-b border-[#ECE8DF] dark:border-[#1E1E26]">
                       <img
                         src={product.images[0] || '/assets/images/niapolor-badge.webp'}
                         alt={prodName}
@@ -690,7 +692,7 @@ export const StorefrontView: React.FC = () => {
                         referrerPolicy="no-referrer"
                         onError={handleStoreImageError}
                         onLoad={handleStoreImageLoad}
-                        className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-300"
+                        className="w-full h-full object-cover object-center block group-hover:scale-105 transition-transform duration-300"
                       />
                       {showDiscountBadge && discountPct > 0 && (
                         <span

@@ -213,7 +213,7 @@ export const CompaniesView: React.FC = () => {
                           alt={p.name[language] || 'product'} 
                           referrerPolicy="no-referrer"
                           onError={handleStoreImageError}
-                          className="w-12 h-12 rounded-xl object-cover bg-white shrink-0" 
+                          className="w-24 aspect-[4/3] sm:w-28 rounded-xl object-cover object-center bg-[#F5F3EE] dark:bg-[#0D0D10] shrink-0" 
                         />
                         <div className="overflow-hidden">
                           <p className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">{p.name[language]}</p>

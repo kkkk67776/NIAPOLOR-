@@ -494,7 +494,7 @@ export const CustomerPortal: React.FC = () => {
                       referrerPolicy="no-referrer"
                       onError={handleStoreImageError}
                       onLoad={handleStoreImageLoad}
-                      className="w-16 h-16 rounded-xl object-cover bg-[#F3F1EC] dark:bg-[#18181D] shrink-0"
+                      className="w-24 aspect-[4/3] sm:w-28 rounded-xl object-cover object-center bg-[#F5F3EE] dark:bg-[#0D0D10] shrink-0"
                     />
                     <div className="overflow-hidden">
                       <h4 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">
@@ -874,7 +874,7 @@ export const CustomerPortal: React.FC = () => {
                       referrerPolicy="no-referrer"
                       onError={handleStoreImageError}
                       onLoad={handleStoreImageLoad}
-                      className="w-16 h-16 rounded-xl object-cover bg-[#F3F1EC] dark:bg-[#18181D] shrink-0"
+                      className="w-24 aspect-[4/3] sm:w-28 rounded-xl object-cover object-center bg-[#F5F3EE] dark:bg-[#0D0D10] shrink-0"
                     />
                     <div className="overflow-hidden">
                       <h4 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">

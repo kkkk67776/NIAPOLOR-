@@ -459,13 +459,13 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
                       className="p-3 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#27272E] hover:border-[#FF6B00] flex items-center justify-between gap-3 cursor-pointer group transition-all"
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-12 h-12 rounded-lg bg-[#FAF9F7] dark:bg-[#1C1C22] border border-[#E6E2D8] dark:border-[#27272E] p-1 shrink-0 flex items-center justify-center overflow-hidden">
+                        <div className="w-24 aspect-[4/3] sm:w-28 rounded-xl bg-[#F5F3EE] dark:bg-[#0D0D10] border border-[#E6E2D8] dark:border-[#27272E] shrink-0 overflow-hidden">
                           <img
                             src={product.images[0] || '/assets/images/niapolor-badge.webp'}
                             alt={prodName}
                             referrerPolicy="no-referrer"
                             onError={handleStoreImageError}
-                            className="w-full h-full object-contain"
+                            className="w-full h-full object-cover object-center block"
                           />
                         </div>
                         <div className="min-w-0">
