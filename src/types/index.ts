@@ -2,10 +2,7 @@ export type Language = 'ar' | 'fr' | 'en';
 
 export type OrderStatus = 
   | 'new' 
-  | 'awaiting_seller_confirmation'
-  | 'seller_confirmed'
   | 'under_confirmation' 
-  | 'buyer_confirmed'
   | 'preparing' 
   | 'out_for_delivery' 
   | 'delivered' 
@@ -30,29 +27,6 @@ export interface Review {
 export type SellerType = 'citizen' | 'store' | 'company' | 'distributor';
 export type ProductCondition = 'new' | 'used';
 export type ProductAvailabilityStatus = 'available' | 'out_of_stock' | 'needs_confirmation';
-export type ProductInventoryLocation = 'niapolor_warehouse' | 'original_seller';
-export type DeliveryHandledBy = 'niapolor' | 'seller_coordinated';
-
-export interface PrivateSellerInfo {
-  sellerName: string;
-  sellerPhone: string;
-  governorate: string;
-  delegation?: string;
-  approximateAddress?: string;
-  approvedForListing: boolean;
-  registeredAt?: string;
-  lastAvailabilityConfirmedAt?: string;
-}
-
-export interface ProductDeliveryInfo {
-  deliveryAvailable: boolean;
-  directPickupAvailable: boolean;
-  governorate: string;
-  delegation?: string;
-  deliveryCost?: number;
-  preparationTimeDays?: number;
-  deliveryHandledBy: DeliveryHandledBy;
-}
 
 export interface Product {
   id: string;
@@ -66,7 +40,7 @@ export interface Product {
   companyId: string;
   companyName: string;
   governorate: string; // Tunisian governorate of origin or dispatch
-  delegation?: string; // Tunisian delegation where the product is located
+  delegation?: string;
   images: string[];
   featured?: boolean;
   active: boolean;
@@ -77,16 +51,20 @@ export interface Product {
   rating: number;
   reviewCount: number;
   specs?: { key: MultilingualText; value: MultilingualText }[];
+  // Marketplace / Mediation schema fields (Phase 1)
   sellerType?: SellerType;
-  condition?: ProductCondition;
-  priceNegotiable?: boolean;
+  sellerName?: string;
+  sellerPhone?: string; // private (stripped from public storefront state)
+  sellerAddress?: string; // private (stripped from public storefront state)
+  isApprovedBySeller?: boolean;
+  productCondition?: ProductCondition;
+  isNegotiable?: boolean;
   availabilityStatus?: ProductAvailabilityStatus;
-  inventoryLocation?: ProductInventoryLocation;
-  requiresSellerConfirmation?: boolean;
-  sellerConfirmedQuantity?: number;
-  deliveryInfo?: ProductDeliveryInfo;
-  // Admin-only private seller contact & consent data (stripped from public storefront responses)
-  privateSellerInfo?: PrivateSellerInfo;
+  needsConfirmation?: boolean;
+  deliveryAvailable?: boolean;
+  pickupAvailable?: boolean;
+  deliveryCost?: number;
+  deliveryTime?: string;
 }
 
 export interface CompanyLegalMetadata {
@@ -174,16 +152,6 @@ export interface OrderItem {
   quantity: number;
   totalPrice: number;
   discountApplied?: number;
-  productGovernorate?: string;
-  productDelegation?: string;
-  sellerType?: SellerType;
-  condition?: ProductCondition;
-  priceNegotiable?: boolean;
-  inventoryLocation?: ProductInventoryLocation;
-  requiresSellerConfirmation?: boolean;
-  deliveryInfo?: ProductDeliveryInfo;
-  // Admin-only seller contact snapshot (ALWAYS stripped from public/buyer order responses)
-  privateSellerSnapshot?: PrivateSellerInfo;
 }
 
 export interface CouponRule {

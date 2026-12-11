@@ -22,7 +22,7 @@ import {
 } from './paymentEngine';
 import { removePublicAnnouncementsForProduct } from './notificationEngine';
 import { normalizeProductImageUrl } from '../src/lib/imageUrl';
-import { isValidDelegationForGovernorate, isValidGovernorate, normalizeTunisianPhone } from '../src/data/governorates';
+import { normalizeTunisianPhone } from '../src/data/governorates';
 import {
   INITIAL_OWNER_SETTINGS,
   INITIAL_SITE_SETTINGS,
@@ -32,17 +32,13 @@ import type {
   CategoryItem,
   Company,
   ContactInquiry,
-  DeliveryHandledBy,
   HomepageSectionConfig,
   Language,
   NavigationItemConfig,
   OwnerSettings,
-  PrivateSellerInfo,
   Product,
   ProductAvailabilityStatus,
   ProductCondition,
-  ProductDeliveryInfo,
-  ProductInventoryLocation,
   PromoBanner,
   SellerType,
   SiteConfigRevision,
@@ -381,38 +377,21 @@ export async function syncStoreStateIfStale(
 
 const VALID_SELLER_TYPES = new Set<SellerType>(['citizen', 'store', 'company', 'distributor']);
 const VALID_PRODUCT_CONDITIONS = new Set<ProductCondition>(['new', 'used']);
-const VALID_AVAILABILITY_STATUSES = new Set<ProductAvailabilityStatus>(['available', 'out_of_stock', 'needs_confirmation']);
-const VALID_INVENTORY_LOCATIONS = new Set<ProductInventoryLocation>(['niapolor_warehouse', 'original_seller']);
-const VALID_DELIVERY_HANDLERS = new Set<DeliveryHandledBy>(['niapolor', 'seller_coordinated']);
+const VALID_AVAILABILITY_STATUSES = new Set<ProductAvailabilityStatus>([
+  'available',
+  'out_of_stock',
+  'needs_confirmation',
+]);
 
 export function sanitizeProductForPublic(product: Product): Product {
-  const { privateSellerInfo: _omitPrivateSeller, ...publicProduct } = product;
-  if (publicProduct.sellerType === 'citizen') {
-    const rawCompName = (publicProduct.companyName || '').trim();
-    const privName = (product.privateSellerInfo?.sellerName || '').trim();
-    const privPhone = (product.privateSellerInfo?.sellerPhone || '').trim();
-    if (!rawCompName || (privName && rawCompName === privName) || (privPhone && rawCompName === privPhone)) {
-      publicProduct.companyName = 'وساطة NIAPOLOR الموثوقة';
-    }
-    if (!publicProduct.companyId) {
-      publicProduct.companyId = 'niapolor_citizen_mediation';
-    }
-  }
+  const { sellerPhone: _omitSellerPhone, sellerAddress: _omitSellerAddress, ...publicProduct } = product;
   return publicProduct;
 }
 
 export function getPublicStoreState() {
   const { configHistory: _omitHistory, ...publicSiteSettings } = storeDb.siteSettings || ({} as SiteSettings);
-  const publicProducts = storeDb.products
-    .filter((p) => {
-      if (p?.sellerType === 'citizen' && p.privateSellerInfo?.approvedForListing !== true) {
-        return false;
-      }
-      return true;
-    })
-    .map(sanitizeProductForPublic);
   return {
-    products: publicProducts,
+    products: storeDb.products.map(sanitizeProductForPublic),
     companies: storeDb.companies,
     categories: storeDb.categories,
     banners: storeDb.banners,
@@ -489,35 +468,44 @@ function validateStorePatchSecurity(
       }
       p.images = normalizedImages;
 
-      // Validate sellerType & brokerage fields when supplied (preserving legacy products untouched)
       if (p.sellerType !== undefined && !VALID_SELLER_TYPES.has(p.sellerType)) {
         return { ok: false, error: `نوع البائع للمنتج (${p.id}) غير صالح.` };
       }
-      if (p.condition !== undefined && !VALID_PRODUCT_CONDITIONS.has(p.condition)) {
+      if (p.productCondition !== undefined && !VALID_PRODUCT_CONDITIONS.has(p.productCondition)) {
         return { ok: false, error: `حالة المنتج (${p.id}) غير صالحة.` };
       }
       if (p.availabilityStatus !== undefined && !VALID_AVAILABILITY_STATUSES.has(p.availabilityStatus)) {
         return { ok: false, error: `حالة توفر المنتج (${p.id}) غير صالحة.` };
       }
-      if (p.inventoryLocation !== undefined && !VALID_INVENTORY_LOCATIONS.has(p.inventoryLocation)) {
-        return { ok: false, error: `موقع مخزون المنتج (${p.id}) غير صالح.` };
+      if (
+        p.deliveryCost !== undefined &&
+        (typeof p.deliveryCost !== 'number' || !Number.isFinite(p.deliveryCost) || p.deliveryCost < 0)
+      ) {
+        return { ok: false, error: `تكلفة التوصيل للمنتج (${p.id}) غير صالحة.` };
       }
-      if (p.sellerType === 'citizen' && p.privateSellerInfo) {
-        const cleanSellerName = String(p.privateSellerInfo.sellerName || '').trim();
-        const cleanSellerPhone = String(p.privateSellerInfo.sellerPhone || '').trim();
-        const sellerGov = String(p.privateSellerInfo.governorate || p.governorate || '').trim();
-        if (!cleanSellerName) {
-          return { ok: false, error: `يرجى إدخال اسم صاحب المنتج للمواطن البائع (${p.id}).` };
+      const optStringFields = [
+        p.sellerName,
+        p.sellerPhone,
+        p.governorate,
+        p.delegation,
+        p.sellerAddress,
+        p.deliveryTime,
+      ];
+      for (const strField of optStringFields) {
+        if (strField !== undefined && typeof strField !== 'string') {
+          return { ok: false, error: `أحد الحقول النصية للبائع في المنتج (${p.id}) غير صالح.` };
         }
-        if (!cleanSellerPhone || !normalizeTunisianPhone(cleanSellerPhone).valid) {
-          return { ok: false, error: `يرجى إدخال رقم هاتف تونسي صحيح لصاحب المنتج (${p.id}).` };
-        }
-        if (!sellerGov || !isValidGovernorate(sellerGov)) {
-          return { ok: false, error: `يرجى اختيار ولاية تونسية صحيحة لصاحب المنتج (${p.id}).` };
-        }
-        const sellerDel = String(p.privateSellerInfo.delegation || '').trim();
-        if (sellerDel && !isValidDelegationForGovernorate(sellerGov, sellerDel)) {
-          return { ok: false, error: `المعتمدية المختارة (${sellerDel}) غير تابعة للولاية المحددة.` };
+      }
+      const optBoolFields = [
+        p.isApprovedBySeller,
+        p.isNegotiable,
+        p.needsConfirmation,
+        p.deliveryAvailable,
+        p.pickupAvailable,
+      ];
+      for (const boolField of optBoolFields) {
+        if (boolField !== undefined && typeof boolField !== 'boolean') {
+          return { ok: false, error: `أحد الحقول المنطقية للبائع في المنتج (${p.id}) غير صالح.` };
         }
       }
     }
@@ -652,123 +640,98 @@ export async function updateAdminStoreState(
 
   if (Array.isArray(patch.products)) {
     next.products = patch.products.map((p) => {
-      const sellerType: SellerType | undefined =
-        p.sellerType && VALID_SELLER_TYPES.has(p.sellerType) ? p.sellerType : undefined;
-      const cleanGov = typeof p.governorate === 'string' && p.governorate.trim() ? p.governorate.trim().slice(0, 60) : 'tunis';
+      const cleanGov =
+        typeof p.governorate === 'string' && p.governorate.trim()
+          ? p.governorate.trim().slice(0, 60)
+          : 'tunis';
       const cleanDel =
-        typeof p.delegation === 'string' && p.delegation.trim() ? p.delegation.trim().slice(0, 80) : undefined;
+        typeof p.delegation === 'string' && p.delegation.trim()
+          ? p.delegation.trim().slice(0, 80)
+          : undefined;
+      const cleanSellerName =
+        typeof p.sellerName === 'string' && p.sellerName.trim()
+          ? p.sellerName.trim().slice(0, 140)
+          : undefined;
+      const rawSellerPhone =
+        typeof p.sellerPhone === 'string' && p.sellerPhone.trim()
+          ? p.sellerPhone.trim().slice(0, 40)
+          : undefined;
+      const phoneNorm = rawSellerPhone ? normalizeTunisianPhone(rawSellerPhone) : null;
+      const cleanSellerPhone = rawSellerPhone
+        ? phoneNorm?.valid
+          ? phoneNorm.normalized
+          : rawSellerPhone
+        : undefined;
+      const cleanSellerAddress =
+        typeof p.sellerAddress === 'string' && p.sellerAddress.trim()
+          ? p.sellerAddress.trim().slice(0, 240)
+          : undefined;
+      const cleanDeliveryTime =
+        typeof p.deliveryTime === 'string' && p.deliveryTime.trim()
+          ? p.deliveryTime.trim().slice(0, 120)
+          : undefined;
+      const sellerType =
+        p.sellerType && VALID_SELLER_TYPES.has(p.sellerType) ? p.sellerType : undefined;
+      const productCondition =
+        p.productCondition && VALID_PRODUCT_CONDITIONS.has(p.productCondition)
+          ? p.productCondition
+          : undefined;
+      const availabilityStatus =
+        p.availabilityStatus && VALID_AVAILABILITY_STATUSES.has(p.availabilityStatus)
+          ? p.availabilityStatus
+          : undefined;
+      const deliveryCost =
+        typeof p.deliveryCost === 'number' && Number.isFinite(p.deliveryCost) && p.deliveryCost >= 0
+          ? Math.round(p.deliveryCost * 1000) / 1000
+          : undefined;
 
-      let cleanPrivateSeller: PrivateSellerInfo | undefined;
-      if (p.privateSellerInfo && typeof p.privateSellerInfo === 'object') {
-        const ps = p.privateSellerInfo;
-        const phoneStr = typeof ps.sellerPhone === 'string' ? ps.sellerPhone.trim().slice(0, 40) : '';
-        const phoneNorm = phoneStr ? normalizeTunisianPhone(phoneStr) : null;
-        const sellerGov =
-          typeof ps.governorate === 'string' && ps.governorate.trim()
-            ? ps.governorate.trim().slice(0, 60)
-            : cleanGov;
-        cleanPrivateSeller = {
-          sellerName: typeof ps.sellerName === 'string' ? ps.sellerName.trim().slice(0, 140) : '',
-          sellerPhone: phoneNorm?.valid ? phoneNorm.normalized : phoneStr,
-          governorate: sellerGov,
-          ...(typeof ps.delegation === 'string' && ps.delegation.trim()
-            ? { delegation: ps.delegation.trim().slice(0, 80) }
-            : {}),
-          ...(typeof ps.approximateAddress === 'string' && ps.approximateAddress.trim()
-            ? { approximateAddress: ps.approximateAddress.trim().slice(0, 220) }
-            : {}),
-          approvedForListing: ps.approvedForListing === true,
-          ...(typeof ps.registeredAt === 'string' && ps.registeredAt.trim()
-            ? { registeredAt: ps.registeredAt.trim().slice(0, 32) }
-            : {}),
-          ...(typeof ps.lastAvailabilityConfirmedAt === 'string' && ps.lastAvailabilityConfirmedAt.trim()
-            ? { lastAvailabilityConfirmedAt: ps.lastAvailabilityConfirmedAt.trim().slice(0, 32) }
-            : {}),
-        };
-      }
-
-      let cleanDeliveryInfo: ProductDeliveryInfo | undefined;
-      if (p.deliveryInfo && typeof p.deliveryInfo === 'object') {
-        const di = p.deliveryInfo;
-        const rawCost = Number(di.deliveryCost);
-        const rawPrep = Number(di.preparationTimeDays);
-        cleanDeliveryInfo = {
-          deliveryAvailable: di.deliveryAvailable !== false,
-          directPickupAvailable: di.directPickupAvailable === true,
-          governorate:
-            typeof di.governorate === 'string' && di.governorate.trim()
-              ? di.governorate.trim().slice(0, 60)
-              : cleanGov,
-          ...(typeof di.delegation === 'string' && di.delegation.trim()
-            ? { delegation: di.delegation.trim().slice(0, 80) }
-            : cleanDel
-            ? { delegation: cleanDel }
-            : {}),
-          ...(di.deliveryCost !== undefined && Number.isFinite(rawCost) && rawCost >= 0
-            ? { deliveryCost: Math.round(rawCost * 1000) / 1000 }
-            : {}),
-          ...(di.preparationTimeDays !== undefined && Number.isFinite(rawPrep) && rawPrep >= 0
-            ? { preparationTimeDays: Math.round(rawPrep) }
-            : {}),
-          deliveryHandledBy:
-            di.deliveryHandledBy && VALID_DELIVERY_HANDLERS.has(di.deliveryHandledBy)
-              ? di.deliveryHandledBy
-              : sellerType === 'citizen'
-              ? 'seller_coordinated'
-              : 'niapolor',
-        };
-      }
-
-      const normalizedProd: Product = {
+      const normalized: Product = {
         ...p,
         governorate: cleanGov,
-        ...(cleanDel ? { delegation: cleanDel } : {}),
-        ...(sellerType ? { sellerType } : {}),
-        ...(p.condition && VALID_PRODUCT_CONDITIONS.has(p.condition) ? { condition: p.condition } : {}),
-        ...(typeof p.priceNegotiable === 'boolean' ? { priceNegotiable: p.priceNegotiable } : {}),
-        ...(p.availabilityStatus && VALID_AVAILABILITY_STATUSES.has(p.availabilityStatus)
-          ? { availabilityStatus: p.availabilityStatus }
-          : {}),
-        ...(p.inventoryLocation && VALID_INVENTORY_LOCATIONS.has(p.inventoryLocation)
-          ? { inventoryLocation: p.inventoryLocation }
-          : sellerType === 'citizen'
-          ? { inventoryLocation: 'original_seller' }
-          : {}),
-        ...(typeof p.requiresSellerConfirmation === 'boolean'
-          ? { requiresSellerConfirmation: p.requiresSellerConfirmation }
-          : sellerType === 'citizen'
-          ? { requiresSellerConfirmation: true }
-          : {}),
-        ...(typeof p.sellerConfirmedQuantity === 'number' && Number.isFinite(p.sellerConfirmedQuantity)
-          ? { sellerConfirmedQuantity: Math.max(0, Math.floor(p.sellerConfirmedQuantity)) }
-          : {}),
-        ...(cleanDeliveryInfo ? { deliveryInfo: cleanDeliveryInfo } : {}),
-        ...(cleanPrivateSeller ? { privateSellerInfo: cleanPrivateSeller } : {}),
       };
+      if (cleanDel) normalized.delegation = cleanDel;
+      else delete normalized.delegation;
 
-      // Citizen privacy & consent enforcement:
-      // 1) Never publish a citizen product unless owner explicitly consented (approvedForListing === true)
-      // 2) Never expose citizen's personal name or phone via public companyName field
-      if (normalizedProd.sellerType === 'citizen') {
-        if (normalizedProd.privateSellerInfo?.approvedForListing !== true) {
-          normalizedProd.active = false;
-        }
-        const privName = normalizedProd.privateSellerInfo?.sellerName?.trim() || '';
-        const privPhone = normalizedProd.privateSellerInfo?.sellerPhone?.trim() || '';
-        if (
-          !normalizedProd.companyName ||
-          !normalizedProd.companyName.trim() ||
-          (privName && normalizedProd.companyName.trim() === privName) ||
-          (privPhone && normalizedProd.companyName.trim() === privPhone)
-        ) {
-          normalizedProd.companyName = 'وساطة NIAPOLOR الموثوقة';
-        }
-        if (!normalizedProd.companyId) {
-          normalizedProd.companyId = 'niapolor_citizen_mediation';
-        }
-      }
+      if (sellerType) normalized.sellerType = sellerType;
+      else delete normalized.sellerType;
 
-      return normalizedProd;
+      if (cleanSellerName) normalized.sellerName = cleanSellerName;
+      else delete normalized.sellerName;
+
+      if (cleanSellerPhone) normalized.sellerPhone = cleanSellerPhone;
+      else delete normalized.sellerPhone;
+
+      if (cleanSellerAddress) normalized.sellerAddress = cleanSellerAddress;
+      else delete normalized.sellerAddress;
+
+      if (typeof p.isApprovedBySeller === 'boolean') normalized.isApprovedBySeller = p.isApprovedBySeller;
+      else delete normalized.isApprovedBySeller;
+
+      if (productCondition) normalized.productCondition = productCondition;
+      else delete normalized.productCondition;
+
+      if (typeof p.isNegotiable === 'boolean') normalized.isNegotiable = p.isNegotiable;
+      else delete normalized.isNegotiable;
+
+      if (availabilityStatus) normalized.availabilityStatus = availabilityStatus;
+      else delete normalized.availabilityStatus;
+
+      if (typeof p.needsConfirmation === 'boolean') normalized.needsConfirmation = p.needsConfirmation;
+      else delete normalized.needsConfirmation;
+
+      if (typeof p.deliveryAvailable === 'boolean') normalized.deliveryAvailable = p.deliveryAvailable;
+      else delete normalized.deliveryAvailable;
+
+      if (typeof p.pickupAvailable === 'boolean') normalized.pickupAvailable = p.pickupAvailable;
+      else delete normalized.pickupAvailable;
+
+      if (deliveryCost !== undefined) normalized.deliveryCost = deliveryCost;
+      else delete normalized.deliveryCost;
+
+      if (cleanDeliveryTime) normalized.deliveryTime = cleanDeliveryTime;
+      else delete normalized.deliveryTime;
+
+      return normalized;
     });
   }
   if (Array.isArray(patch.companies)) {

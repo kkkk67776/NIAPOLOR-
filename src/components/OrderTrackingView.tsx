@@ -225,13 +225,6 @@ export const OrderTrackingView: React.FC = () => {
 
   const getStatusIndex = (status: OrderStatus) => {
     if (status === 'cancelled') return -1;
-    if (
-      status === 'awaiting_seller_confirmation' ||
-      status === 'seller_confirmed' ||
-      status === 'buyer_confirmed'
-    ) {
-      return 1;
-    }
     return statusSteps.findIndex((s) => s.key === status);
   };
 

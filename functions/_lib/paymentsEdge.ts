@@ -14,7 +14,10 @@ import type {
   PaymentTransaction,
   PosteCcpTransferDetails,
   Product,
+  ProductAvailabilityStatus,
+  ProductCondition,
   RefundRequest,
+  SellerType,
   SupportTransaction,
   TransferProof,
   VendorLedgerEntry,
@@ -83,6 +86,17 @@ interface ProductCatalogEntry {
   companyId: string;
   companyName: string;
   active: boolean;
+  sellerType?: SellerType;
+  governorate?: string;
+  delegation?: string;
+  productCondition?: ProductCondition;
+  isNegotiable?: boolean;
+  availabilityStatus?: ProductAvailabilityStatus;
+  needsConfirmation?: boolean;
+  deliveryAvailable?: boolean;
+  pickupAvailable?: boolean;
+  deliveryCost?: number;
+  deliveryTime?: string;
 }
 
 interface PaymentSystemDatabase {
@@ -1408,6 +1422,17 @@ export async function syncEdgeCatalogSnapshot(
     companyId?: string;
     companyName?: string;
     active?: boolean;
+    sellerType?: SellerType;
+    governorate?: string;
+    delegation?: string;
+    productCondition?: ProductCondition;
+    isNegotiable?: boolean;
+    availabilityStatus?: ProductAvailabilityStatus;
+    needsConfirmation?: boolean;
+    deliveryAvailable?: boolean;
+    pickupAvailable?: boolean;
+    deliveryCost?: number;
+    deliveryTime?: string;
   }>,
   options?: { replaceAll?: boolean }
 ): Promise<{ ok: boolean; statusCode?: number; error?: string }> {
@@ -1438,6 +1463,41 @@ export async function syncEdgeCatalogSnapshot(
           companyId: p.companyId || existing?.companyId || 'comp_echox',
           companyName: p.companyName || existing?.companyName || 'NIAPOLOR Distribution Tunisie',
           active: p.active !== false,
+          ...(p.sellerType || existing?.sellerType ? { sellerType: p.sellerType || existing?.sellerType } : {}),
+          ...(p.governorate || existing?.governorate ? { governorate: p.governorate || existing?.governorate } : {}),
+          ...(p.delegation || existing?.delegation ? { delegation: p.delegation || existing?.delegation } : {}),
+          ...(p.productCondition || existing?.productCondition
+            ? { productCondition: p.productCondition || existing?.productCondition }
+            : {}),
+          ...(typeof p.isNegotiable === 'boolean'
+            ? { isNegotiable: p.isNegotiable }
+            : typeof existing?.isNegotiable === 'boolean'
+            ? { isNegotiable: existing.isNegotiable }
+            : {}),
+          ...(p.availabilityStatus || existing?.availabilityStatus
+            ? { availabilityStatus: p.availabilityStatus || existing?.availabilityStatus }
+            : {}),
+          ...(typeof p.needsConfirmation === 'boolean'
+            ? { needsConfirmation: p.needsConfirmation }
+            : typeof existing?.needsConfirmation === 'boolean'
+            ? { needsConfirmation: existing.needsConfirmation }
+            : {}),
+          ...(typeof p.deliveryAvailable === 'boolean'
+            ? { deliveryAvailable: p.deliveryAvailable }
+            : typeof existing?.deliveryAvailable === 'boolean'
+            ? { deliveryAvailable: existing.deliveryAvailable }
+            : {}),
+          ...(typeof p.pickupAvailable === 'boolean'
+            ? { pickupAvailable: p.pickupAvailable }
+            : typeof existing?.pickupAvailable === 'boolean'
+            ? { pickupAvailable: existing.pickupAvailable }
+            : {}),
+          ...(typeof p.deliveryCost === 'number' && Number.isFinite(p.deliveryCost) && p.deliveryCost >= 0
+            ? { deliveryCost: round3(p.deliveryCost) }
+            : typeof existing?.deliveryCost === 'number'
+            ? { deliveryCost: existing.deliveryCost }
+            : {}),
+          ...(p.deliveryTime || existing?.deliveryTime ? { deliveryTime: p.deliveryTime || existing?.deliveryTime } : {}),
         };
       }
       if (options?.replaceAll) {

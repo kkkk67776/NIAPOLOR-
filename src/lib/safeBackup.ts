@@ -261,23 +261,6 @@ export interface SanitizedProduct {
   videoUrl?: string;
   freeDeliveryThreshold?: number;
   specs?: Array<{ key: MultilingualText; value: MultilingualText }>;
-  sellerType?: string;
-  delegation?: string;
-  condition?: string;
-  priceNegotiable?: boolean;
-  availabilityStatus?: string;
-  inventoryLocation?: string;
-  requiresSellerConfirmation?: boolean;
-  sellerConfirmedQuantity?: number;
-  deliveryInfo?: {
-    deliveryAvailable: boolean;
-    directPickupAvailable: boolean;
-    governorate: string;
-    delegation?: string;
-    deliveryCost?: number;
-    preparationTimeDays?: number;
-    deliveryHandledBy: string;
-  };
 }
 
 export interface SanitizedLegacyMasterProduct {
@@ -903,17 +886,8 @@ const PRODUCT_ALLOWED_KEYS = new Set<string>([
   'rating',
   'reviewCount',
   'specs',
-  'sellerType',
-  'delegation',
-  'condition',
-  'priceNegotiable',
-  'availabilityStatus',
-  'inventoryLocation',
-  'requiresSellerConfirmation',
-  'sellerConfirmedQuantity',
-  'deliveryInfo',
 ]);
-const PRODUCT_POLICY_EXCLUDED_KEYS = new Set<string>(['reviews', 'privateSellerInfo']);
+const PRODUCT_POLICY_EXCLUDED_KEYS = new Set<string>(['reviews']);
 
 const LEGACY_MASTER_PRODUCT_ALLOWED_KEYS = new Set<string>([
   'id',
@@ -1082,81 +1056,6 @@ export function sanitizeProducts(
         };
       });
     }
-    if (item.sellerType !== undefined) {
-      clean.sellerType = requireCleanString(item.sellerType, `${pCtx}.sellerType`, limits, false);
-    }
-    if (item.delegation !== undefined) {
-      clean.delegation = requireCleanString(item.delegation, `${pCtx}.delegation`, limits, true);
-    }
-    if (item.condition !== undefined) {
-      clean.condition = requireCleanString(item.condition, `${pCtx}.condition`, limits, false);
-    }
-    if (item.priceNegotiable !== undefined) {
-      clean.priceNegotiable = requireBoolean(item.priceNegotiable, `${pCtx}.priceNegotiable`);
-    }
-    if (item.availabilityStatus !== undefined) {
-      clean.availabilityStatus = requireCleanString(
-        item.availabilityStatus,
-        `${pCtx}.availabilityStatus`,
-        limits,
-        false
-      );
-    }
-    if (item.inventoryLocation !== undefined) {
-      clean.inventoryLocation = requireCleanString(
-        item.inventoryLocation,
-        `${pCtx}.inventoryLocation`,
-        limits,
-        false
-      );
-    }
-    if (item.requiresSellerConfirmation !== undefined) {
-      clean.requiresSellerConfirmation = requireBoolean(
-        item.requiresSellerConfirmation,
-        `${pCtx}.requiresSellerConfirmation`
-      );
-    }
-    if (item.sellerConfirmedQuantity !== undefined) {
-      clean.sellerConfirmedQuantity = requireFiniteNumber(
-        item.sellerConfirmedQuantity,
-        `${pCtx}.sellerConfirmedQuantity`,
-        0
-      );
-    }
-    if (item.deliveryInfo !== undefined) {
-      assert(isPlainObject(item.deliveryInfo), 'INVALID_RECORD', `Invalid deliveryInfo at ${pCtx}.deliveryInfo`);
-      const di = item.deliveryInfo;
-      clean.deliveryInfo = {
-        deliveryAvailable: requireBoolean(di.deliveryAvailable, `${pCtx}.deliveryInfo.deliveryAvailable`),
-        directPickupAvailable: requireBoolean(
-          di.directPickupAvailable,
-          `${pCtx}.deliveryInfo.directPickupAvailable`
-        ),
-        governorate: requireCleanString(di.governorate, `${pCtx}.deliveryInfo.governorate`, limits, false),
-        ...(di.delegation !== undefined
-          ? { delegation: requireCleanString(di.delegation, `${pCtx}.deliveryInfo.delegation`, limits, true) }
-          : {}),
-        ...(di.deliveryCost !== undefined
-          ? { deliveryCost: requireFiniteNumber(di.deliveryCost, `${pCtx}.deliveryInfo.deliveryCost`, 0) }
-          : {}),
-        ...(di.preparationTimeDays !== undefined
-          ? {
-              preparationTimeDays: requireFiniteNumber(
-                di.preparationTimeDays,
-                `${pCtx}.deliveryInfo.preparationTimeDays`,
-                0
-              ),
-            }
-          : {}),
-        deliveryHandledBy: requireCleanString(
-          di.deliveryHandledBy,
-          `${pCtx}.deliveryInfo.deliveryHandledBy`,
-          limits,
-          false
-        ),
-      };
-    }
-
     return clean;
   });
 

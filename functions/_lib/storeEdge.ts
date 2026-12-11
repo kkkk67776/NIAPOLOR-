@@ -10,7 +10,10 @@ import type {
   HomepageSectionConfig,
   OwnerSettings,
   Product,
+  ProductAvailabilityStatus,
+  ProductCondition,
   PromoBanner,
+  SellerType,
   SiteSettings,
 } from '../../src/types/index';
 import {
@@ -119,6 +122,19 @@ export async function getEdgeActiveProductIds(env: EdgeEnv): Promise<string[] | 
   return ids.length > 0 ? ids : null;
 }
 
+const VALID_EDGE_SELLER_TYPES = new Set<SellerType>(['citizen', 'store', 'company', 'distributor']);
+const VALID_EDGE_PRODUCT_CONDITIONS = new Set<ProductCondition>(['new', 'used']);
+const VALID_EDGE_AVAILABILITY_STATUSES = new Set<ProductAvailabilityStatus>([
+  'available',
+  'out_of_stock',
+  'needs_confirmation',
+]);
+
+function sanitizeEdgeProductForPublic(product: Product): Product {
+  const { sellerPhone: _omitSellerPhone, sellerAddress: _omitSellerAddress, ...publicProduct } = product;
+  return publicProduct;
+}
+
 export async function handleEdgeStoreRoute(
   request: Request,
   env: EdgeEnv,
@@ -136,7 +152,7 @@ export async function handleEdgeStoreRoute(
     const { configHistory: _omit, ...publicSiteSettings } = db.siteSettings;
     return jsonResponse({
       success: true,
-      products: db.products,
+      products: db.products.map(sanitizeEdgeProductForPublic),
       companies: db.companies,
       categories: db.categories,
       banners: db.banners,
@@ -215,6 +231,21 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
           }
         }
       }
+      if (p.sellerType !== undefined && !VALID_EDGE_SELLER_TYPES.has(p.sellerType)) {
+        return { ok: false, error: `نوع البائع غير صالح للمنتج ${p.id || ''}.` };
+      }
+      if (p.productCondition !== undefined && !VALID_EDGE_PRODUCT_CONDITIONS.has(p.productCondition)) {
+        return { ok: false, error: `حالة المنتج غير صالحة للمنتج ${p.id || ''}.` };
+      }
+      if (p.availabilityStatus !== undefined && !VALID_EDGE_AVAILABILITY_STATUSES.has(p.availabilityStatus)) {
+        return { ok: false, error: `حالة التوفر غير صالحة للمنتج ${p.id || ''}.` };
+      }
+      if (
+        p.deliveryCost !== undefined &&
+        (typeof p.deliveryCost !== 'number' || !Number.isFinite(p.deliveryCost) || p.deliveryCost < 0)
+      ) {
+        return { ok: false, error: `تكلفة التوصيل غير صالحة للمنتج ${p.id || ''}.` };
+      }
     }
   }
   if (Array.isArray(patch.companies)) {
@@ -281,7 +312,96 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
           ...current,
           updatedAt: new Date().toISOString(),
         };
-        if (Array.isArray(patch.products)) next.products = patch.products;
+        if (Array.isArray(patch.products)) {
+          next.products = patch.products.map((p) => {
+            const cleanGov =
+              typeof p.governorate === 'string' && p.governorate.trim()
+                ? p.governorate.trim().slice(0, 60)
+                : 'tunis';
+            const cleanDel =
+              typeof p.delegation === 'string' && p.delegation.trim()
+                ? p.delegation.trim().slice(0, 80)
+                : undefined;
+            const cleanSellerName =
+              typeof p.sellerName === 'string' && p.sellerName.trim()
+                ? p.sellerName.trim().slice(0, 140)
+                : undefined;
+            const cleanSellerPhone =
+              typeof p.sellerPhone === 'string' && p.sellerPhone.trim()
+                ? p.sellerPhone.trim().slice(0, 40)
+                : undefined;
+            const cleanSellerAddress =
+              typeof p.sellerAddress === 'string' && p.sellerAddress.trim()
+                ? p.sellerAddress.trim().slice(0, 240)
+                : undefined;
+            const cleanDeliveryTime =
+              typeof p.deliveryTime === 'string' && p.deliveryTime.trim()
+                ? p.deliveryTime.trim().slice(0, 120)
+                : undefined;
+            const sellerType =
+              p.sellerType && VALID_EDGE_SELLER_TYPES.has(p.sellerType) ? p.sellerType : undefined;
+            const productCondition =
+              p.productCondition && VALID_EDGE_PRODUCT_CONDITIONS.has(p.productCondition)
+                ? p.productCondition
+                : undefined;
+            const availabilityStatus =
+              p.availabilityStatus && VALID_EDGE_AVAILABILITY_STATUSES.has(p.availabilityStatus)
+                ? p.availabilityStatus
+                : undefined;
+            const deliveryCost =
+              typeof p.deliveryCost === 'number' && Number.isFinite(p.deliveryCost) && p.deliveryCost >= 0
+                ? Math.round(p.deliveryCost * 1000) / 1000
+                : undefined;
+
+            const normalized: Product = {
+              ...p,
+              governorate: cleanGov,
+            };
+            if (cleanDel) normalized.delegation = cleanDel;
+            else delete normalized.delegation;
+
+            if (sellerType) normalized.sellerType = sellerType;
+            else delete normalized.sellerType;
+
+            if (cleanSellerName) normalized.sellerName = cleanSellerName;
+            else delete normalized.sellerName;
+
+            if (cleanSellerPhone) normalized.sellerPhone = cleanSellerPhone;
+            else delete normalized.sellerPhone;
+
+            if (cleanSellerAddress) normalized.sellerAddress = cleanSellerAddress;
+            else delete normalized.sellerAddress;
+
+            if (typeof p.isApprovedBySeller === 'boolean') normalized.isApprovedBySeller = p.isApprovedBySeller;
+            else delete normalized.isApprovedBySeller;
+
+            if (productCondition) normalized.productCondition = productCondition;
+            else delete normalized.productCondition;
+
+            if (typeof p.isNegotiable === 'boolean') normalized.isNegotiable = p.isNegotiable;
+            else delete normalized.isNegotiable;
+
+            if (availabilityStatus) normalized.availabilityStatus = availabilityStatus;
+            else delete normalized.availabilityStatus;
+
+            if (typeof p.needsConfirmation === 'boolean') normalized.needsConfirmation = p.needsConfirmation;
+            else delete normalized.needsConfirmation;
+
+            if (typeof p.deliveryAvailable === 'boolean') normalized.deliveryAvailable = p.deliveryAvailable;
+            else delete normalized.deliveryAvailable;
+
+            if (typeof p.pickupAvailable === 'boolean') normalized.pickupAvailable = p.pickupAvailable;
+            else delete normalized.pickupAvailable;
+
+            if (deliveryCost !== undefined) normalized.deliveryCost = deliveryCost;
+            else delete normalized.deliveryCost;
+
+            if (cleanDeliveryTime) normalized.deliveryTime = cleanDeliveryTime;
+            else delete normalized.deliveryTime;
+
+            return normalized;
+          });
+        }
         if (Array.isArray(patch.companies)) next.companies = patch.companies;
         if (Array.isArray(patch.categories) && patch.categories.length > 0) {
           const seenCatIds = new Set<string>();

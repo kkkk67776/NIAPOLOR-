@@ -290,11 +290,8 @@ export const translations = {
 
     orderStatus: {
       new: 'طلب جديد (بانتظار المراجعة)',
-      awaiting_seller_confirmation: 'بانتظار تأكيد البائع',
-      seller_confirmed: 'تم تأكيد توفر المنتج',
       under_confirmation: 'قيد التأكيد الهاتفي',
-      buyer_confirmed: 'تم تأكيد الطلب مع المشتري',
-      preparing: 'قيد التنسيق والتوصيل',
+      preparing: 'قيد التحضير والتغليف',
       out_for_delivery: 'خرج للتوصيل مع الساعي',
       delivered: 'تم التسليم بنجاح',
       cancelled: 'تم إلغاء الطلب',
@@ -1137,11 +1134,8 @@ export const translations = {
 
     orderStatus: {
       new: 'Nouvelle (En attente de revue)',
-      awaiting_seller_confirmation: 'En attente de confirmation du vendeur',
-      seller_confirmed: 'Disponibilité confirmée par le vendeur',
       under_confirmation: 'En cours de confirmation téléphonique',
-      buyer_confirmed: 'Commande confirmée avec l’acheteur',
-      preparing: 'En cours de coordination et préparation',
+      preparing: 'En cours de préparation',
       out_for_delivery: 'Remise au transporteur / En livraison',
       delivered: 'Livrée avec succès',
       cancelled: 'Annulée',
@@ -1984,11 +1978,8 @@ export const translations = {
 
     orderStatus: {
       new: 'New (Pending Review)',
-      awaiting_seller_confirmation: 'Awaiting Seller Confirmation',
-      seller_confirmed: 'Product Availability Confirmed',
       under_confirmation: 'Phone Confirmation in Progress',
-      buyer_confirmed: 'Confirmed with Buyer',
-      preparing: 'Coordinating & Preparing',
+      preparing: 'Preparing & Packing',
       out_for_delivery: 'Out for Delivery with Courier',
       delivered: 'Successfully Delivered',
       cancelled: 'Cancelled',

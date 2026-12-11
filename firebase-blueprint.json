@@ -115,6 +115,50 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["schemaVersion", "ownerEmail", "ownerIdentityInitialized", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Catalog product stored inside echox_system_state/echox_storefront_state supporting store, company, distributor, and citizen mediation sellers",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique product identifier" },
+        "sku": { "type": "string", "maxLength": 64, "description": "Stock keeping unit" },
+        "category": { "type": "string", "maxLength": 80, "description": "Category identifier" },
+        "price": { "type": "number", "description": "Unit price in TND" },
+        "originalPrice": { "type": "number", "description": "Original pre-discount price in TND" },
+        "stock": { "type": "number", "description": "Available quantity" },
+        "companyId": { "type": "string", "maxLength": 80, "description": "Seller company or partner ID" },
+        "companyName": { "type": "string", "maxLength": 140, "description": "Public seller or partner label" },
+        "governorate": { "type": "string", "maxLength": 60, "description": "Tunisian governorate ID" },
+        "delegation": { "type": "string", "maxLength": 80, "description": "Tunisian delegation" },
+        "active": { "type": "boolean", "description": "Whether listing is active" },
+        "sellerType": {
+          "type": "string",
+          "enum": ["citizen", "store", "company", "distributor"],
+          "description": "Seller entity classification"
+        },
+        "sellerName": { "type": "string", "maxLength": 140, "description": "Seller display or owner name" },
+        "sellerPhone": { "type": "string", "maxLength": 40, "description": "Private seller phone number (admin-only)" },
+        "sellerAddress": { "type": "string", "maxLength": 240, "description": "Private seller address details (admin-only)" },
+        "isApprovedBySeller": { "type": "boolean", "description": "Explicit seller approval for listing" },
+        "productCondition": {
+          "type": "string",
+          "enum": ["new", "used"],
+          "description": "Physical condition of product"
+        },
+        "isNegotiable": { "type": "boolean", "description": "Whether price is open to negotiation" },
+        "availabilityStatus": {
+          "type": "string",
+          "enum": ["available", "out_of_stock", "needs_confirmation"],
+          "description": "Operational availability state"
+        },
+        "needsConfirmation": { "type": "boolean", "description": "Requires confirmation with seller prior to dispatch" },
+        "deliveryAvailable": { "type": "boolean", "description": "Delivery fulfillment supported" },
+        "pickupAvailable": { "type": "boolean", "description": "Direct pickup option supported" },
+        "deliveryCost": { "type": "number", "description": "Optional custom delivery fee in TND" },
+        "deliveryTime": { "type": "string", "maxLength": 120, "description": "Estimated delivery timeframe description" }
+      },
+      "required": ["id", "price", "stock", "companyId", "active"]
     }
   },
   "firestore": {
