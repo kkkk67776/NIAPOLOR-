@@ -24,9 +24,10 @@ export interface Review {
   customerId?: string;
 }
 
-export type SellerType = 'citizen' | 'store' | 'company' | 'distributor';
+export type SellerType = 'niapolor' | 'citizen' | 'store' | 'company' | 'distributor';
 export type ProductCondition = 'new' | 'used';
 export type ProductAvailabilityStatus = 'available' | 'out_of_stock' | 'needs_confirmation';
+export type DeliveryBy = 'niapolor' | 'seller' | (string & {});
 
 export interface Product {
   id: string;
@@ -54,13 +55,16 @@ export interface Product {
   // Marketplace / Mediation schema fields (Phase 1)
   sellerType?: SellerType;
   sellerName?: string;
-  sellerPhone?: string; // private (stripped from public storefront state)
+  sellerPhone?: string | null; // optional; resolved from NIAPOLOR store settings when empty or sellerType === 'niapolor'
+  isPhonePublic?: boolean; // defaults to false; stripped from public storefront state unless true
+  sellerGovernorate?: string;
   sellerAddress?: string; // private (stripped from public storefront state)
   isApprovedBySeller?: boolean;
   productCondition?: ProductCondition;
   isNegotiable?: boolean;
   availabilityStatus?: ProductAvailabilityStatus;
   needsConfirmation?: boolean;
+  deliveryBy?: DeliveryBy;
   deliveryAvailable?: boolean;
   pickupAvailable?: boolean;
   deliveryCost?: number;

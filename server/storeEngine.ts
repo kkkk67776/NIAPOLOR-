@@ -32,6 +32,7 @@ import type {
   CategoryItem,
   Company,
   ContactInquiry,
+  DeliveryBy,
   HomepageSectionConfig,
   Language,
   NavigationItemConfig,
@@ -375,7 +376,7 @@ export async function syncStoreStateIfStale(
   return { ok: true };
 }
 
-const VALID_SELLER_TYPES = new Set<SellerType>(['citizen', 'store', 'company', 'distributor']);
+const VALID_SELLER_TYPES = new Set<SellerType>(['niapolor', 'citizen', 'store', 'company', 'distributor']);
 const VALID_PRODUCT_CONDITIONS = new Set<ProductCondition>(['new', 'used']);
 const VALID_AVAILABILITY_STATUSES = new Set<ProductAvailabilityStatus>([
   'available',
@@ -383,9 +384,81 @@ const VALID_AVAILABILITY_STATUSES = new Set<ProductAvailabilityStatus>([
   'needs_confirmation',
 ]);
 
+export function resolveSellerInfo(
+  product: Product,
+  siteSettings: Partial<SiteSettings> = storeDb.siteSettings
+): Product {
+  const isPhonePublic = typeof product.isPhonePublic === 'boolean' ? product.isPhonePublic : false;
+  const rawSellerPhone = typeof product.sellerPhone === 'string' ? product.sellerPhone.trim().slice(0, 40) : '';
+  const rawSellerAddress =
+    typeof product.sellerAddress === 'string' ? product.sellerAddress.trim().slice(0, 240) : '';
+  const rawSellerName =
+    typeof product.sellerName === 'string' ? product.sellerName.trim().slice(0, 140) : '';
+  const rawSellerGov =
+    typeof product.sellerGovernorate === 'string' ? product.sellerGovernorate.trim().slice(0, 60) : '';
+
+  const isNiapolor = product.sellerType === 'niapolor';
+  const isPhoneEmpty = rawSellerPhone.length === 0;
+
+  if (isNiapolor || isPhoneEmpty) {
+    const rawOfficialPhone =
+      (typeof siteSettings?.supportPhone === 'string' ? siteSettings.supportPhone.trim() : '') ||
+      (typeof siteSettings?.whatsappPhone === 'string' ? siteSettings.whatsappPhone.trim() : '');
+    const officialPhoneNorm = rawOfficialPhone ? normalizeTunisianPhone(rawOfficialPhone) : null;
+    const officialPhone = rawOfficialPhone
+      ? (officialPhoneNorm?.valid ? officialPhoneNorm.normalized : rawOfficialPhone).slice(0, 40)
+      : null;
+
+    const officialAddress =
+      (typeof siteSettings?.addressMultilingual?.ar === 'string' ? siteSettings.addressMultilingual.ar.trim() : '') ||
+      (typeof siteSettings?.address === 'string' ? siteSettings.address.trim() : '') ||
+      (typeof siteSettings?.addressMultilingual?.fr === 'string' ? siteSettings.addressMultilingual.fr.trim() : '') ||
+      (typeof siteSettings?.addressMultilingual?.en === 'string' ? siteSettings.addressMultilingual.en.trim() : '');
+
+    const officialGov =
+      typeof siteSettings?.governorate === 'string' ? siteSettings.governorate.trim().slice(0, 60) : '';
+    const officialStoreName =
+      (typeof siteSettings?.storeName === 'string' ? siteSettings.storeName.trim() : '') || 'NIAPOLOR';
+
+    const next: Product = {
+      ...product,
+      sellerPhone: officialPhone,
+      isPhonePublic,
+    };
+
+    const resolvedAddress = (officialAddress || rawSellerAddress).slice(0, 240);
+    if (resolvedAddress) {
+      next.sellerAddress = resolvedAddress;
+    } else {
+      delete next.sellerAddress;
+    }
+
+    if (isNiapolor) {
+      next.sellerName = rawSellerName || officialStoreName.slice(0, 140);
+      const resolvedGov = rawSellerGov || officialGov || product.governorate;
+      if (resolvedGov) next.sellerGovernorate = resolvedGov;
+    }
+
+    return next;
+  }
+
+  const phoneNorm = normalizeTunisianPhone(rawSellerPhone);
+  return {
+    ...product,
+    sellerPhone: phoneNorm.valid ? phoneNorm.normalized : rawSellerPhone,
+    isPhonePublic,
+  };
+}
+
 export function sanitizeProductForPublic(product: Product): Product {
-  const { sellerPhone: _omitSellerPhone, sellerAddress: _omitSellerAddress, ...publicProduct } = product;
-  return publicProduct;
+  const { sellerPhone, sellerAddress: _omitSellerAddress, ...rest } = product;
+  if (product.isPhonePublic === true && sellerPhone) {
+    return {
+      ...rest,
+      sellerPhone,
+    };
+  }
+  return rest;
 }
 
 export function getPublicStoreState() {
@@ -483,12 +556,16 @@ function validateStorePatchSecurity(
       ) {
         return { ok: false, error: `تكلفة التوصيل للمنتج (${p.id}) غير صالحة.` };
       }
+      if (p.sellerPhone !== undefined && p.sellerPhone !== null && typeof p.sellerPhone !== 'string') {
+        return { ok: false, error: `رقم هاتف البائع للمنتج (${p.id}) غير صالح.` };
+      }
       const optStringFields = [
         p.sellerName,
-        p.sellerPhone,
         p.governorate,
+        p.sellerGovernorate,
         p.delegation,
         p.sellerAddress,
+        p.deliveryBy,
         p.deliveryTime,
       ];
       for (const strField of optStringFields) {
@@ -497,6 +574,7 @@ function validateStorePatchSecurity(
         }
       }
       const optBoolFields = [
+        p.isPhonePublic,
         p.isApprovedBySeller,
         p.isNegotiable,
         p.needsConfirmation,
@@ -644,6 +722,10 @@ export async function updateAdminStoreState(
         typeof p.governorate === 'string' && p.governorate.trim()
           ? p.governorate.trim().slice(0, 60)
           : 'tunis';
+      const cleanSellerGov =
+        typeof p.sellerGovernorate === 'string' && p.sellerGovernorate.trim()
+          ? p.sellerGovernorate.trim().slice(0, 60)
+          : undefined;
       const cleanDel =
         typeof p.delegation === 'string' && p.delegation.trim()
           ? p.delegation.trim().slice(0, 80)
@@ -652,19 +734,17 @@ export async function updateAdminStoreState(
         typeof p.sellerName === 'string' && p.sellerName.trim()
           ? p.sellerName.trim().slice(0, 140)
           : undefined;
-      const rawSellerPhone =
+      const cleanSellerPhone =
         typeof p.sellerPhone === 'string' && p.sellerPhone.trim()
           ? p.sellerPhone.trim().slice(0, 40)
-          : undefined;
-      const phoneNorm = rawSellerPhone ? normalizeTunisianPhone(rawSellerPhone) : null;
-      const cleanSellerPhone = rawSellerPhone
-        ? phoneNorm?.valid
-          ? phoneNorm.normalized
-          : rawSellerPhone
-        : undefined;
+          : null;
       const cleanSellerAddress =
         typeof p.sellerAddress === 'string' && p.sellerAddress.trim()
           ? p.sellerAddress.trim().slice(0, 240)
+          : undefined;
+      const cleanDeliveryBy: DeliveryBy | undefined =
+        typeof p.deliveryBy === 'string' && p.deliveryBy.trim()
+          ? (p.deliveryBy.trim().slice(0, 60) as DeliveryBy)
           : undefined;
       const cleanDeliveryTime =
         typeof p.deliveryTime === 'string' && p.deliveryTime.trim()
@@ -688,7 +768,12 @@ export async function updateAdminStoreState(
       const normalized: Product = {
         ...p,
         governorate: cleanGov,
+        sellerPhone: cleanSellerPhone,
+        isPhonePublic: typeof p.isPhonePublic === 'boolean' ? p.isPhonePublic : false,
       };
+      if (cleanSellerGov) normalized.sellerGovernorate = cleanSellerGov;
+      else delete normalized.sellerGovernorate;
+
       if (cleanDel) normalized.delegation = cleanDel;
       else delete normalized.delegation;
 
@@ -697,9 +782,6 @@ export async function updateAdminStoreState(
 
       if (cleanSellerName) normalized.sellerName = cleanSellerName;
       else delete normalized.sellerName;
-
-      if (cleanSellerPhone) normalized.sellerPhone = cleanSellerPhone;
-      else delete normalized.sellerPhone;
 
       if (cleanSellerAddress) normalized.sellerAddress = cleanSellerAddress;
       else delete normalized.sellerAddress;
@@ -718,6 +800,9 @@ export async function updateAdminStoreState(
 
       if (typeof p.needsConfirmation === 'boolean') normalized.needsConfirmation = p.needsConfirmation;
       else delete normalized.needsConfirmation;
+
+      if (cleanDeliveryBy) normalized.deliveryBy = cleanDeliveryBy;
+      else delete normalized.deliveryBy;
 
       if (typeof p.deliveryAvailable === 'boolean') normalized.deliveryAvailable = p.deliveryAvailable;
       else delete normalized.deliveryAvailable;
@@ -1014,6 +1099,9 @@ export async function updateAdminStoreState(
       configVersion: preservedVersion,
       configHistory: preservedHistory,
     };
+  }
+  if (Array.isArray(patch.products)) {
+    next.products = next.products.map((prod) => resolveSellerInfo(prod, next.siteSettings));
   }
   if (patch.ownerSettings && typeof patch.ownerSettings === 'object') {
     if (

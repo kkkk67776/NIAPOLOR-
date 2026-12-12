@@ -7,6 +7,7 @@ import type {
   CategoryItem,
   Company,
   ContactInquiry,
+  DeliveryBy,
   HomepageSectionConfig,
   OwnerSettings,
   Product,
@@ -122,7 +123,7 @@ export async function getEdgeActiveProductIds(env: EdgeEnv): Promise<string[] | 
   return ids.length > 0 ? ids : null;
 }
 
-const VALID_EDGE_SELLER_TYPES = new Set<SellerType>(['citizen', 'store', 'company', 'distributor']);
+const VALID_EDGE_SELLER_TYPES = new Set<SellerType>(['niapolor', 'citizen', 'store', 'company', 'distributor']);
 const VALID_EDGE_PRODUCT_CONDITIONS = new Set<ProductCondition>(['new', 'used']);
 const VALID_EDGE_AVAILABILITY_STATUSES = new Set<ProductAvailabilityStatus>([
   'available',
@@ -130,9 +131,77 @@ const VALID_EDGE_AVAILABILITY_STATUSES = new Set<ProductAvailabilityStatus>([
   'needs_confirmation',
 ]);
 
+export function resolveSellerInfo(
+  product: Product,
+  siteSettings: Partial<SiteSettings> = {}
+): Product {
+  const isPhonePublic = typeof product.isPhonePublic === 'boolean' ? product.isPhonePublic : false;
+  const rawSellerPhone = typeof product.sellerPhone === 'string' ? product.sellerPhone.trim().slice(0, 40) : '';
+  const rawSellerAddress =
+    typeof product.sellerAddress === 'string' ? product.sellerAddress.trim().slice(0, 240) : '';
+  const rawSellerName =
+    typeof product.sellerName === 'string' ? product.sellerName.trim().slice(0, 140) : '';
+  const rawSellerGov =
+    typeof product.sellerGovernorate === 'string' ? product.sellerGovernorate.trim().slice(0, 60) : '';
+
+  const isNiapolor = product.sellerType === 'niapolor';
+  const isPhoneEmpty = rawSellerPhone.length === 0;
+
+  if (isNiapolor || isPhoneEmpty) {
+    const rawOfficialPhone =
+      (typeof siteSettings?.supportPhone === 'string' ? siteSettings.supportPhone.trim() : '') ||
+      (typeof siteSettings?.whatsappPhone === 'string' ? siteSettings.whatsappPhone.trim() : '');
+    const officialPhone = rawOfficialPhone ? rawOfficialPhone.slice(0, 40) : null;
+
+    const officialAddress =
+      (typeof siteSettings?.addressMultilingual?.ar === 'string' ? siteSettings.addressMultilingual.ar.trim() : '') ||
+      (typeof siteSettings?.address === 'string' ? siteSettings.address.trim() : '') ||
+      (typeof siteSettings?.addressMultilingual?.fr === 'string' ? siteSettings.addressMultilingual.fr.trim() : '') ||
+      (typeof siteSettings?.addressMultilingual?.en === 'string' ? siteSettings.addressMultilingual.en.trim() : '');
+
+    const officialGov =
+      typeof siteSettings?.governorate === 'string' ? siteSettings.governorate.trim().slice(0, 60) : '';
+    const officialStoreName =
+      (typeof siteSettings?.storeName === 'string' ? siteSettings.storeName.trim() : '') || 'NIAPOLOR';
+
+    const next: Product = {
+      ...product,
+      sellerPhone: officialPhone,
+      isPhonePublic,
+    };
+
+    const resolvedAddress = (officialAddress || rawSellerAddress).slice(0, 240);
+    if (resolvedAddress) {
+      next.sellerAddress = resolvedAddress;
+    } else {
+      delete next.sellerAddress;
+    }
+
+    if (isNiapolor) {
+      next.sellerName = rawSellerName || officialStoreName.slice(0, 140);
+      const resolvedGov = rawSellerGov || officialGov || product.governorate;
+      if (resolvedGov) next.sellerGovernorate = resolvedGov;
+    }
+
+    return next;
+  }
+
+  return {
+    ...product,
+    sellerPhone: rawSellerPhone,
+    isPhonePublic,
+  };
+}
+
 function sanitizeEdgeProductForPublic(product: Product): Product {
-  const { sellerPhone: _omitSellerPhone, sellerAddress: _omitSellerAddress, ...publicProduct } = product;
-  return publicProduct;
+  const { sellerPhone, sellerAddress: _omitSellerAddress, ...rest } = product;
+  if (product.isPhonePublic === true && sellerPhone) {
+    return {
+      ...rest,
+      sellerPhone,
+    };
+  }
+  return rest;
 }
 
 export async function handleEdgeStoreRoute(
@@ -246,6 +315,17 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
       ) {
         return { ok: false, error: `تكلفة التوصيل غير صالحة للمنتج ${p.id || ''}.` };
       }
+      if (p.sellerPhone !== undefined && p.sellerPhone !== null && typeof p.sellerPhone !== 'string') {
+        return { ok: false, error: `رقم هاتف البائع غير صالح للمنتج ${p.id || ''}.` };
+      }
+      if (p.isPhonePublic !== undefined && typeof p.isPhonePublic !== 'boolean') {
+        return { ok: false, error: `قيمة إظهار رقم الهاتف غير صالحة للمنتج ${p.id || ''}.` };
+      }
+      for (const strField of [p.sellerName, p.governorate, p.sellerGovernorate, p.delegation, p.sellerAddress, p.deliveryBy, p.deliveryTime]) {
+        if (strField !== undefined && typeof strField !== 'string') {
+          return { ok: false, error: `أحد الحقول النصية للبائع غير صالح للمنتج ${p.id || ''}.` };
+        }
+      }
     }
   }
   if (Array.isArray(patch.companies)) {
@@ -318,6 +398,10 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
               typeof p.governorate === 'string' && p.governorate.trim()
                 ? p.governorate.trim().slice(0, 60)
                 : 'tunis';
+            const cleanSellerGov =
+              typeof p.sellerGovernorate === 'string' && p.sellerGovernorate.trim()
+                ? p.sellerGovernorate.trim().slice(0, 60)
+                : undefined;
             const cleanDel =
               typeof p.delegation === 'string' && p.delegation.trim()
                 ? p.delegation.trim().slice(0, 80)
@@ -329,10 +413,14 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
             const cleanSellerPhone =
               typeof p.sellerPhone === 'string' && p.sellerPhone.trim()
                 ? p.sellerPhone.trim().slice(0, 40)
-                : undefined;
+                : null;
             const cleanSellerAddress =
               typeof p.sellerAddress === 'string' && p.sellerAddress.trim()
                 ? p.sellerAddress.trim().slice(0, 240)
+                : undefined;
+            const cleanDeliveryBy: DeliveryBy | undefined =
+              typeof p.deliveryBy === 'string' && p.deliveryBy.trim()
+                ? (p.deliveryBy.trim().slice(0, 60) as DeliveryBy)
                 : undefined;
             const cleanDeliveryTime =
               typeof p.deliveryTime === 'string' && p.deliveryTime.trim()
@@ -356,7 +444,12 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
             const normalized: Product = {
               ...p,
               governorate: cleanGov,
+              sellerPhone: cleanSellerPhone,
+              isPhonePublic: typeof p.isPhonePublic === 'boolean' ? p.isPhonePublic : false,
             };
+            if (cleanSellerGov) normalized.sellerGovernorate = cleanSellerGov;
+            else delete normalized.sellerGovernorate;
+
             if (cleanDel) normalized.delegation = cleanDel;
             else delete normalized.delegation;
 
@@ -365,9 +458,6 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
 
             if (cleanSellerName) normalized.sellerName = cleanSellerName;
             else delete normalized.sellerName;
-
-            if (cleanSellerPhone) normalized.sellerPhone = cleanSellerPhone;
-            else delete normalized.sellerPhone;
 
             if (cleanSellerAddress) normalized.sellerAddress = cleanSellerAddress;
             else delete normalized.sellerAddress;
@@ -386,6 +476,9 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
 
             if (typeof p.needsConfirmation === 'boolean') normalized.needsConfirmation = p.needsConfirmation;
             else delete normalized.needsConfirmation;
+
+            if (cleanDeliveryBy) normalized.deliveryBy = cleanDeliveryBy;
+            else delete normalized.deliveryBy;
 
             if (typeof p.deliveryAvailable === 'boolean') normalized.deliveryAvailable = p.deliveryAvailable;
             else delete normalized.deliveryAvailable;
@@ -466,6 +559,9 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
                 ? Math.round(patch.siteSettings.returnWindowDays)
                 : next.siteSettings.returnWindowDays,
           };
+        }
+        if (Array.isArray(patch.products)) {
+          next.products = next.products.map((prod) => resolveSellerInfo(prod, next.siteSettings));
         }
         if (patch.ownerSettings && typeof patch.ownerSettings === 'object') {
           next.ownerSettings = {

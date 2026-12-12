@@ -20,6 +20,7 @@ import { uploadVerifiedTransferReceiptDataUrl } from './mediaStorage';
 import type {
   CouponRule,
   DelegationShippingOverride,
+  DeliveryBy,
   GovernorateShippingRule,
   InventoryAuditEntry,
   MultilingualText,
@@ -82,11 +83,13 @@ interface ProductCatalogEntry {
   active: boolean;
   sellerType?: SellerType;
   governorate?: string;
+  sellerGovernorate?: string;
   delegation?: string;
   productCondition?: ProductCondition;
   isNegotiable?: boolean;
   availabilityStatus?: ProductAvailabilityStatus;
   needsConfirmation?: boolean;
+  deliveryBy?: DeliveryBy;
   deliveryAvailable?: boolean;
   pickupAvailable?: boolean;
   deliveryCost?: number;
@@ -919,11 +922,13 @@ export async function syncCatalogSnapshot(
     active?: boolean;
     sellerType?: SellerType;
     governorate?: string;
+    sellerGovernorate?: string;
     delegation?: string;
     productCondition?: ProductCondition;
     isNegotiable?: boolean;
     availabilityStatus?: ProductAvailabilityStatus;
     needsConfirmation?: boolean;
+    deliveryBy?: DeliveryBy;
     deliveryAvailable?: boolean;
     pickupAvailable?: boolean;
     deliveryCost?: number;
@@ -962,6 +967,9 @@ export async function syncCatalogSnapshot(
         active: p.active !== false,
         ...(p.sellerType || prev?.sellerType ? { sellerType: p.sellerType || prev?.sellerType } : {}),
         ...(p.governorate || prev?.governorate ? { governorate: p.governorate || prev?.governorate } : {}),
+        ...(p.sellerGovernorate || prev?.sellerGovernorate
+          ? { sellerGovernorate: p.sellerGovernorate || prev?.sellerGovernorate }
+          : {}),
         ...(p.delegation || prev?.delegation ? { delegation: p.delegation || prev?.delegation } : {}),
         ...(p.productCondition || prev?.productCondition
           ? { productCondition: p.productCondition || prev?.productCondition }
@@ -979,6 +987,7 @@ export async function syncCatalogSnapshot(
           : typeof prev?.needsConfirmation === 'boolean'
           ? { needsConfirmation: prev.needsConfirmation }
           : {}),
+        ...(p.deliveryBy || prev?.deliveryBy ? { deliveryBy: p.deliveryBy || prev?.deliveryBy } : {}),
         ...(typeof p.deliveryAvailable === 'boolean'
           ? { deliveryAvailable: p.deliveryAvailable }
           : typeof prev?.deliveryAvailable === 'boolean'
@@ -2215,11 +2224,13 @@ export async function processServerCheckout(input: ServerCheckoutInput): Promise
               active: sp.active !== false,
               ...(sp.sellerType ? { sellerType: sp.sellerType } : {}),
               ...(sp.governorate ? { governorate: sp.governorate } : {}),
+              ...(sp.sellerGovernorate ? { sellerGovernorate: sp.sellerGovernorate } : {}),
               ...(sp.delegation ? { delegation: sp.delegation } : {}),
               ...(sp.productCondition ? { productCondition: sp.productCondition } : {}),
               ...(typeof sp.isNegotiable === 'boolean' ? { isNegotiable: sp.isNegotiable } : {}),
               ...(sp.availabilityStatus ? { availabilityStatus: sp.availabilityStatus } : {}),
               ...(typeof sp.needsConfirmation === 'boolean' ? { needsConfirmation: sp.needsConfirmation } : {}),
+              ...(sp.deliveryBy ? { deliveryBy: sp.deliveryBy } : {}),
               ...(typeof sp.deliveryAvailable === 'boolean' ? { deliveryAvailable: sp.deliveryAvailable } : {}),
               ...(typeof sp.pickupAvailable === 'boolean' ? { pickupAvailable: sp.pickupAvailable } : {}),
               ...(typeof sp.deliveryCost === 'number' && Number.isFinite(sp.deliveryCost) && sp.deliveryCost >= 0

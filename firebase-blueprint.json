@@ -134,12 +134,14 @@
         "active": { "type": "boolean", "description": "Whether listing is active" },
         "sellerType": {
           "type": "string",
-          "enum": ["citizen", "store", "company", "distributor"],
+          "enum": ["niapolor", "citizen", "store", "company", "distributor"],
           "description": "Seller entity classification"
         },
         "sellerName": { "type": "string", "maxLength": 140, "description": "Seller display or owner name" },
-        "sellerPhone": { "type": "string", "maxLength": 40, "description": "Private seller phone number (admin-only)" },
-        "sellerAddress": { "type": "string", "maxLength": 240, "description": "Private seller address details (admin-only)" },
+        "sellerPhone": { "type": "string", "maxLength": 40, "description": "Optional nullable seller phone number (resolved from NIAPOLOR store settings when empty or sellerType is niapolor)" },
+        "isPhonePublic": { "type": "boolean", "description": "Whether seller phone may be returned publicly (default false)" },
+        "sellerGovernorate": { "type": "string", "maxLength": 60, "description": "Seller Tunisian governorate ID" },
+        "sellerAddress": { "type": "string", "maxLength": 240, "description": "Seller address details (defaults to NIAPOLOR official address when resolved)" },
         "isApprovedBySeller": { "type": "boolean", "description": "Explicit seller approval for listing" },
         "productCondition": {
           "type": "string",
@@ -153,6 +155,7 @@
           "description": "Operational availability state"
         },
         "needsConfirmation": { "type": "boolean", "description": "Requires confirmation with seller prior to dispatch" },
+        "deliveryBy": { "type": "string", "maxLength": 60, "description": "Who handles delivery (e.g. niapolor or seller)" },
         "deliveryAvailable": { "type": "boolean", "description": "Delivery fulfillment supported" },
         "pickupAvailable": { "type": "boolean", "description": "Direct pickup option supported" },
         "deliveryCost": { "type": "number", "description": "Optional custom delivery fee in TND" },

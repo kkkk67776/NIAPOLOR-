@@ -1,5 +1,6 @@
 import type {
   CouponRule,
+  DeliveryBy,
   FinancialActivityLog,
   GovernorateShippingRule,
   InventoryAuditEntry,
@@ -88,11 +89,13 @@ interface ProductCatalogEntry {
   active: boolean;
   sellerType?: SellerType;
   governorate?: string;
+  sellerGovernorate?: string;
   delegation?: string;
   productCondition?: ProductCondition;
   isNegotiable?: boolean;
   availabilityStatus?: ProductAvailabilityStatus;
   needsConfirmation?: boolean;
+  deliveryBy?: DeliveryBy;
   deliveryAvailable?: boolean;
   pickupAvailable?: boolean;
   deliveryCost?: number;
@@ -1424,11 +1427,13 @@ export async function syncEdgeCatalogSnapshot(
     active?: boolean;
     sellerType?: SellerType;
     governorate?: string;
+    sellerGovernorate?: string;
     delegation?: string;
     productCondition?: ProductCondition;
     isNegotiable?: boolean;
     availabilityStatus?: ProductAvailabilityStatus;
     needsConfirmation?: boolean;
+    deliveryBy?: DeliveryBy;
     deliveryAvailable?: boolean;
     pickupAvailable?: boolean;
     deliveryCost?: number;
@@ -1465,6 +1470,9 @@ export async function syncEdgeCatalogSnapshot(
           active: p.active !== false,
           ...(p.sellerType || existing?.sellerType ? { sellerType: p.sellerType || existing?.sellerType } : {}),
           ...(p.governorate || existing?.governorate ? { governorate: p.governorate || existing?.governorate } : {}),
+          ...(p.sellerGovernorate || existing?.sellerGovernorate
+            ? { sellerGovernorate: p.sellerGovernorate || existing?.sellerGovernorate }
+            : {}),
           ...(p.delegation || existing?.delegation ? { delegation: p.delegation || existing?.delegation } : {}),
           ...(p.productCondition || existing?.productCondition
             ? { productCondition: p.productCondition || existing?.productCondition }
@@ -1482,6 +1490,7 @@ export async function syncEdgeCatalogSnapshot(
             : typeof existing?.needsConfirmation === 'boolean'
             ? { needsConfirmation: existing.needsConfirmation }
             : {}),
+          ...(p.deliveryBy || existing?.deliveryBy ? { deliveryBy: p.deliveryBy || existing?.deliveryBy } : {}),
           ...(typeof p.deliveryAvailable === 'boolean'
             ? { deliveryAvailable: p.deliveryAvailable }
             : typeof existing?.deliveryAvailable === 'boolean'
