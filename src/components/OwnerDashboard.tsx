@@ -4649,6 +4649,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           orders={orders}
           language={language}
           t={t}
+          siteSettings={siteSettings}
           ordersSyncing={ordersSyncing}
           ordersSyncError={ordersSyncError}
           lastOrdersSyncAt={lastOrdersSyncAt}

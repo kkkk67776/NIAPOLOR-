@@ -15,6 +15,9 @@ import {
   Plus,
   WifiOff,
   RefreshCw,
+  SlidersHorizontal,
+  ArrowUpDown,
+  RotateCcw,
 } from 'lucide-react';
 import { TUNISIAN_GOVERNORATES } from '../data/governorates';
 import { CategoryItem, HomepageSectionConfig, Product } from '../types';
@@ -58,6 +61,12 @@ export const StorefrontView: React.FC = () => {
   } = useStore();
 
   const [selectedGovFilter, setSelectedGovFilter] = useState<string>('all');
+  const [userSort, setUserSort] = useState<'default' | 'price_asc' | 'price_desc' | 'rating' | 'discount_desc' | 'newest'>('default');
+  const [onlyInStockFilter, setOnlyInStockFilter] = useState<boolean>(false);
+  const [onlyDiscountedFilter, setOnlyDiscountedFilter] = useState<boolean>(false);
+  const [showPriceFilters, setShowPriceFilters] = useState<boolean>(false);
+  const [minPriceFilter, setMinPriceFilter] = useState<string>('');
+  const [maxPriceFilter, setMaxPriceFilter] = useState<string>('');
   const [addedItemIds, setAddedItemIds] = useState<Record<string, boolean>>({});
   const [failedCatImages, setFailedCatImages] = useState<Record<string, boolean>>({});
 
@@ -86,11 +95,42 @@ export const StorefrontView: React.FC = () => {
   const defaultSort = productDisplay?.defaultSort || 'featured';
   const enableRecentlyViewed = siteSettings.customerExperience?.enableRecentlyViewed !== false;
 
-  // Filter products by category, search query, active status, stock visibility, and governorate
+  const parsedMinPrice = minPriceFilter.trim() !== '' ? Number(minPriceFilter) : NaN;
+  const parsedMaxPrice = maxPriceFilter.trim() !== '' ? Number(maxPriceFilter) : NaN;
+  const effectiveSort = userSort !== 'default' ? userSort : defaultSort;
+
+  const hasUserCatalogFilters =
+    userSort !== 'default' ||
+    onlyInStockFilter ||
+    onlyDiscountedFilter ||
+    minPriceFilter.trim() !== '' ||
+    maxPriceFilter.trim() !== '';
+
+  const resetAllCatalogFilters = () => {
+    setSelectedCategory('all');
+    setSelectedGovFilter('all');
+    setUserSort('default');
+    setOnlyInStockFilter(false);
+    setOnlyDiscountedFilter(false);
+    setMinPriceFilter('');
+    setMaxPriceFilter('');
+  };
+
+  // Filter products by category, search query, active status, stock visibility, price range, discount, and governorate
   const filteredProducts = products
     .filter((product) => {
       if (!product.active) return false;
       if (hideOutOfStock && product.stock <= 0) return false;
+      if (onlyInStockFilter && product.stock <= 0) return false;
+      if (onlyDiscountedFilter && !(product.originalPrice && product.originalPrice > product.price)) {
+        return false;
+      }
+      if (!Number.isNaN(parsedMinPrice) && parsedMinPrice >= 0 && product.price < parsedMinPrice) {
+        return false;
+      }
+      if (!Number.isNaN(parsedMaxPrice) && parsedMaxPrice >= 0 && product.price > parsedMaxPrice) {
+        return false;
+      }
 
       const linkedPartner = companies.find((c) => c.id === product.companyId);
       const resolvedCompName = linkedPartner?.name || product.sellerName || product.companyName || '';
@@ -123,10 +163,21 @@ export const StorefrontView: React.FC = () => {
     })
     .slice()
     .sort((a, b) => {
-      if (defaultSort === 'price_asc') return a.price - b.price;
-      if (defaultSort === 'price_desc') return b.price - a.price;
-      if (defaultSort === 'rating') return (b.rating || 0) - (a.rating || 0);
-      if (defaultSort === 'newest') {
+      if (effectiveSort === 'price_asc') return a.price - b.price;
+      if (effectiveSort === 'price_desc') return b.price - a.price;
+      if (effectiveSort === 'rating') return (b.rating || 0) - (a.rating || 0);
+      if (effectiveSort === 'discount_desc') {
+        const discA =
+          a.originalPrice && a.originalPrice > a.price
+            ? (a.originalPrice - a.price) / a.originalPrice
+            : 0;
+        const discB =
+          b.originalPrice && b.originalPrice > b.price
+            ? (b.originalPrice - b.price) / b.originalPrice
+            : 0;
+        return discB - discA;
+      }
+      if (effectiveSort === 'newest') {
         const bKey = String((b as unknown as Record<string, unknown>).createdAt || b.id || '');
         const aKey = String((a as unknown as Record<string, unknown>).createdAt || a.id || '');
         return bKey.localeCompare(aKey);
@@ -141,7 +192,10 @@ export const StorefrontView: React.FC = () => {
   );
 
   const isBrowsingAll =
-    selectedCategory === 'all' && !searchQuery.trim() && selectedGovFilter === 'all';
+    selectedCategory === 'all' &&
+    !searchQuery.trim() &&
+    selectedGovFilter === 'all' &&
+    !hasUserCatalogFilters;
 
   const tCategoriesMap = t.categories as Record<string, string>;
 
@@ -1038,6 +1092,7 @@ export const StorefrontView: React.FC = () => {
               <select
                 value={selectedGovFilter}
                 onChange={(e) => setSelectedGovFilter(e.target.value)}
+                aria-label={t.storefront?.allGovernorates || 'Governorate'}
                 className="min-h-[44px] text-xs py-2 px-3 rounded-xl border border-[#E6E2D8] dark:border-[#23232C] bg-white dark:bg-[#131317] font-bold text-[#111113] dark:text-[#F7F6F3] focus:outline-none focus:border-[#FF6B00] cursor-pointer"
               >
                 <option value="all">{t.storefront?.allGovernorates}</option>
@@ -1053,6 +1108,135 @@ export const StorefrontView: React.FC = () => {
               </select>
             </div>
           </div>
+        </div>
+
+        {/* Smart Buyer Sorting, Stock, Discount & Price Range Bar */}
+        <div className="space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1.5">
+                <ArrowUpDown className="w-3.5 h-3.5 text-[#FF6B00] shrink-0" />
+                <select
+                  value={userSort}
+                  onChange={(e) => setUserSort(e.target.value as typeof userSort)}
+                  aria-label={
+                    language === 'ar' ? 'ترتيب المنتجات' : language === 'fr' ? 'Trier par' : 'Sort products'
+                  }
+                  className="min-h-[40px] text-xs py-1.5 px-3 rounded-xl border border-[#E6E2D8] dark:border-[#23232C] bg-white dark:bg-[#131317] font-bold text-[#111113] dark:text-[#F7F6F3] focus:outline-none focus:border-[#FF6B00] cursor-pointer"
+                >
+                  <option value="default">
+                    {language === 'ar' ? 'الترتيب: المميز' : language === 'fr' ? 'Tri : En vedette' : 'Sort: Featured'}
+                  </option>
+                  <option value="price_asc">
+                    {language === 'ar' ? 'السعر: من الأقل للأعلى' : language === 'fr' ? 'Prix : croissant' : 'Price: Low to High'}
+                  </option>
+                  <option value="price_desc">
+                    {language === 'ar' ? 'السعر: من الأعلى للأقل' : language === 'fr' ? 'Prix : décroissant' : 'Price: High to Low'}
+                  </option>
+                  <option value="rating">
+                    {language === 'ar' ? 'الأعلى تقييماً' : language === 'fr' ? 'Mieux notés' : 'Top Rated'}
+                  </option>
+                  <option value="discount_desc">
+                    {language === 'ar' ? 'أكبر نسبة خصم' : language === 'fr' ? 'Meilleures remises' : 'Biggest Discount'}
+                  </option>
+                  <option value="newest">
+                    {language === 'ar' ? 'الأحدث وصولاً' : language === 'fr' ? 'Nouveautés' : 'Newest Arrivals'}
+                  </option>
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setOnlyInStockFilter((prev) => !prev)}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap border ${
+                  onlyInStockFilter
+                    ? 'bg-[#FF6B00]/12 text-[#FF6B00] border-[#FF6B00]/60'
+                    : 'bg-white dark:bg-[#131317] text-[#5A5854] dark:text-[#B5B0A8] border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/40'
+                }`}
+              >
+                {language === 'ar' ? 'متوفر فقط' : language === 'fr' ? 'En stock' : 'In Stock'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setOnlyDiscountedFilter((prev) => !prev)}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap border ${
+                  onlyDiscountedFilter
+                    ? 'bg-[#FF6B00]/12 text-[#FF6B00] border-[#FF6B00]/60'
+                    : 'bg-white dark:bg-[#131317] text-[#5A5854] dark:text-[#B5B0A8] border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/40'
+                }`}
+              >
+                {language === 'ar' ? 'عروض وتخفيضات' : language === 'fr' ? 'Promotions' : 'On Sale'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowPriceFilters((prev) => !prev)}
+                className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer whitespace-nowrap border inline-flex items-center gap-1.5 ${
+                  showPriceFilters || minPriceFilter.trim() !== '' || maxPriceFilter.trim() !== ''
+                    ? 'bg-[#FF6B00]/12 text-[#FF6B00] border-[#FF6B00]/60'
+                    : 'bg-white dark:bg-[#131317] text-[#5A5854] dark:text-[#B5B0A8] border-[#E6E2D8] dark:border-[#23232C] hover:border-[#FF6B00]/40'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>{language === 'ar' ? 'نطاق السعر' : language === 'fr' ? 'Fourchette de prix' : 'Price Range'}</span>
+              </button>
+            </div>
+
+            {(selectedCategory !== 'all' || selectedGovFilter !== 'all' || hasUserCatalogFilters) && (
+              <button
+                type="button"
+                onClick={resetAllCatalogFilters}
+                className="min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold text-[#FF6B00] hover:bg-[#FF6B00]/10 border border-[#FF6B00]/30 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>{t.storefront?.resetFilters}</span>
+              </button>
+            )}
+          </div>
+
+          {showPriceFilters && (
+            <div className="p-3 rounded-2xl bg-white dark:bg-[#131317] border border-[#E6E2D8] dark:border-[#23232C] flex flex-wrap items-center gap-3">
+              <span className="text-xs font-bold text-[#5A5854] dark:text-[#B5B0A8]">
+                {language === 'ar' ? `السعر (${t.cart.currency}):` : language === 'fr' ? `Prix (${t.cart.currency}) :` : `Price (${t.cart.currency}):`}
+              </span>
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={minPriceFilter}
+                  onChange={(e) => setMinPriceFilter(e.target.value)}
+                  placeholder={language === 'ar' ? 'الحد الأدنى' : language === 'fr' ? 'Min' : 'Min'}
+                  dir="ltr"
+                  className="w-28 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-[#FAF9F7] dark:bg-[#18181E] text-xs font-bold tabular-nums text-[#111113] dark:text-[#F7F6F3] focus:outline-none focus:border-[#FF6B00]"
+                />
+                <span className="text-xs text-[#7A756D] dark:text-[#8E8980]">—</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={maxPriceFilter}
+                  onChange={(e) => setMaxPriceFilter(e.target.value)}
+                  placeholder={language === 'ar' ? 'الحد الأقصى' : language === 'fr' ? 'Max' : 'Max'}
+                  dir="ltr"
+                  className="w-28 min-h-[40px] px-3 py-1.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-[#FAF9F7] dark:bg-[#18181E] text-xs font-bold tabular-nums text-[#111113] dark:text-[#F7F6F3] focus:outline-none focus:border-[#FF6B00]"
+                />
+              </div>
+              {(minPriceFilter.trim() !== '' || maxPriceFilter.trim() !== '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMinPriceFilter('');
+                    setMaxPriceFilter('');
+                  }}
+                  className="min-h-[36px] px-2.5 text-xs font-bold text-[#7A756D] dark:text-[#8E8980] hover:text-[#FF6B00] cursor-pointer"
+                >
+                  {language === 'ar' ? 'مسح السعر' : language === 'fr' ? 'Effacer' : 'Clear'}
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {activeSubcategories.length > 0 && (
@@ -1098,10 +1282,7 @@ export const StorefrontView: React.FC = () => {
             </p>
             <button
               type="button"
-              onClick={() => {
-                setSelectedCategory('all');
-                setSelectedGovFilter('all');
-              }}
+              onClick={resetAllCatalogFilters}
               className="min-h-[44px] px-4 inline-flex items-center text-xs font-extrabold text-[#FF6B00] hover:underline cursor-pointer"
             >
               {t.storefront?.resetFilters}

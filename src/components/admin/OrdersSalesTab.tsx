@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Banknote,
@@ -17,6 +17,7 @@ import {
   Package,
   Phone,
   Plus,
+  Printer,
   RefreshCw,
   Search,
   ShoppingBag,
@@ -27,7 +28,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import type { Language, Order, OrderStatus, PaymentMethodType } from '../../types';
+import type { Language, Order, OrderStatus, PaymentMethodType, SiteSettings } from '../../types';
 import { getGovernorateName } from '../../data/governorates';
 import { canOrderShipClient, getPaymentStatusTone } from '../../lib/payments';
 import { handleStoreImageError } from '../../lib/imageFallback';
@@ -36,6 +37,7 @@ interface OrdersSalesTabProps {
   orders: Order[];
   language: Language;
   t: any;
+  siteSettings?: SiteSettings;
   ordersSyncing: boolean;
   ordersSyncError: string | null;
   lastOrdersSyncAt: string | null;
@@ -150,6 +152,7 @@ export const OrdersSalesTab: React.FC<OrdersSalesTabProps> = ({
   orders,
   language,
   t,
+  siteSettings,
   ordersSyncing,
   ordersSyncError,
   lastOrdersSyncAt,
@@ -164,6 +167,7 @@ export const OrdersSalesTab: React.FC<OrdersSalesTabProps> = ({
   const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
   const [orderPaymentFilter, setOrderPaymentFilter] = useState<string>('all');
   const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const [printingOrderId, setPrintingOrderId] = useState<string | null>(null);
   const [updatingOrderId, setUpdatingOrderId] = useState<string | null>(null);
   const [orderStatusSuccess, setOrderStatusSuccess] = useState<string | null>(null);
   const [orderStatusError, setOrderStatusError] = useState<string | null>(null);
@@ -267,6 +271,18 @@ export const OrdersSalesTab: React.FC<OrdersSalesTabProps> = ({
     () => (selectedOrderId ? orders.find((o) => o.id === selectedOrderId) || null : null),
     [orders, selectedOrderId]
   );
+
+  const printingOrder = useMemo(
+    () => (printingOrderId ? orders.find((o) => o.id === printingOrderId) || null : null),
+    [orders, printingOrderId]
+  );
+
+  useEffect(() => {
+    document.body.classList.toggle('niapolor-printing-invoice', Boolean(printingOrder));
+    return () => {
+      document.body.classList.remove('niapolor-printing-invoice');
+    };
+  }, [printingOrder]);
 
   const handleStatusChange = async (order: Order, targetStatus: OrderStatus) => {
     setOrderStatusError(null);
@@ -875,6 +891,15 @@ export const OrdersSalesTab: React.FC<OrdersSalesTabProps> = ({
                             >
                               <Eye className="w-3.5 h-3.5 text-[#FF6B00]" />
                               <span>التفاصيل</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPrintingOrderId(o.id)}
+                              aria-label={`طباعة فاتورة الطلب ${o.trackingNumber}`}
+                              title="طباعة الفاتورة / وصل التسليم"
+                              className="min-h-[36px] min-w-[36px] p-2 rounded-lg text-[#7A756D] dark:text-[#8E8980] hover:text-[#FF6B00] hover:bg-[#FF6B00]/10 inline-flex items-center justify-center transition-colors cursor-pointer"
+                            >
+                              <Printer className="w-3.5 h-3.5" />
                             </button>
                             <button
                               type="button"
@@ -1536,7 +1561,15 @@ export const OrdersSalesTab: React.FC<OrdersSalesTabProps> = ({
                   </select>
                 </div>
 
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setPrintingOrderId(selectedOrder.id)}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-[#131317] border border-[#D6D0C4] dark:border-[#32323C] hover:border-[#FF6B00] text-[#111113] dark:text-[#F7F6F3] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Printer className="w-3.5 h-3.5 text-[#FF6B00]" />
+                    <span>طباعة الفاتورة</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -1619,6 +1652,291 @@ export const OrdersSalesTab: React.FC<OrdersSalesTabProps> = ({
           </div>
         </div>
       )}
+
+      {/* 7. Official A4 Printable Invoice & Packing Slip Modal */}
+      {printingOrder && (() => {
+        const currency = printingOrder.currency || 'د.ت';
+        const statusMeta = ORDER_STATUS_META[printingOrder.status] || ORDER_STATUS_META.new;
+        const paymentLabel =
+          (t.payments.statuses as Record<string, string>)[printingOrder.paymentStatus] ||
+          printingOrder.paymentStatus;
+        const storeName = siteSettings?.storeName || 'NIAPOLOR';
+        const legalEntity = siteSettings?.legalEntityName;
+        const rneOrReg =
+          siteSettings?.legalProfile?.rneNumber || siteSettings?.commercialRegisterId;
+        const taxId = siteSettings?.legalProfile?.taxId;
+        const govName = printingOrder.shippingAddress?.governorate
+          ? getGovernorateName(printingOrder.shippingAddress.governorate, 'ar')
+          : '—';
+
+        return (
+          <div
+            className="fixed inset-0 z-[65] flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-xs overflow-y-auto"
+            onClick={() => setPrintingOrderId(null)}
+          >
+            <div
+              id="niapolor-printable-invoice"
+              onClick={(e) => e.stopPropagation()}
+              dir="rtl"
+              className="w-full max-w-3xl bg-white text-[#111113] rounded-2xl shadow-2xl border border-[#E6E2D8] overflow-hidden my-auto max-h-[92vh] flex flex-col"
+            >
+              {/* Screen Action Toolbar (Hidden during printing) */}
+              <div className="niapolor-no-print px-5 py-3.5 bg-[#FAF9F7] border-b border-[#E6E2D8] flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-xs font-black text-[#111113]">
+                  <Printer className="w-4 h-4 text-[#FF6B00]" />
+                  <span>معاينة الفاتورة الرسمية / وصل التسليم — {printingOrder.trackingNumber}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="min-h-[40px] px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                  >
+                    <Printer className="w-3.5 h-3.5" />
+                    <span>طباعة / حفظ PDF</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintingOrderId(null)}
+                    className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white border border-[#D6D0C4] hover:border-[#111113] text-[#111113] text-xs font-bold cursor-pointer"
+                  >
+                    إغلاق
+                  </button>
+                </div>
+              </div>
+
+              {/* A4 Printable Sheet Content */}
+              <div className="overflow-y-auto p-6 sm:p-8 space-y-6 bg-white text-[#111113]">
+                {/* Invoice Header: Brand & Document Metadata */}
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-5 border-b-2 border-[#111113]">
+                  <div className="space-y-1.5">
+                    <div className="flex items-center gap-2.5">
+                      {siteSettings?.logoUrl && (
+                        <img
+                          src={siteSettings.logoUrl}
+                          alt={storeName}
+                          referrerPolicy="no-referrer"
+                          className="w-10 h-10 rounded-lg object-contain border border-[#E6E2D8]"
+                        />
+                      )}
+                      <div>
+                        <h2 className="text-xl font-black tracking-tight text-[#111113]">
+                          {storeName}
+                        </h2>
+                        {legalEntity && (
+                          <p className="text-[11px] font-semibold text-[#5A5854]">{legalEntity}</p>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-[#5A5854] space-y-0.5">
+                      {siteSettings?.address && <p>{siteSettings.address}</p>}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        {siteSettings?.supportPhone && (
+                          <span dir="ltr" className="font-mono">Tel: {siteSettings.supportPhone}</span>
+                        )}
+                        {siteSettings?.officialEmail && (
+                          <span dir="ltr" className="font-mono">{siteSettings.officialEmail}</span>
+                        )}
+                      </div>
+                      {(rneOrReg || taxId) && (
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono">
+                          {rneOrReg && <span>RNE/RC: {rneOrReg}</span>}
+                          {taxId && <span>MF: {taxId}</span>}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="sm:text-end space-y-1">
+                    <span className="inline-block text-[11px] font-black uppercase tracking-wider px-2.5 py-1 rounded bg-[#111113] text-white">
+                      فاتورة طلب رسمية · FACTURE
+                    </span>
+                    <p className="text-base font-black font-mono text-[#111113] pt-1">
+                      {printingOrder.trackingNumber}
+                    </p>
+                    <p className="text-[11px] text-[#5A5854] font-mono tabular-nums">
+                      التاريخ: {formatDateTime(printingOrder.createdAt)}
+                    </p>
+                    <p className="text-[11px] font-bold text-[#111113]">
+                      حالة الطلب: {statusMeta.label}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Buyer & Payment Meta Grid */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                  <div className="p-4 rounded-xl border border-[#D6D0C4] bg-[#FAF9F7] space-y-1.5">
+                    <h3 className="text-[11px] font-black uppercase tracking-wide text-[#5A5854] pb-1 border-b border-[#E6E2D8]">
+                      بيانات العميل والتسليم
+                    </h3>
+                    <p className="font-black text-sm text-[#111113]">{printingOrder.customerName}</p>
+                    <p dir="ltr" className="font-mono font-bold text-[#111113] w-fit">
+                      {printingOrder.customerPhone}
+                    </p>
+                    {printingOrder.customerEmail && (
+                      <p dir="ltr" className="font-mono text-[11px] text-[#5A5854] w-fit">
+                        {printingOrder.customerEmail}
+                      </p>
+                    )}
+                    <p className="text-[#111113] pt-1">
+                      ولاية {govName}
+                      {printingOrder.shippingAddress?.delegation || printingOrder.shippingAddress?.city
+                        ? ` — ${printingOrder.shippingAddress.delegation || printingOrder.shippingAddress.city}`
+                        : ''}
+                    </p>
+                    {printingOrder.shippingAddress?.street && (
+                      <p className="text-[#5A5854]">{printingOrder.shippingAddress.street}</p>
+                    )}
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-[#D6D0C4] bg-[#FAF9F7] space-y-1.5">
+                    <h3 className="text-[11px] font-black uppercase tracking-wide text-[#5A5854] pb-1 border-b border-[#E6E2D8]">
+                      بيانات الدفع والشحن
+                    </h3>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#5A5854]">وسيلة الدفع:</span>
+                      <span className="font-bold">{getPaymentMethodLabel(printingOrder.paymentMethod)}</span>
+                    </div>
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#5A5854]">حالة الدفع:</span>
+                      <span className="font-bold">{paymentLabel}</span>
+                    </div>
+                    {printingOrder.paymentReference && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-[#5A5854]">المرجع المالي:</span>
+                        <span className="font-mono font-bold">{printingOrder.paymentReference}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-2">
+                      <span className="text-[#5A5854]">شركة التوصيل:</span>
+                      <span className="font-bold">{printingOrder.carrierName || 'NIAPOLOR Delivery'}</span>
+                    </div>
+                    {printingOrder.estimatedDelivery && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-[#5A5854]">التوصيل المتوقع:</span>
+                        <span className="font-semibold">{printingOrder.estimatedDelivery}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Line Items Table */}
+                <div className="border border-[#D6D0C4] rounded-xl overflow-hidden">
+                  <table className="w-full text-start border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#F3F1EC] border-b border-[#D6D0C4] text-[11px] font-black text-[#111113]">
+                        <th className="py-2.5 px-3 text-start">#</th>
+                        <th className="py-2.5 px-3 text-start">المنتج / البيان</th>
+                        <th className="py-2.5 px-3 text-center">الكمية</th>
+                        <th className="py-2.5 px-3 text-end">سعر الوحدة</th>
+                        <th className="py-2.5 px-3 text-end">الإجمالي</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#E6E2D8]">
+                      {Array.isArray(printingOrder.items) && printingOrder.items.length > 0 ? (
+                        printingOrder.items.map((item, idx) => {
+                          const unitPrice = Number(item.unitPrice) || 0;
+                          const qty = Number(item.quantity) || 1;
+                          const lineTotal = Number(item.totalPrice) || unitPrice * qty;
+                          return (
+                            <tr key={`${item.productId}-${idx}`}>
+                              <td className="py-2.5 px-3 font-mono tabular-nums text-[#5A5854]">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <p className="font-bold text-[#111113]">
+                                  {resolveItemTitle(item.productName, item.productId)}
+                                </p>
+                                {(item.sku || item.companyName) && (
+                                  <p className="text-[10px] text-[#5A5854] font-mono">
+                                    {[item.sku ? `SKU: ${item.sku}` : '', item.companyName || '']
+                                      .filter(Boolean)
+                                      .join(' · ')}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-2.5 px-3 text-center font-mono font-bold tabular-nums">
+                                {qty}
+                              </td>
+                              <td className="py-2.5 px-3 text-end font-mono tabular-nums">
+                                {unitPrice.toFixed(3)} {currency}
+                              </td>
+                              <td className="py-2.5 px-3 text-end font-mono font-black tabular-nums">
+                                {lineTotal.toFixed(3)} {currency}
+                              </td>
+                            </tr>
+                          );
+                        })
+                      ) : (
+                        <tr>
+                          <td colSpan={5} className="py-4 px-3 text-center text-[#5A5854]">
+                            طلب مباشر مسجل بالمبلغ الإجمالي ({(Number(printingOrder.totalAmount) || 0).toFixed(3)} {currency})
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Totals Summary Box */}
+                <div className="flex flex-col sm:flex-row justify-between items-start gap-4">
+                  <div className="text-[11px] text-[#5A5854] space-y-1 max-w-sm">
+                    {printingOrder.notes?.trim() && (
+                      <p>
+                        <strong className="text-[#111113]">ملاحظات الطلب:</strong> {printingOrder.notes}
+                      </p>
+                    )}
+                    <p>يرجى التحقق من سلامة الطرد ومطابقة المنتجات عند الاستلام.</p>
+                  </div>
+
+                  <div className="w-full sm:w-72 p-4 rounded-xl border border-[#D6D0C4] bg-[#FAF9F7] space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[#5A5854]">المجموع الفرعي</span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {(Number(printingOrder.subtotal) || 0).toFixed(3)} {currency}
+                      </span>
+                    </div>
+                    {(Number(printingOrder.discount) || 0) > 0 && (
+                      <div className="flex justify-between text-emerald-700">
+                        <span>التخفيض</span>
+                        <span className="font-mono tabular-nums font-semibold">
+                          -{(Number(printingOrder.discount) || 0).toFixed(3)} {currency}
+                        </span>
+                      </div>
+                    )}
+                    {(Number(printingOrder.taxAmount) || 0) > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-[#5A5854]">الضرائب (TVA)</span>
+                        <span className="font-mono tabular-nums font-semibold">
+                          {(Number(printingOrder.taxAmount) || 0).toFixed(3)} {currency}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between">
+                      <span className="text-[#5A5854]">رسوم التوصيل</span>
+                      <span className="font-mono tabular-nums font-semibold">
+                        {(Number(printingOrder.shippingFee) || 0).toFixed(3)} {currency}
+                      </span>
+                    </div>
+                    <div className="flex justify-between pt-2 border-t border-[#D6D0C4] text-sm font-black text-[#111113]">
+                      <span>المجموع الصافي للدفع</span>
+                      <span className="font-mono tabular-nums">
+                        {(Number(printingOrder.totalAmount) || 0).toFixed(3)} {currency}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Official Footer Stamp Line */}
+                <div className="pt-4 border-t border-[#E6E2D8] flex flex-wrap items-center justify-between gap-2 text-[10px] text-[#7A756D]">
+                  <span>{storeName} · وثيقة طلب صادرة إلكترونياً من النظام الإداري</span>
+                  <span className="font-mono">{printingOrder.trackingNumber}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 };

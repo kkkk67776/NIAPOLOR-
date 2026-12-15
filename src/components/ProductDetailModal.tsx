@@ -14,7 +14,10 @@ import {
   Plus,
   Minus,
   MessageSquare,
-  Phone
+  Phone,
+  ZoomIn,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { getGovernorateName } from '../data/governorates';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
@@ -32,7 +35,8 @@ export const ProductDetailModal: React.FC = () => {
     toggleWishlist, 
     addProductReview,
     setIsCartOpen,
-    isOnline
+    isOnline,
+    siteSettings
   } = useStore();
 
   const product = products.find(p => p.id === selectedProductId);
@@ -50,6 +54,9 @@ export const ProductDetailModal: React.FC = () => {
   const [showReviewSuccess, setShowReviewSuccess] = useState(false);
   const [reviewSavedVerified, setReviewSavedVerified] = useState(false);
   const [shareCopied, setShareCopied] = useState(false);
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [zoomOrigin, setZoomOrigin] = useState({ x: 50, y: 50 });
+  const [isLightboxOpen, setIsLightboxOpen] = useState(false);
 
   useEffect(() => {
     setActiveImageIndex(0);
@@ -57,7 +64,30 @@ export const ProductDetailModal: React.FC = () => {
     setShareCopied(false);
     setReviewError('');
     setShowReviewSuccess(false);
+    setIsZoomed(false);
+    setIsLightboxOpen(false);
   }, [selectedProductId]);
+
+  useEffect(() => {
+    if (!selectedProductId) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (isLightboxOpen) {
+          setIsLightboxOpen(false);
+        } else {
+          setSelectedProductId(null);
+        }
+      } else if (isLightboxOpen && product && product.images.length > 1) {
+        if (e.key === 'ArrowRight') {
+          setActiveImageIndex((prev) => (prev + 1) % product.images.length);
+        } else if (e.key === 'ArrowLeft') {
+          setActiveImageIndex((prev) => (prev - 1 + product.images.length) % product.images.length);
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedProductId, isLightboxOpen, product, setSelectedProductId]);
 
   if (!product) return null;
 
@@ -174,21 +204,53 @@ export const ProductDetailModal: React.FC = () => {
             
             {/* Column 1: Multi-Image Gallery (7 cols on desktop) */}
             <div className="lg:col-span-7 space-y-4">
-              <div className="relative aspect-4/3 rounded-2xl bg-[#FAF9F7] dark:bg-[#131317] overflow-hidden border border-[#E6E2D8] dark:border-[#23232C]">
+              <div
+                onClick={() => setIsLightboxOpen(true)}
+                onMouseEnter={() => setIsZoomed(true)}
+                onMouseLeave={() => {
+                  setIsZoomed(false);
+                  setZoomOrigin({ x: 50, y: 50 });
+                }}
+                onMouseMove={(e) => {
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const x = Math.min(100, Math.max(0, ((e.clientX - rect.left) / rect.width) * 100));
+                  const y = Math.min(100, Math.max(0, ((e.clientY - rect.top) / rect.height) * 100));
+                  setZoomOrigin({ x, y });
+                }}
+                className="group relative aspect-4/3 rounded-2xl bg-[#FAF9F7] dark:bg-[#131317] overflow-hidden border border-[#E6E2D8] dark:border-[#23232C] cursor-zoom-in"
+              >
                 <img 
                   src={product.images[activeImageIndex] || product.images[0] || '/assets/images/niapolor-badge.webp'} 
                   alt={product.name[language]}
                   referrerPolicy="no-referrer"
                   onError={handleStoreImageError}
                   onLoad={handleStoreImageLoad}
-                  className="w-full h-full object-cover object-center transition-all duration-300"
+                  style={{ transformOrigin: `${zoomOrigin.x}% ${zoomOrigin.y}%` }}
+                  className={`w-full h-full object-cover object-center transition-transform duration-200 ${
+                    isZoomed ? 'lg:scale-150' : 'scale-100'
+                  }`}
                 />
 
                 {discountPercent > 0 && (
-                  <span className={`absolute top-4 ${language === 'ar' ? 'right-4' : 'left-4'} bg-[#FF6B00] text-white text-xs font-black px-3 py-1.5 rounded-lg shadow-sm tabular-nums`}>
+                  <span className={`absolute top-4 ${language === 'ar' ? 'right-4' : 'left-4'} bg-[#FF6B00] text-white text-xs font-black px-3 py-1.5 rounded-lg shadow-sm tabular-nums pointer-events-none`}>
                     <span dir="ltr" className="inline-block">-{discountPercent}%</span> {t.product.discountOff}
                   </span>
                 )}
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setIsLightboxOpen(true);
+                  }}
+                  aria-label={language === 'ar' ? 'تكبير الصورة' : language === 'fr' ? 'Agrandir l’image' : 'Expand image'}
+                  className={`absolute bottom-3 ${language === 'ar' ? 'left-3' : 'right-3'} min-w-[40px] min-h-[40px] px-2.5 rounded-xl bg-black/60 hover:bg-[#FF6B00] text-white text-[11px] font-bold inline-flex items-center gap-1.5 backdrop-blur-xs transition-colors cursor-pointer`}
+                >
+                  <ZoomIn className="w-4 h-4" />
+                  <span className="hidden sm:inline">
+                    {language === 'ar' ? 'تكبير' : language === 'fr' ? 'Zoomer' : 'Zoom'}
+                  </span>
+                </button>
               </div>
 
               {/* Thumbnails row */}
@@ -323,7 +385,7 @@ export const ProductDetailModal: React.FC = () => {
               </div>
 
               {/* Price Block */}
-              <div className="p-4 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C] space-y-1">
+              <div className="p-4 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C] space-y-2">
                 <div className="flex items-baseline gap-2">
                   <span className="text-2xl sm:text-3xl font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums">
                     {product.price.toFixed(3)}
@@ -336,11 +398,57 @@ export const ProductDetailModal: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-emerald-700 dark:text-emerald-400 font-bold">
+                <p className={`text-xs font-bold ${product.stock > 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
                   {product.stock > 0 
                     ? `✓ ${t.product.inStock} (${product.stock} ${t.product.inStockCount || (language === 'ar' ? 'قطع متاحة' : language === 'fr' ? 'en stock' : 'available')})` 
                     : `✕ ${t.product.outOfStock}`}
                 </p>
+
+                {/* Unboxed typographic condition, negotiability, dispatch & free shipping metadata */}
+                {(() => {
+                  const metaItems: string[] = [];
+                  if (product.productCondition === 'used') {
+                    metaItems.push(language === 'ar' ? 'الحالة: مستعمل' : language === 'fr' ? 'État : Occasion' : 'Condition: Used');
+                  } else if (product.productCondition === 'new') {
+                    metaItems.push(language === 'ar' ? 'الحالة: جديد' : language === 'fr' ? 'État : Neuf' : 'Condition: New');
+                  }
+                  if (product.isNegotiable) {
+                    metaItems.push(language === 'ar' ? 'قابل للتفاوض' : language === 'fr' ? 'Négociable' : 'Negotiable');
+                  }
+                  if (product.deliveryTime && product.deliveryTime.trim()) {
+                    metaItems.push(product.deliveryTime.trim());
+                  } else if (product.deliveryTimeDays > 0) {
+                    metaItems.push(
+                      language === 'ar'
+                        ? `التجهيز خلال ${product.deliveryTimeDays} ${product.deliveryTimeDays === 1 ? 'يوم' : 'أيام'}`
+                        : language === 'fr'
+                        ? `Expédition sous ${product.deliveryTimeDays}j`
+                        : `Ships in ${product.deliveryTimeDays}d`
+                    );
+                  }
+                  const freeThreshold =
+                    typeof product.freeDeliveryThreshold === 'number' && product.freeDeliveryThreshold > 0
+                      ? product.freeDeliveryThreshold
+                      : typeof siteSettings?.freeShippingThreshold === 'number' && siteSettings.freeShippingThreshold > 0
+                      ? siteSettings.freeShippingThreshold
+                      : 0;
+                  if (freeThreshold > 0 && product.price >= freeThreshold) {
+                    metaItems.push(
+                      language === 'ar' ? 'مؤهل للشحن المجاني' : language === 'fr' ? 'Livraison gratuite éligible' : 'Free Shipping Eligible'
+                    );
+                  }
+                  if (metaItems.length === 0) return null;
+                  return (
+                    <div className="pt-1.5 border-t border-[#E6E2D8]/80 dark:border-[#23232C] flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-semibold text-[#5A5854] dark:text-[#B5B0A8]">
+                      {metaItems.map((item, idx) => (
+                        <React.Fragment key={item}>
+                          {idx > 0 && <span aria-hidden="true" className="text-[#7A756D] dark:text-[#8E8980]">·</span>}
+                          <span>{item}</span>
+                        </React.Fragment>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Quantity Stepper & Actions */}
@@ -456,6 +564,52 @@ export const ProductDetailModal: React.FC = () => {
                 {product.reviews.length} {t.product.reviewSingular}
               </span>
             </div>
+
+            {/* Real Customer Rating Distribution Summary (strictly computed from actual reviews) */}
+            {product.reviews.length > 0 && (
+              <div className="p-4 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C] grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+                <div className="sm:col-span-4 text-center sm:border-e border-[#E6E2D8] dark:border-[#23232C] sm:pe-4 space-y-1">
+                  <div className="text-3xl font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums">
+                    {Number(product.rating || 0).toFixed(1)}
+                  </div>
+                  <div className="flex items-center justify-center gap-0.5 text-amber-500">
+                    {[...Array(5)].map((_, i) => (
+                      <Star
+                        key={i}
+                        className={`w-4 h-4 ${i < Math.round(product.rating) ? 'fill-amber-500' : 'text-[#D6D0C4] dark:text-[#32323C]'}`}
+                      />
+                    ))}
+                  </div>
+                  <p className="text-[11px] font-semibold text-[#7A756D] dark:text-[#8E8980] tabular-nums">
+                    {product.reviews.length} {t.product.reviewSingular}
+                  </p>
+                </div>
+
+                <div className="sm:col-span-8 space-y-1.5">
+                  {[5, 4, 3, 2, 1].map((stars) => {
+                    const count = product.reviews.filter((r) => Math.round(r.rating) === stars).length;
+                    const pct = Math.round((count / product.reviews.length) * 100);
+                    return (
+                      <div key={stars} className="flex items-center gap-2.5 text-xs">
+                        <span className="w-8 font-bold text-[#5A5854] dark:text-[#B5B0A8] tabular-nums shrink-0 flex items-center gap-0.5">
+                          <span>{stars}</span>
+                          <Star className="w-3 h-3 fill-amber-500 text-amber-500" />
+                        </span>
+                        <div className="flex-1 h-2 rounded-full bg-[#E6E2D8] dark:bg-[#23232C] overflow-hidden">
+                          <div
+                            className="h-full bg-amber-500 rounded-full transition-all"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="w-10 text-end text-[11px] font-mono tabular-nums text-[#7A756D] dark:text-[#8E8980] shrink-0">
+                          {pct}%
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Existing Reviews List */}
             <div className="space-y-3">
@@ -634,6 +788,74 @@ export const ProductDetailModal: React.FC = () => {
 
         </div>
       </div>
+
+      {/* Fullscreen Image Lightbox */}
+      {isLightboxOpen && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/92 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn"
+          onClick={(e) => {
+            e.stopPropagation();
+            setIsLightboxOpen(false);
+          }}
+        >
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setIsLightboxOpen(false);
+            }}
+            aria-label={language === 'ar' ? 'إغلاق العرض المكبر' : language === 'fr' ? 'Fermer' : 'Close lightbox'}
+            className="fixed top-4 right-4 z-10 w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+
+          {product.images.length > 1 && (
+            <>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveImageIndex((prev) => (prev - 1 + product.images.length) % product.images.length);
+                }}
+                aria-label="Previous image"
+                className="fixed left-3 sm:left-6 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronLeft className="w-6 h-6" />
+              </button>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setActiveImageIndex((prev) => (prev + 1) % product.images.length);
+                }}
+                aria-label="Next image"
+                className="fixed right-3 sm:right-6 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <ChevronRight className="w-6 h-6" />
+              </button>
+            </>
+          )}
+
+          <div
+            className="relative max-w-5xl max-h-[88vh] flex flex-col items-center gap-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={product.images[activeImageIndex] || product.images[0] || '/assets/images/niapolor-badge.webp'}
+              alt={product.name[language]}
+              referrerPolicy="no-referrer"
+              onError={handleStoreImageError}
+              className="max-w-full max-h-[82vh] object-contain rounded-2xl select-none"
+            />
+            {product.images.length > 1 && (
+              <span className="text-xs font-mono font-bold text-white/80 tabular-nums">
+                {activeImageIndex + 1} / {product.images.length}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
