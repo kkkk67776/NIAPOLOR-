@@ -570,6 +570,7 @@ const AppContent: React.FC = () => {
         vaultOpenNonce={vaultOpenNonce}
         onUnlockSuccess={() => handleNavigate('/owner/dashboard')}
         onNavigate={handleNavigate}
+        hideFloatingBar={isOwnerRoute}
       />
 
       {/* 4. Floating Communication Buttons */}

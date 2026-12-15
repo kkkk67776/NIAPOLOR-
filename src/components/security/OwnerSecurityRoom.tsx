@@ -60,9 +60,10 @@ interface OwnerSecurityRoomProps {
   onUnlockSuccess?: () => void;
   onNavigate?: (route: string, state?: any) => void;
   vaultOpenNonce?: number;
+  hideFloatingBar?: boolean;
 }
 
-export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOpenNonce = 0 }: OwnerSecurityRoomProps) {
+export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOpenNonce = 0, hideFloatingBar = false }: OwnerSecurityRoomProps) {
   const [isUnlocked, setIsUnlocked] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [modalView, setModalView] = useState<VaultModalView>('access_code');
@@ -896,7 +897,8 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     }
   };
 
-  if (isUnlocked) {
+  if (isUnlocked && !isModalOpen) {
+    if (hideFloatingBar) return null;
     return (
       <aside
         aria-label="شريط أمان مركز التحكم"

@@ -56,7 +56,6 @@ import {
   SellerType,
   DeliveryBy,
   Order,
-  OrderStatus,
   CategoryItem,
   PromoBanner,
   SiteSettings,
@@ -76,10 +75,9 @@ import { SecretControlRoom } from './security/SecretControlRoom';
 import { OwnerSecurityCenter } from './security/OwnerSecurityCenter';
 import { HomepageSectionsManagerTab } from './admin/HomepageSectionsManagerTab';
 import { SiteSettingsManagerTab } from './admin/SiteSettingsManagerTab';
+import { OrdersSalesTab } from './admin/OrdersSalesTab';
 import {
-  canOrderShipClient,
   fetchAdminLegalConsents,
-  getPaymentStatusTone,
   updateAdminPrivacyRequestStatus,
 } from '../lib/payments';
 import {
@@ -197,7 +195,6 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
   // Active Tab
   const [activeTab, setActiveTab] = useState<DashboardTab>('overview');
-  const [orderStatusError, setOrderStatusError] = useState<string | null>(null);
   const [tabActionError, setTabActionError] = useState<string>('');
   const [ordersSyncing, setOrdersSyncing] = useState(false);
   const [ordersSyncError, setOrdersSyncError] = useState<string | null>(null);
@@ -453,13 +450,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [bannerSubtitle, setBannerSubtitle] = useState('');
   const [bannerGradient, setBannerGradient] = useState('from-[#FF6B00] via-[#F97316] to-[#E05E00]');
 
-  // 6. Orders States & Manual Order Form
-  const [orderSearch, setOrderSearch] = useState('');
-  const [orderStatusFilter, setOrderStatusFilter] = useState<string>('all');
-  const [orderPaymentFilter, setOrderPaymentFilter] = useState<string>('all');
-  const [cancelOrderPrompt, setCancelOrderPrompt] = useState<{ orderId: string; trackingNumber: string } | null>(null);
-  const [cancelReasonInput, setCancelReasonInput] = useState('');
-  const [orderStatusSuccess, setOrderStatusSuccess] = useState<string | null>(null);
+  // 6. Manual Order Form State
   const [showAddManualOrderModal, setShowAddManualOrderModal] = useState(false);
   const [manualCustName, setManualCustName] = useState('');
   const [manualCustPhone, setManualCustPhone] = useState('');
@@ -1812,20 +1803,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     p.companyName.toLowerCase().includes(prodSearch.toLowerCase())
   );
 
-  const filteredOrders = orders.filter(o => {
-    const q = orderSearch.trim().toLowerCase();
-    const matchSearch = !q ||
-      o.trackingNumber.toLowerCase().includes(q) ||
-      o.customerName.toLowerCase().includes(q) ||
-      o.customerPhone.includes(q) ||
-      (o.paymentReference && o.paymentReference.toLowerCase().includes(q));
-    const matchStatus = orderStatusFilter === 'all' || o.status === orderStatusFilter;
-    const matchPayment = orderPaymentFilter === 'all' || o.paymentStatus === orderPaymentFilter;
-    return matchSearch && matchStatus && matchPayment;
-  });
-
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-5 animate-fadeIn select-none text-[#111113] dark:text-[#F7F6F3]">
+    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 pt-4 sm:pt-8 pb-16 sm:pb-12 space-y-5 animate-fadeIn select-none text-[#111113] dark:text-[#F7F6F3]">
       
       {/* 1. Header Card with Sovereign Credentials and Logout */}
       <div className="bg-[#0B0B0D] rounded-3xl p-4 sm:p-6 text-[#F7F6F3] flex flex-col md:flex-row items-start md:items-center justify-between gap-4 shadow-xl border border-[#23232A]">
@@ -4666,339 +4645,29 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
       {/* Tab 7: Orders & Sales */}
       {activeTab === 'orders' && (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
-            <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#7A756D] dark:text-[#8E8980] absolute right-3 top-3" />
-              <input
-                type="text"
-                placeholder="ابحث برقم التتبع أو اسم الحريف أو الهاتف..."
-                value={orderSearch}
-                onChange={e => setOrderSearch(e.target.value)}
-                className="w-full text-xs py-2.5 pr-9 pl-3 rounded-2xl border border-[#E6E2D8] dark:border-[#23232A] bg-[#F3F1EC] dark:bg-[#18181D] text-[#111113] dark:text-[#F7F6F3] outline-none focus:border-[#FF6B00]"
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void triggerOrdersSync(false)}
-                disabled={ordersSyncing}
-                className="px-3 py-2.5 rounded-2xl bg-[#F3F1EC] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] text-[#5A5854] dark:text-[#B5B0A8] hover:border-[#FF6B00] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-                title="تحديث الطلبات من الخادم"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 text-[#FF6B00] ${ordersSyncing ? 'animate-spin' : ''}`} />
-                <span>{ordersSyncing ? 'جارٍ المزامنة...' : 'تحديث'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setShowAddManualOrderModal(true)}
-                className="px-3.5 py-2.5 rounded-2xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 shrink-0"
-              >
-                <Plus className="w-4 h-4" />
-                <span>+ تسجيل طلب يدوي</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={exportOrdersCSV}
-                className="p-2.5 rounded-2xl bg-[#F3F1EC] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] text-[#5A5854] dark:text-[#B5B0A8] hover:text-[#111113] dark:hover:text-[#F7F6F3] cursor-pointer"
-                title="تصدير CSV"
-              >
-                <Download className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          {lastOrdersSyncAt && !ordersSyncError && (
-            <div className="flex items-center justify-between text-[11px] text-[#7A756D] dark:text-[#8E8980] px-1">
-              <span>متزامن مع الخادم المركزي • آخر تحديث: <strong className="font-mono">{new Date(lastOrdersSyncAt).toLocaleTimeString('ar-TN')}</strong></span>
-            </div>
-          )}
-
-          {ordersSyncError && (
-            <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{ordersSyncError}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => void triggerOrdersSync(false)}
-                className="underline cursor-pointer shrink-0"
-              >
-                إعادة المحاولة
-              </button>
-            </div>
-          )}
-
-          {/* Status & Payment Status Filters */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-              {[
-                { id: 'all', label: 'كافة الحالات' },
-                { id: 'new', label: 'طلب جديد' },
-                { id: 'under_confirmation', label: 'قيد التأكيد' },
-                { id: 'preparing', label: 'قيد التحضير' },
-                { id: 'out_for_delivery', label: 'خرج للتسليم' },
-                { id: 'delivered', label: 'تم التسليم' },
-                { id: 'cancelled', label: 'ملغى' },
-              ].map(st => (
-                <button
-                  key={st.id}
-                  type="button"
-                  onClick={() => setOrderStatusFilter(st.id)}
-                  className={`px-3 py-1 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer ${
-                    orderStatusFilter === st.id
-                      ? 'bg-[#111113] dark:bg-[#F7F6F3] text-white dark:text-[#111113]'
-                      : 'bg-[#F3F1EC] dark:bg-[#18181D] text-[#5A5854] dark:text-[#B5B0A8] border border-[#E6E2D8] dark:border-[#23232A]'
-                  }`}
-                >
-                  {st.label}
-                </button>
-              ))}
-            </div>
-
-            <select
-              value={orderPaymentFilter}
-              onChange={(e) => setOrderPaymentFilter(e.target.value)}
-              className="text-xs py-1.5 px-3 rounded-xl border border-[#E6E2D8] dark:border-[#23232A] bg-[#F3F1EC] dark:bg-[#18181D] text-[#111113] dark:text-[#F7F6F3] font-bold cursor-pointer shrink-0"
-              aria-label="Payment Status Filter"
-            >
-              <option value="all">كل حالات الدفع</option>
-              <option value="Paid">مدفوع (Paid)</option>
-              <option value="Cash on Delivery">الدفع عند الاستلام</option>
-              <option value="Awaiting Bank Transfer">بانتظار التحويل</option>
-              <option value="Payment Verification">قيد مراجعة الوصل</option>
-              <option value="Pending Payment">بانتظار الدفع</option>
-              <option value="Payment Failed">فشل الدفع</option>
-              <option value="Cancelled">ملغى (Cancelled)</option>
-              <option value="Refunded">مسترجع (Refunded)</option>
-            </select>
-          </div>
-
-          {orderStatusSuccess && (
-            <div className="p-3.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>{orderStatusSuccess}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOrderStatusSuccess(null)}
-                className="text-[#7A756D] dark:text-[#8E8980] hover:text-[#111113] dark:hover:text-[#F7F6F3] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {orderStatusError && (
-            <div className="p-3.5 rounded-2xl bg-red-500/10 border border-red-500/30 text-xs font-bold text-red-600 dark:text-red-400 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>{orderStatusError}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setOrderStatusError(null)}
-                className="text-[#7A756D] dark:text-[#8E8980] hover:text-[#111113] dark:hover:text-[#F7F6F3] cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-
-          {/* Orders Cards */}
-          <div className="space-y-3">
-            {filteredOrders.length === 0 ? (
-              <div className="p-8 text-center bg-[#F3F1EC] dark:bg-[#18181D] rounded-3xl border border-[#E6E2D8] dark:border-[#23232A] text-xs text-[#7A756D] dark:text-[#8E8980]">
-                لا توجد طلبات مطابقة للبحث أو الفلتر
-              </div>
-            ) : (
-              filteredOrders.map(o => {
-                const shipAllowed = canOrderShipClient(o);
-                return (
-                <div
-                  key={o.id}
-                  className="p-4 rounded-3xl bg-[#F3F1EC] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] space-y-3 shadow-2xs"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-black font-mono bg-white dark:bg-[#141418] px-2.5 py-1 rounded-xl border border-[#E6E2D8] dark:border-[#23232A]">
-                        {o.trackingNumber}
-                      </span>
-                      <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${getPaymentStatusTone(o.paymentStatus)}`}>
-                        {(t.payments.statuses as Record<string, string>)[o.paymentStatus] || o.paymentStatus}
-                      </span>
-                      <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] font-mono">
-                        {new Date(o.createdAt).toLocaleDateString('ar-TN')}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-sm font-black text-[#FF6B00] font-mono tabular-nums">
-                        {o.totalAmount.toFixed(3)} {o.currency || 'د.ت'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDeleteError('');
-                          setDeleteConfirmModal({
-                            isOpen: true,
-                            step: 1,
-                            type: 'order',
-                            id: o.id,
-                            title: `الطلب ${o.trackingNumber} (${o.customerName})`,
-                          });
-                        }}
-                        className="p-1.5 rounded-lg text-[#7A756D] dark:text-[#8E8980] hover:text-red-600 hover:bg-red-500/10 cursor-pointer"
-                        title="حذف هذا الطلب نهائياً"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="text-xs space-y-1 pt-1">
-                    <div className="flex items-center justify-between">
-                      <span className="font-bold">المشتري: {o.customerName}</span>
-                      <a href={`tel:${o.customerPhone}`} dir="ltr" className="font-mono text-[#FF6B00] hover:underline">
-                        {o.customerPhone}
-                      </a>
-                    </div>
-                    <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980]">
-                      {o.shippingAddress?.governorate ? `ولاية ${getGovernorateName(o.shippingAddress.governorate, language)}` : ''}
-                      {(o.shippingAddress?.delegation || o.shippingAddress?.city) ? ` • ${o.shippingAddress.delegation || o.shippingAddress.city}` : ''}
-                      {o.shippingAddress?.street ? ` • ${o.shippingAddress.street}` : ''} • وسيلة الدفع: <strong className="font-mono">{o.paymentMethod}</strong>
-                      {o.paymentReference && <> • المرجع: <strong className="font-mono">{o.paymentReference}</strong></>}
-                    </p>
-
-                    {Array.isArray(o.items) && o.items.length > 0 && (
-                      <div className="text-[11px] text-[#5A5854] dark:text-[#B5B0A8] pt-1">
-                        المنتجات:{' '}
-                        {o.items
-                          .map(it => {
-                            const prodTitle =
-                              typeof it.productName === 'string'
-                                ? it.productName
-                                : it.productName?.ar || it.productName?.fr || it.productName?.en || it.productId;
-                            return `${it.quantity}× ${prodTitle}`;
-                          })
-                          .join('، ')}
-                      </div>
-                    )}
-
-                    {o.notes && (
-                      <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980] italic">
-                        ملاحظة: {o.notes}
-                      </p>
-                    )}
-                  </div>
-
-                  {!shipAllowed && (
-                    <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] text-amber-700 dark:text-amber-300 flex items-center justify-between gap-2">
-                      <span>{t.payments.shippingBlockedUnpaid}</span>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('payment_management')}
-                        className="text-[11px] font-black text-[#FF6B00] hover:underline shrink-0 cursor-pointer"
-                      >
-                        مراجعة وتأكيد الدفع ←
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Status Selection */}
-                  <div className="pt-2 border-t border-[#E6E2D8] dark:border-[#23232A] flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold text-[#7A756D] dark:text-[#8E8980]">حالة الطلب:</span>
-                    <select
-                      value={o.status}
-                      onChange={async e => {
-                        const targetStatus = e.target.value as OrderStatus;
-                        setOrderStatusError(null);
-                        setOrderStatusSuccess(null);
-                        if (targetStatus === 'cancelled' && o.status !== 'cancelled') {
-                          setCancelReasonInput('');
-                          setCancelOrderPrompt({ orderId: o.id, trackingNumber: o.trackingNumber });
-                          return;
-                        }
-                        const res = await updateOrderStatus(o.id, targetStatus);
-                        if (!res.ok) {
-                          setOrderStatusError(res.error || t.payments.shippingBlockedUnpaid);
-                        } else {
-                          setOrderStatusSuccess(`تم تحديث حالة الطلب ${o.trackingNumber} إلى ${targetStatus}`);
-                        }
-                      }}
-                      className="text-xs py-1 px-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-bold text-[#111113] dark:text-[#F7F6F3] cursor-pointer"
-                    >
-                      <option value="new" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">طلب جديد</option>
-                      <option value="under_confirmation" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">قيد التأكيد الهاتفي</option>
-                      <option value="preparing" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">قيد التحضير والشحن</option>
-                      <option value="out_for_delivery" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">خرج للتسليم</option>
-                      <option value="delivered" disabled={!shipAllowed} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">تم التسليم بنجاح</option>
-                      <option value="cancelled" className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">تم إلغاء الطلب</option>
-                    </select>
-                  </div>
-                </div>
-                );
-              })
-            )}
-          </div>
-
-          {cancelOrderPrompt && (
-            <div
-              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
-              onClick={() => setCancelOrderPrompt(null)}
-            >
-              <div
-                className="w-full max-w-md rounded-3xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] p-5 space-y-4 shadow-2xl"
-                onClick={(e) => e.stopPropagation()}
-              >
-                <h4 className="text-sm font-black">
-                  تأكيد إلغاء الطلب ({cancelOrderPrompt.trackingNumber})
-                </h4>
-                <p className="text-xs text-[#5A5854] dark:text-[#B5B0A8]">
-                  سيتم إلغاء الطلب وإرجاع الكميات المخصومة إلى المخزون تلقائياً لمرة واحدة وتسجيل ذلك في سجل المخزون.
-                </p>
-                <textarea
-                  rows={3}
-                  value={cancelReasonInput}
-                  onChange={(e) => setCancelReasonInput(e.target.value)}
-                  placeholder="سبب الإلغاء (اختياري)..."
-                  className="w-full text-xs p-3 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
-                />
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setCancelOrderPrompt(null)}
-                    className="px-4 py-2 rounded-xl bg-[#F3F1EC] dark:bg-[#18181D] text-xs font-bold cursor-pointer"
-                  >
-                    تراجع
-                  </button>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      const target = cancelOrderPrompt;
-                      const reason = cancelReasonInput.trim() || 'Cancelled by admin';
-                      setCancelOrderPrompt(null);
-                      const res = await updateOrderStatus(target.orderId, 'cancelled', reason, reason);
-                      if (!res.ok) {
-                        setOrderStatusError(res.error || 'تعذر إلغاء الطلب');
-                      } else {
-                        setOrderStatusSuccess(`تم إلغاء الطلب ${target.trackingNumber} وإرجاع المخزون بنجاح ✓`);
-                      }
-                    }}
-                    className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
-                  >
-                    تأكيد الإلغاء وإرجاع المخزون
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-        </div>
+        <OrdersSalesTab
+          orders={orders}
+          language={language}
+          t={t}
+          ordersSyncing={ordersSyncing}
+          ordersSyncError={ordersSyncError}
+          lastOrdersSyncAt={lastOrdersSyncAt}
+          onSyncOrders={() => void triggerOrdersSync(false)}
+          onOpenManualOrderModal={() => setShowAddManualOrderModal(true)}
+          onExportCsv={exportOrdersCSV}
+          onUpdateOrderStatus={updateOrderStatus}
+          onRequestDeleteOrder={(order) => {
+            setDeleteError('');
+            setDeleteConfirmModal({
+              isOpen: true,
+              step: 1,
+              type: 'order',
+              id: order.id,
+              title: `الطلب ${order.trackingNumber} (${order.customerName})`,
+            });
+          }}
+          onNavigateToPayments={() => setActiveTab('payment_management')}
+        />
       )}
 
       {/* Tab 9: Live Support Chat & Reply Customization */}
