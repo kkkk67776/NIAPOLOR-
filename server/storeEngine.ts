@@ -450,6 +450,62 @@ export function resolveSellerInfo(
   };
 }
 
+export function resolveCompanyInfo(
+  company: Company,
+  siteSettings: Partial<SiteSettings> = storeDb.siteSettings
+): Company {
+  const isPhonePublic = typeof company.isPhonePublic === 'boolean' ? company.isPhonePublic : false;
+  const rawPhone = typeof company.phone === 'string' ? company.phone.trim().slice(0, 40) : '';
+  const rawAddress = typeof company.address === 'string' ? company.address.trim().slice(0, 240) : '';
+  const rawName = typeof company.name === 'string' ? company.name.trim().slice(0, 140) : '';
+  const rawGov = typeof company.governorate === 'string' ? company.governorate.trim().slice(0, 60) : '';
+
+  const isNiapolor = company.sellerType === 'niapolor';
+  const isPhoneEmpty = rawPhone.length === 0;
+
+  if (isNiapolor || isPhoneEmpty) {
+    const rawOfficialPhone =
+      (typeof siteSettings?.supportPhone === 'string' ? siteSettings.supportPhone.trim() : '') ||
+      (typeof siteSettings?.whatsappPhone === 'string' ? siteSettings.whatsappPhone.trim() : '');
+    const officialPhoneNorm = rawOfficialPhone ? normalizeTunisianPhone(rawOfficialPhone) : null;
+    const officialPhone = rawOfficialPhone
+      ? (officialPhoneNorm?.valid ? officialPhoneNorm.normalized : rawOfficialPhone).slice(0, 40)
+      : '';
+
+    const officialAddress =
+      (typeof siteSettings?.addressMultilingual?.ar === 'string' ? siteSettings.addressMultilingual.ar.trim() : '') ||
+      (typeof siteSettings?.address === 'string' ? siteSettings.address.trim() : '') ||
+      (typeof siteSettings?.addressMultilingual?.fr === 'string' ? siteSettings.addressMultilingual.fr.trim() : '') ||
+      (typeof siteSettings?.addressMultilingual?.en === 'string' ? siteSettings.addressMultilingual.en.trim() : '');
+
+    const officialGov =
+      typeof siteSettings?.governorate === 'string' ? siteSettings.governorate.trim().slice(0, 60) : '';
+    const officialStoreName =
+      (typeof siteSettings?.storeName === 'string' ? siteSettings.storeName.trim() : '') || 'NIAPOLOR';
+
+    const resolvedAddress = isNiapolor
+      ? (officialAddress || rawAddress).slice(0, 240)
+      : (rawAddress || officialAddress).slice(0, 240);
+
+    return {
+      ...company,
+      name: isNiapolor ? rawName || officialStoreName.slice(0, 140) : rawName || company.name,
+      governorate: isNiapolor ? rawGov || officialGov || 'tunis' : rawGov || 'tunis',
+      phone: officialPhone,
+      address: resolvedAddress,
+      isPhonePublic,
+    };
+  }
+
+  const phoneNorm = normalizeTunisianPhone(rawPhone);
+  return {
+    ...company,
+    phone: phoneNorm.valid ? phoneNorm.normalized : rawPhone,
+    address: rawAddress,
+    isPhonePublic,
+  };
+}
+
 export function sanitizeProductForPublic(product: Product): Product {
   const { sellerPhone, sellerAddress: _omitSellerAddress, ...rest } = product;
   if (product.isPhonePublic === true && sellerPhone) {
@@ -461,11 +517,22 @@ export function sanitizeProductForPublic(product: Product): Product {
   return rest;
 }
 
+export function sanitizeCompanyForPublic(company: Company): Company {
+  if (company.isPhonePublic === false && company.sellerType !== 'niapolor') {
+    return {
+      ...company,
+      phone: '',
+      ...(company.sellerType === 'citizen' ? { address: '' } : {}),
+    };
+  }
+  return company;
+}
+
 export function getPublicStoreState() {
   const { configHistory: _omitHistory, ...publicSiteSettings } = storeDb.siteSettings || ({} as SiteSettings);
   return {
     products: storeDb.products.map(sanitizeProductForPublic),
-    companies: storeDb.companies,
+    companies: storeDb.companies.map(sanitizeCompanyForPublic),
     categories: storeDb.categories,
     banners: storeDb.banners,
     ...(Array.isArray(storeDb.homepageSections) ? { homepageSections: storeDb.homepageSections } : {}),
@@ -594,6 +661,26 @@ function validateStorePatchSecurity(
       const c = patch.companies[i];
       if (!c || typeof c.id !== 'string' || !c.id.trim() || typeof c.name !== 'string') {
         return { ok: false, error: `بيانات الشركة رقم ${i + 1} غير صالحة.` };
+      }
+      if (c.sellerType !== undefined && !VALID_SELLER_TYPES.has(c.sellerType)) {
+        return { ok: false, error: `نوع الشريك (${c.id}) غير صالح.` };
+      }
+      if (c.phone !== undefined && c.phone !== null && typeof c.phone !== 'string') {
+        return { ok: false, error: `رقم هاتف الشريك (${c.id}) غير صالح.` };
+      }
+      if (c.isPhonePublic !== undefined && typeof c.isPhonePublic !== 'boolean') {
+        return { ok: false, error: `خيار إظهار هاتف الشريك (${c.id}) غير صالح.` };
+      }
+      if (
+        c.deliveryCost !== undefined &&
+        (typeof c.deliveryCost !== 'number' || !Number.isFinite(c.deliveryCost) || c.deliveryCost < 0)
+      ) {
+        return { ok: false, error: `تكلفة توصيل الشريك (${c.id}) غير صالحة.` };
+      }
+      for (const strField of [c.governorate, c.delegation, c.address, c.deliveryBy]) {
+        if (strField !== undefined && typeof strField !== 'string') {
+          return { ok: false, error: `أحد الحقول النصية للشريك (${c.id}) غير صالح.` };
+        }
       }
       if (c.logo && !isMediaSafeUrl(c.logo)) {
         quarantineSuspiciousItem({
@@ -821,11 +908,49 @@ export async function updateAdminStoreState(
   }
   if (Array.isArray(patch.companies)) {
     next.companies = patch.companies.map((c) => {
-      if (!c.legalMetadata || typeof c.legalMetadata !== 'object') return c;
-      const lm = c.legalMetadata;
-      return {
+      const sellerType =
+        c.sellerType && VALID_SELLER_TYPES.has(c.sellerType) ? c.sellerType : undefined;
+      const cleanGov =
+        typeof c.governorate === 'string' && c.governorate.trim()
+          ? c.governorate.trim().slice(0, 60)
+          : 'tunis';
+      const cleanDel =
+        typeof c.delegation === 'string' && c.delegation.trim()
+          ? c.delegation.trim().slice(0, 80)
+          : undefined;
+      const cleanDeliveryBy: DeliveryBy | undefined =
+        typeof c.deliveryBy === 'string' && c.deliveryBy.trim()
+          ? (c.deliveryBy.trim().slice(0, 60) as DeliveryBy)
+          : undefined;
+      const deliveryCost =
+        typeof c.deliveryCost === 'number' && Number.isFinite(c.deliveryCost) && c.deliveryCost >= 0
+          ? Math.round(c.deliveryCost * 1000) / 1000
+          : undefined;
+      const cleanPhone = typeof c.phone === 'string' ? c.phone.trim().slice(0, 40) : '';
+      const cleanAddress = typeof c.address === 'string' ? c.address.trim().slice(0, 240) : '';
+
+      const normalized: Company = {
         ...c,
-        legalMetadata: {
+        phone: cleanPhone,
+        address: cleanAddress,
+        governorate: cleanGov,
+        isPhonePublic: typeof c.isPhonePublic === 'boolean' ? c.isPhonePublic : false,
+      };
+      if (sellerType) normalized.sellerType = sellerType;
+      else delete normalized.sellerType;
+
+      if (cleanDel) normalized.delegation = cleanDel;
+      else delete normalized.delegation;
+
+      if (cleanDeliveryBy) normalized.deliveryBy = cleanDeliveryBy;
+      else delete normalized.deliveryBy;
+
+      if (deliveryCost !== undefined) normalized.deliveryCost = deliveryCost;
+      else delete normalized.deliveryCost;
+
+      if (c.legalMetadata && typeof c.legalMetadata === 'object') {
+        const lm = c.legalMetadata;
+        normalized.legalMetadata = {
           ...(typeof lm.legalForm === 'string' && lm.legalForm.trim()
             ? { legalForm: lm.legalForm.trim().slice(0, 100) }
             : {}),
@@ -842,8 +967,9 @@ export async function updateAdminStoreState(
           ...(typeof lm.agreementAcceptedAt === 'string' && lm.agreementAcceptedAt.trim()
             ? { agreementAcceptedAt: lm.agreementAcceptedAt.trim().slice(0, 40) }
             : {}),
-        },
-      };
+        };
+      }
+      return normalized;
     });
   }
   if (Array.isArray(patch.categories) && patch.categories.length > 0) {
@@ -1102,6 +1228,9 @@ export async function updateAdminStoreState(
   }
   if (Array.isArray(patch.products)) {
     next.products = next.products.map((prod) => resolveSellerInfo(prod, next.siteSettings));
+  }
+  if (Array.isArray(patch.companies)) {
+    next.companies = next.companies.map((comp) => resolveCompanyInfo(comp, next.siteSettings));
   }
   if (patch.ownerSettings && typeof patch.ownerSettings === 'object') {
     if (

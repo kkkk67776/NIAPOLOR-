@@ -193,6 +193,58 @@ export function resolveSellerInfo(
   };
 }
 
+export function resolveCompanyInfo(
+  company: Company,
+  siteSettings: Partial<SiteSettings> = INITIAL_SITE_SETTINGS
+): Company {
+  const isPhonePublic = typeof company.isPhonePublic === 'boolean' ? company.isPhonePublic : false;
+  const rawPhone = typeof company.phone === 'string' ? company.phone.trim().slice(0, 40) : '';
+  const rawAddress = typeof company.address === 'string' ? company.address.trim().slice(0, 240) : '';
+  const rawName = typeof company.name === 'string' ? company.name.trim().slice(0, 140) : '';
+  const rawGov = typeof company.governorate === 'string' ? company.governorate.trim().slice(0, 60) : '';
+
+  const isNiapolor = company.sellerType === 'niapolor';
+  const isPhoneEmpty = rawPhone.length === 0;
+
+  if (isNiapolor || isPhoneEmpty) {
+    const rawOfficialPhone =
+      (typeof siteSettings?.supportPhone === 'string' ? siteSettings.supportPhone.trim() : '') ||
+      (typeof siteSettings?.whatsappPhone === 'string' ? siteSettings.whatsappPhone.trim() : '');
+    const officialPhone = rawOfficialPhone ? rawOfficialPhone.slice(0, 40) : '';
+
+    const officialAddress =
+      (typeof siteSettings?.addressMultilingual?.ar === 'string' ? siteSettings.addressMultilingual.ar.trim() : '') ||
+      (typeof siteSettings?.address === 'string' ? siteSettings.address.trim() : '') ||
+      (typeof siteSettings?.addressMultilingual?.fr === 'string' ? siteSettings.addressMultilingual.fr.trim() : '') ||
+      (typeof siteSettings?.addressMultilingual?.en === 'string' ? siteSettings.addressMultilingual.en.trim() : '');
+
+    const officialGov =
+      typeof siteSettings?.governorate === 'string' ? siteSettings.governorate.trim().slice(0, 60) : '';
+    const officialStoreName =
+      (typeof siteSettings?.storeName === 'string' ? siteSettings.storeName.trim() : '') || 'NIAPOLOR';
+
+    const resolvedAddress = isNiapolor
+      ? (officialAddress || rawAddress).slice(0, 240)
+      : (rawAddress || officialAddress).slice(0, 240);
+
+    return {
+      ...company,
+      name: isNiapolor ? rawName || officialStoreName.slice(0, 140) : rawName || company.name,
+      governorate: isNiapolor ? rawGov || officialGov || 'tunis' : rawGov || 'tunis',
+      phone: officialPhone,
+      address: resolvedAddress,
+      isPhonePublic,
+    };
+  }
+
+  return {
+    ...company,
+    phone: rawPhone,
+    address: rawAddress,
+    isPhonePublic,
+  };
+}
+
 function sanitizeEdgeProductForPublic(product: Product): Product {
   const { sellerPhone, sellerAddress: _omitSellerAddress, ...rest } = product;
   if (product.isPhonePublic === true && sellerPhone) {
@@ -202,6 +254,17 @@ function sanitizeEdgeProductForPublic(product: Product): Product {
     };
   }
   return rest;
+}
+
+function sanitizeEdgeCompanyForPublic(company: Company): Company {
+  if (company.isPhonePublic === false && company.sellerType !== 'niapolor') {
+    return {
+      ...company,
+      phone: '',
+      ...(company.sellerType === 'citizen' ? { address: '' } : {}),
+    };
+  }
+  return company;
 }
 
 export async function handleEdgeStoreRoute(
@@ -222,7 +285,7 @@ export async function handleEdgeStoreRoute(
     return jsonResponse({
       success: true,
       products: db.products.map(sanitizeEdgeProductForPublic),
-      companies: db.companies,
+      companies: db.companies.map(sanitizeEdgeCompanyForPublic),
       categories: db.categories,
       banners: db.banners,
       ...(Array.isArray(db.homepageSections) ? { homepageSections: db.homepageSections } : {}),
@@ -330,7 +393,30 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
   }
   if (Array.isArray(patch.companies)) {
     for (const c of patch.companies) {
-      if (c && c.logo && !isEdgeSafeMediaUrl(c.logo)) {
+      if (!c || typeof c !== 'object') {
+        return { ok: false, error: 'بيانات شريك غير صالحة.' };
+      }
+      if (c.sellerType !== undefined && !VALID_EDGE_SELLER_TYPES.has(c.sellerType)) {
+        return { ok: false, error: `نوع الشريك غير صالح ${c.id || ''}.` };
+      }
+      if (c.phone !== undefined && c.phone !== null && typeof c.phone !== 'string') {
+        return { ok: false, error: `رقم هاتف الشريك غير صالح ${c.id || ''}.` };
+      }
+      if (c.isPhonePublic !== undefined && typeof c.isPhonePublic !== 'boolean') {
+        return { ok: false, error: `قيمة إظهار هاتف الشريك غير صالحة ${c.id || ''}.` };
+      }
+      if (
+        c.deliveryCost !== undefined &&
+        (typeof c.deliveryCost !== 'number' || !Number.isFinite(c.deliveryCost) || c.deliveryCost < 0)
+      ) {
+        return { ok: false, error: `تكلفة توصيل الشريك غير صالحة ${c.id || ''}.` };
+      }
+      for (const strField of [c.governorate, c.delegation, c.address, c.deliveryBy]) {
+        if (strField !== undefined && typeof strField !== 'string') {
+          return { ok: false, error: `أحد الحقول النصية للشريك غير صالح ${c.id || ''}.` };
+        }
+      }
+      if (c.logo && !isEdgeSafeMediaUrl(c.logo)) {
         return { ok: false, error: `شعار الشركة ${c.id || ''} غير آمن.` };
       }
     }
@@ -495,7 +581,47 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
             return normalized;
           });
         }
-        if (Array.isArray(patch.companies)) next.companies = patch.companies;
+        if (Array.isArray(patch.companies)) {
+          next.companies = patch.companies.map((c) => {
+            const sellerType =
+              c.sellerType && VALID_EDGE_SELLER_TYPES.has(c.sellerType) ? c.sellerType : undefined;
+            const cleanGov =
+              typeof c.governorate === 'string' && c.governorate.trim()
+                ? c.governorate.trim().slice(0, 60)
+                : 'tunis';
+            const cleanDel =
+              typeof c.delegation === 'string' && c.delegation.trim()
+                ? c.delegation.trim().slice(0, 80)
+                : undefined;
+            const cleanDeliveryBy: DeliveryBy | undefined =
+              typeof c.deliveryBy === 'string' && c.deliveryBy.trim()
+                ? (c.deliveryBy.trim().slice(0, 60) as DeliveryBy)
+                : undefined;
+            const deliveryCost =
+              typeof c.deliveryCost === 'number' && Number.isFinite(c.deliveryCost) && c.deliveryCost >= 0
+                ? Math.round(c.deliveryCost * 1000) / 1000
+                : undefined;
+            const cleanPhone = typeof c.phone === 'string' ? c.phone.trim().slice(0, 40) : '';
+            const cleanAddress = typeof c.address === 'string' ? c.address.trim().slice(0, 240) : '';
+
+            const normalized: Company = {
+              ...c,
+              phone: cleanPhone,
+              address: cleanAddress,
+              governorate: cleanGov,
+              isPhonePublic: typeof c.isPhonePublic === 'boolean' ? c.isPhonePublic : false,
+            };
+            if (sellerType) normalized.sellerType = sellerType;
+            else delete normalized.sellerType;
+            if (cleanDel) normalized.delegation = cleanDel;
+            else delete normalized.delegation;
+            if (cleanDeliveryBy) normalized.deliveryBy = cleanDeliveryBy;
+            else delete normalized.deliveryBy;
+            if (deliveryCost !== undefined) normalized.deliveryCost = deliveryCost;
+            else delete normalized.deliveryCost;
+            return normalized;
+          });
+        }
         if (Array.isArray(patch.categories) && patch.categories.length > 0) {
           const seenCatIds = new Set<string>();
           next.categories = patch.categories
@@ -562,6 +688,9 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
         }
         if (Array.isArray(patch.products)) {
           next.products = next.products.map((prod) => resolveSellerInfo(prod, next.siteSettings));
+        }
+        if (Array.isArray(patch.companies)) {
+          next.companies = next.companies.map((comp) => resolveCompanyInfo(comp, next.siteSettings));
         }
         if (patch.ownerSettings && typeof patch.ownerSettings === 'object') {
           next.ownerSettings = {

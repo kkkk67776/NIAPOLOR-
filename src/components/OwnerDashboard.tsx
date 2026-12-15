@@ -53,6 +53,8 @@ import {
 import {
   Product,
   Company,
+  SellerType,
+  DeliveryBy,
   Order,
   OrderStatus,
   CategoryItem,
@@ -165,6 +167,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     toggleProductActive,
     companies, 
     addCompany, 
+    updateCompany,
     deleteCompany,
     categories,
     addCategory,
@@ -425,11 +428,17 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
   // 4. Partner / Company Form States
   const [showAddPartnerModal, setShowAddPartnerModal] = useState(false);
+  const [editingPartnerId, setEditingPartnerId] = useState<string | null>(null);
+  const [partnerSellerType, setPartnerSellerType] = useState<SellerType>('company');
   const [partnerName, setPartnerName] = useState('');
   const [partnerPhone, setPartnerPhone] = useState('');
+  const [partnerIsPhonePublic, setPartnerIsPhonePublic] = useState(false);
   const [partnerEmail, setPartnerEmail] = useState('');
   const [partnerAddress, setPartnerAddress] = useState('');
   const [partnerGov, setPartnerGov] = useState('tunis');
+  const [partnerDelegation, setPartnerDelegation] = useState('');
+  const [partnerDeliveryBy, setPartnerDeliveryBy] = useState<DeliveryBy>('niapolor');
+  const [partnerDeliveryCost, setPartnerDeliveryCost] = useState('');
   const [partnerDesc, setPartnerDesc] = useState('');
   const [partnerLogo, setPartnerLogo] = useState('');
   const [partnerLegalForm, setPartnerLegalForm] = useState('');
@@ -1457,34 +1466,160 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   };
 
   // Handlers for Partners
+  const officialNiapolorPhone =
+    siteSettings.supportPhone?.trim() || siteSettings.whatsappPhone?.trim() || '';
+  const officialNiapolorAddress =
+    siteSettings.addressMultilingual?.ar?.trim() ||
+    siteSettings.address?.trim() ||
+    siteSettings.addressMultilingual?.fr?.trim() ||
+    siteSettings.addressMultilingual?.en?.trim() ||
+    '';
+
+  const resetPartnerForm = () => {
+    setEditingPartnerId(null);
+    setPartnerSellerType('company');
+    setPartnerName('');
+    setPartnerPhone('');
+    setPartnerIsPhonePublic(false);
+    setPartnerEmail('');
+    setPartnerAddress('');
+    setPartnerGov(siteSettings.governorate || 'tunis');
+    setPartnerDelegation('');
+    setPartnerDeliveryBy('niapolor');
+    setPartnerDeliveryCost('');
+    setPartnerDesc('');
+    setPartnerLogo('');
+    setPartnerLegalForm('');
+    setPartnerRneNumber('');
+    setPartnerTaxId('');
+    setPartnerAgreementAccepted(false);
+  };
+
+  const openAddPartnerModal = () => {
+    setEntityModalError('');
+    resetPartnerForm();
+    setShowAddPartnerModal(true);
+  };
+
+  const openEditPartner = (comp: Company) => {
+    setEntityModalError('');
+    setEditingPartnerId(comp.id);
+    setPartnerSellerType(comp.sellerType || 'company');
+    setPartnerName(comp.name || '');
+    setPartnerPhone(comp.phone || '');
+    setPartnerIsPhonePublic(Boolean(comp.isPhonePublic));
+    setPartnerEmail(comp.email || '');
+    setPartnerAddress(comp.address || '');
+    setPartnerGov(comp.governorate || 'tunis');
+    setPartnerDelegation(comp.delegation || '');
+    setPartnerDeliveryBy(comp.deliveryBy || 'niapolor');
+    setPartnerDeliveryCost(
+      typeof comp.deliveryCost === 'number' && Number.isFinite(comp.deliveryCost)
+        ? String(comp.deliveryCost)
+        : ''
+    );
+    setPartnerDesc(comp.description?.ar || comp.description?.fr || comp.description?.en || '');
+    setPartnerLogo(comp.logo || '');
+    setPartnerLegalForm(comp.legalMetadata?.legalForm || '');
+    setPartnerRneNumber(comp.legalMetadata?.rneNumber || '');
+    setPartnerTaxId(comp.legalMetadata?.taxId || '');
+    setPartnerAgreementAccepted(Boolean(comp.legalMetadata?.agreementAccepted));
+    setShowAddPartnerModal(true);
+  };
+
+  const handlePartnerSellerTypeChange = (nextType: SellerType) => {
+    setPartnerSellerType(nextType);
+    if (nextType === 'niapolor') {
+      if (!partnerName.trim()) {
+        setPartnerName(siteSettings.storeName?.trim() || 'NIAPOLOR');
+      }
+      if (!partnerAddress.trim() && officialNiapolorAddress) {
+        setPartnerAddress(officialNiapolorAddress);
+      }
+      if (siteSettings.governorate) {
+        setPartnerGov(siteSettings.governorate);
+      }
+      setPartnerPhone(officialNiapolorPhone);
+      setPartnerDeliveryBy('niapolor');
+    }
+  };
+
   const handleSavePartner = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!partnerName.trim() || !partnerPhone.trim()) return;
+    const resolvedName =
+      partnerSellerType === 'niapolor'
+        ? partnerName.trim() || siteSettings.storeName?.trim() || 'NIAPOLOR'
+        : partnerName.trim();
+    if (!resolvedName) {
+      setEntityModalError('يرجى إدخال اسم الشريك أو البائع.');
+      return;
+    }
     if (!partnerAgreementAccepted) {
       setEntityModalError(getLegalConsentErrorMessage('ar', 'partner'));
       return;
     }
 
+    const parsedDeliveryCost = partnerDeliveryCost.trim()
+      ? Number(partnerDeliveryCost.trim())
+      : undefined;
+    if (
+      parsedDeliveryCost !== undefined &&
+      (!Number.isFinite(parsedDeliveryCost) || parsedDeliveryCost < 0)
+    ) {
+      setEntityModalError('تكلفة التوصيل يجب أن تكون رقماً صحيحاً أكبر من أو يساوي 0.');
+      return;
+    }
+
+    const resolvedPhone =
+      partnerSellerType === 'niapolor' || !partnerPhone.trim()
+        ? officialNiapolorPhone
+        : partnerPhone.trim();
+    const resolvedAddress =
+      partnerSellerType === 'niapolor'
+        ? partnerAddress.trim() || officialNiapolorAddress
+        : partnerAddress.trim() || (!partnerPhone.trim() ? officialNiapolorAddress : '');
+
     setEntitySaving(true);
     setEntityModalError('');
 
-    const res = await addCompany({
-      name: partnerName.trim(),
-      logo: partnerLogo.trim() || '/assets/images/niapolor-badge.webp',
-      phone: partnerPhone.trim(),
-      email: partnerEmail.trim() || 'contact@partner.tn',
-      address: partnerAddress.trim() || 'المنطقة الصناعية',
-      governorate: partnerGov,
-      description: { ar: partnerDesc.trim() || partnerName, fr: partnerDesc.trim() || partnerName, en: partnerDesc.trim() || partnerName },
+    const existingCompany = editingPartnerId
+      ? companies.find((c) => c.id === editingPartnerId)
+      : undefined;
+
+    const payload: Omit<Company, 'id'> = {
+      name: resolvedName,
+      logo: partnerLogo.trim() || existingCompany?.logo || '/assets/images/niapolor-badge.webp',
+      phone: resolvedPhone,
+      email: partnerEmail.trim() || existingCompany?.email || '',
+      address: resolvedAddress,
+      governorate: partnerGov || siteSettings.governorate || 'tunis',
+      ...(partnerDelegation.trim() ? { delegation: partnerDelegation.trim() } : {}),
+      sellerType: partnerSellerType,
+      isPhonePublic: partnerIsPhonePublic,
+      deliveryBy: partnerDeliveryBy,
+      ...(parsedDeliveryCost !== undefined ? { deliveryCost: parsedDeliveryCost } : {}),
+      description: {
+        ar: partnerDesc.trim() || resolvedName,
+        fr: partnerDesc.trim() || resolvedName,
+        en: partnerDesc.trim() || resolvedName,
+      },
       legalMetadata: {
         legalForm: partnerLegalForm.trim() || undefined,
         rneNumber: partnerRneNumber.trim() || undefined,
         taxId: partnerTaxId.trim() || undefined,
         agreementAccepted: true,
-        agreementVersion: siteSettings.legalProfile?.policyVersion || '2026.1',
-        agreementAcceptedAt: new Date().toISOString(),
+        agreementVersion:
+          existingCompany?.legalMetadata?.agreementVersion ||
+          siteSettings.legalProfile?.policyVersion ||
+          '2026.1',
+        agreementAcceptedAt:
+          existingCompany?.legalMetadata?.agreementAcceptedAt || new Date().toISOString(),
       },
-    });
+    };
+
+    const res = editingPartnerId
+      ? await updateCompany(editingPartnerId, payload)
+      : await addCompany(payload);
 
     setEntitySaving(false);
     if (!res.ok) {
@@ -1493,16 +1628,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
 
     setShowAddPartnerModal(false);
-    setPartnerName('');
-    setPartnerPhone('');
-    setPartnerEmail('');
-    setPartnerAddress('');
-    setPartnerDesc('');
-    setPartnerLogo('');
-    setPartnerLegalForm('');
-    setPartnerRneNumber('');
-    setPartnerTaxId('');
-    setPartnerAgreementAccepted(false);
+    resetPartnerForm();
   };
 
   // Handlers for Banners
@@ -2175,12 +2301,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
               <button
                 type="button"
-                onClick={() => setShowAddPartnerModal(true)}
+                onClick={openAddPartnerModal}
                 className="p-3 bg-white dark:bg-[#141418] rounded-2xl border border-[#E6E2D8] dark:border-[#32323C] hover:border-[#FF6B00] text-start transition-all cursor-pointer"
               >
                 <Building2 className="w-5 h-5 text-purple-500 mb-1.5" />
                 <span className="text-xs font-bold block">+ إضافة شريك</span>
-                <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">علامة تجارية أو موزع</span>
+                <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">علامة تجارية، موزع أو مواطن بائع</span>
               </button>
 
               <button
@@ -4317,12 +4443,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           <div className="flex items-center justify-between gap-2">
             <div>
               <h3 className="text-sm font-black">الشركاء والموزعون والعلامات</h3>
-              <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980]">إدارة العلامات التجارية الشريكة لمتجر NIAPOLOR</p>
+              <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980]">إدارة الشركاء والبائعين والعلامات التجارية لمتجر NIAPOLOR</p>
             </div>
             <button
               type="button"
-              onClick={() => setShowAddPartnerModal(true)}
-              className="px-3.5 py-2 rounded-2xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer active:scale-95"
+              onClick={openAddPartnerModal}
+              className="px-3.5 py-2 rounded-2xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold flex items-center gap-1 shadow-xs cursor-pointer active:scale-95 whitespace-nowrap shrink-0"
             >
               <Plus className="w-4 h-4" />
               <span>+ إضافة شريك</span>
@@ -4330,59 +4456,90 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {companies.map(comp => (
-              <div
-                key={comp.id}
-                className="p-3.5 rounded-2xl bg-[#F3F1EC] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] flex items-center justify-between gap-3 shadow-2xs"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <img
-                    src={comp.logo || '/assets/images/niapolor-badge.webp'}
-                    alt={comp.name}
-                    referrerPolicy="no-referrer"
-                    onError={handleStoreImageError}
-                    onLoad={handleStoreImageLoad}
-                    className="w-12 h-12 rounded-xl object-contain bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] p-1 shrink-0"
-                  />
-                  <div className="min-w-0">
-                    <h4 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">
-                      {comp.name}
-                    </h4>
-                    <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block font-mono">
-                      {comp.phone} • {comp.governorate}
-                    </span>
-                    <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] truncate block mt-0.5">
-                      {comp.email}
-                    </span>
-                    {comp.legalMetadata && (
-                      <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono block mt-0.5">
-                        {comp.legalMetadata.rneNumber ? `RNE: ${comp.legalMetadata.rneNumber}` : ''}
-                        {comp.legalMetadata.rneNumber && comp.legalMetadata.agreementAccepted ? ' · ' : ''}
-                        {comp.legalMetadata.agreementAccepted ? 'اتفاقية البائع ✓' : ''}
+            {companies.map(comp => {
+              const sellerTypeLabel =
+                comp.sellerType === 'niapolor'
+                  ? 'NIAPOLOR الرسمي'
+                  : comp.sellerType === 'citizen'
+                  ? 'مواطن بائع'
+                  : comp.sellerType === 'store'
+                  ? 'متجر'
+                  : comp.sellerType === 'distributor'
+                  ? 'موزّع'
+                  : 'شركة';
+              const deliveryLabel =
+                comp.deliveryBy === 'seller' ? 'توصيل البائع' : 'توصيل NIAPOLOR';
+              return (
+                <div
+                  key={comp.id}
+                  className="p-3.5 rounded-2xl bg-[#F3F1EC] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] flex items-center justify-between gap-3 shadow-2xs"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <img
+                      src={comp.logo || '/assets/images/niapolor-badge.webp'}
+                      alt={comp.name}
+                      referrerPolicy="no-referrer"
+                      onError={handleStoreImageError}
+                      onLoad={handleStoreImageLoad}
+                      className="w-12 h-12 rounded-xl object-contain bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] p-1 shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <h4 className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">
+                        {comp.name}
+                      </h4>
+                      <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">
+                        {sellerTypeLabel} · {getGovernorateName(comp.governorate, 'ar')}
+                        {comp.delegation ? ` (${comp.delegation})` : ''}
                       </span>
-                    )}
+                      <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block font-mono tabular-nums">
+                        {comp.phone || officialNiapolorPhone || '—'} ·{' '}
+                        {comp.isPhonePublic ? 'الهاتف معلن' : 'الهاتف مخفي'}
+                      </span>
+                      <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] truncate block mt-0.5">
+                        {deliveryLabel}
+                        {typeof comp.deliveryCost === 'number' ? ` (${comp.deliveryCost} TND)` : ''}
+                        {comp.email ? ` · ${comp.email}` : ''}
+                      </span>
+                      {comp.legalMetadata && (
+                        <span className="text-[10px] text-emerald-700 dark:text-emerald-400 font-mono block mt-0.5">
+                          {comp.legalMetadata.rneNumber ? `RNE: ${comp.legalMetadata.rneNumber}` : ''}
+                          {comp.legalMetadata.rneNumber && comp.legalMetadata.agreementAccepted ? ' · ' : ''}
+                          {comp.legalMetadata.agreementAccepted ? 'اتفاقية البائع ✓' : ''}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openEditPartner(comp)}
+                      className="p-2 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232A] text-[#5A5854] dark:text-[#B5B0A8] hover:text-[#FF6B00] cursor-pointer"
+                      title="تعديل بيانات الشريك"
+                    >
+                      <Edit className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDeleteError('');
+                        setDeleteConfirmModal({
+                          isOpen: true,
+                          step: 1,
+                          type: 'partner',
+                          id: comp.id,
+                          title: comp.name,
+                        });
+                      }}
+                      className="p-2 rounded-xl bg-red-500/10 text-red-600 hover:bg-red-500/20 cursor-pointer"
+                      title="حذف هذا الشريك نهائياً"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDeleteError('');
-                    setDeleteConfirmModal({
-                      isOpen: true,
-                      step: 1,
-                      type: 'partner',
-                      id: comp.id,
-                      title: comp.name,
-                    });
-                  }}
-                  className="p-2 rounded-xl bg-red-500/10 text-red-600 hover:bg-red-500/20 cursor-pointer"
-                  title="حذف هذا الشريك نهائياً"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -5427,22 +5584,34 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         </div>
       )}
 
-      {/* Modal: Add Partner */}
+      {/* Modal: Add / Edit Partner */}
       {showAddPartnerModal && (
         <div
-          onClick={() => { if (!entitySaving) { setEntityModalError(''); setShowAddPartnerModal(false); } }}
+          onClick={() => {
+            if (!entitySaving) {
+              setEntityModalError('');
+              setShowAddPartnerModal(false);
+              resetPartnerForm();
+            }
+          }}
           className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-black/60 backdrop-blur-xs animate-fadeIn"
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-sm bg-white dark:bg-[#141418] rounded-3xl p-5 border border-[#E6E2D8] dark:border-[#23232A] shadow-2xl space-y-4"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-[#141418] rounded-3xl p-5 border border-[#E6E2D8] dark:border-[#23232A] shadow-2xl space-y-4"
           >
             <div className="flex items-center justify-between pb-2 border-b border-[#E6E2D8] dark:border-[#23232A]">
-              <h3 className="text-sm font-black">+ إضافة شريك / علامة تجارية</h3>
+              <h3 className="text-sm font-black">
+                {editingPartnerId ? 'تعديل بيانات الشريك / البائع' : '+ إضافة شريك / علامة تجارية'}
+              </h3>
               <button
                 type="button"
                 disabled={entitySaving}
-                onClick={() => { setEntityModalError(''); setShowAddPartnerModal(false); }}
+                onClick={() => {
+                  setEntityModalError('');
+                  setShowAddPartnerModal(false);
+                  resetPartnerForm();
+                }}
                 className="p-1 rounded-full text-[#7A756D] dark:text-[#8E8980] hover:text-[#111113] dark:hover:text-[#F7F6F3] cursor-pointer disabled:opacity-50"
               >
                 <X className="w-4 h-4" />
@@ -5450,49 +5619,210 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
             </div>
 
             <form onSubmit={handleSavePartner} className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-xs font-bold block">اسم الشركة / العلامة *</label>
-                <input
-                  type="text"
-                  required
-                  value={partnerName}
-                  onChange={e => setPartnerName(e.target.value)}
-                  placeholder="مثال: Tunis Outillage Pro..."
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">نوع الشريك / البائع *</label>
+                  <select
+                    value={partnerSellerType}
+                    onChange={e => handlePartnerSellerTypeChange(e.target.value as SellerType)}
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
+                  >
+                    <option value="company">شركة / مصنع</option>
+                    <option value="store">متجر / محل تجاري</option>
+                    <option value="distributor">موزّع معتمد</option>
+                    <option value="citizen">مواطن بائع (وساطة)</option>
+                    <option value="niapolor">NIAPOLOR — المتجر الرسمي</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">
+                    {partnerSellerType === 'citizen' ? 'اسم البائع / المواطن *' : 'اسم الشركة / العلامة *'}
+                  </label>
+                  <input
+                    type="text"
+                    required={partnerSellerType !== 'niapolor'}
+                    value={partnerName}
+                    onChange={e => setPartnerName(e.target.value)}
+                    placeholder={
+                      partnerSellerType === 'niapolor'
+                        ? siteSettings.storeName || 'NIAPOLOR'
+                        : partnerSellerType === 'citizen'
+                        ? 'مثال: أحمد بن صالح'
+                        : 'مثال: Tunis Outillage Pro...'
+                    }
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="text-xs font-bold block">رقم الهاتف *</label>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold block">رقم الهاتف (اختياري)</label>
+                  <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">
+                    {partnerSellerType === 'niapolor'
+                      ? 'يُسحب تلقائياً من إعدادات NIAPOLOR'
+                      : 'اتركه فارغاً لاستخدام رقم المتجر الرسمي'}
+                  </span>
+                </div>
                 <input
                   type="text"
-                  required
+                  dir="ltr"
                   value={partnerPhone}
                   onChange={e => setPartnerPhone(e.target.value)}
-                  placeholder="+216 71 000 000"
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                  disabled={partnerSellerType === 'niapolor'}
+                  placeholder={officialNiapolorPhone || '+216 71 000 000'}
+                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00] disabled:opacity-65"
                 />
+                {(!partnerPhone.trim() || partnerSellerType === 'niapolor') && officialNiapolorPhone && (
+                  <p className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">
+                    سيتم اعتماد الهاتف الرسمي ({officialNiapolorPhone})
+                    {officialNiapolorAddress ? ` والعنوان الرسمي (${officialNiapolorAddress})` : ''} تلقائياً عند الحفظ.
+                  </p>
+                )}
+
+                <label className="flex items-center gap-2 pt-1 text-[11px] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={partnerIsPhonePublic}
+                    onChange={e => setPartnerIsPhonePublic(e.target.checked)}
+                    className="w-4 h-4 accent-[#FF6B00] shrink-0 cursor-pointer"
+                  />
+                  <span className="font-semibold text-[#111113] dark:text-[#F7F6F3]">
+                    إظهار رقم الهاتف للعموم
+                  </span>
+                  <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">
+                    (افتراضياً: مخفي للإدارة فقط)
+                  </span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">الولاية</label>
+                  <select
+                    value={partnerGov}
+                    onChange={e => {
+                      setPartnerGov(e.target.value);
+                      setPartnerDelegation('');
+                    }}
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
+                  >
+                    {TUNISIAN_GOVERNORATES.map(g => (
+                      <option key={g.id} value={g.id}>
+                        {g.nameAr} ({g.nameFr})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">المعتمدية (اختياري)</label>
+                  {(() => {
+                    const delegations = getDelegationsForGovernorate(partnerGov);
+                    if (delegations.length > 0) {
+                      return (
+                        <select
+                          value={partnerDelegation}
+                          onChange={e => setPartnerDelegation(e.target.value)}
+                          className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] outline-none focus:border-[#FF6B00]"
+                        >
+                          <option value="">— اختر المعتمدية —</option>
+                          {delegations.map(del => (
+                            <option key={del} value={del}>
+                              {del}
+                            </option>
+                          ))}
+                        </select>
+                      );
+                    }
+                    return (
+                      <input
+                        type="text"
+                        value={partnerDelegation}
+                        onChange={e => setPartnerDelegation(e.target.value)}
+                        placeholder="المعتمدية أو المنطقة"
+                        className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
+                      />
+                    );
+                  })()}
+                </div>
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold block">البريد الإلكتروني</label>
-                <input
-                  type="email"
-                  value={partnerEmail}
-                  onChange={e => setPartnerEmail(e.target.value)}
-                  placeholder="contact@company.tn"
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-bold block">رابط الشعار (Logo URL)</label>
+                <label className="text-xs font-bold block">العنوان التفصيلي (اختياري)</label>
                 <input
                   type="text"
-                  value={partnerLogo}
-                  onChange={e => setPartnerLogo(e.target.value)}
-                  placeholder="https://..."
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                  value={partnerAddress}
+                  onChange={e => setPartnerAddress(e.target.value)}
+                  disabled={partnerSellerType === 'niapolor'}
+                  placeholder={officialNiapolorAddress || 'النهج، المنطقة الصناعية أو المعلم القريب'}
+                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00] disabled:opacity-65"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">التوصيل الافتراضي (deliveryBy)</label>
+                  <select
+                    value={partnerDeliveryBy}
+                    onChange={e => setPartnerDeliveryBy(e.target.value as DeliveryBy)}
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
+                  >
+                    <option value="niapolor">بواسطة NIAPOLOR</option>
+                    <option value="seller">بواسطة الشريك / البائع</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">تكلفة التوصيل (اختياري · TND)</label>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="0"
+                    dir="ltr"
+                    value={partnerDeliveryCost}
+                    onChange={e => setPartnerDeliveryCost(e.target.value)}
+                    placeholder="مثال: 7"
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">البريد الإلكتروني (اختياري)</label>
+                  <input
+                    type="email"
+                    dir="ltr"
+                    value={partnerEmail}
+                    onChange={e => setPartnerEmail(e.target.value)}
+                    placeholder="contact@company.tn"
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-xs font-bold block">رابط الشعار (Logo URL)</label>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    value={partnerLogo}
+                    onChange={e => setPartnerLogo(e.target.value)}
+                    placeholder="https://..."
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-xs font-bold block">نبذة مختصرة عن الشريك / البائع (اختياري)</label>
+                <input
+                  type="text"
+                  value={partnerDesc}
+                  onChange={e => setPartnerDesc(e.target.value)}
+                  placeholder="وصف النشاط أو المنتجات المعروضة..."
+                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent outline-none focus:border-[#FF6B00]"
                 />
               </div>
 
@@ -5509,7 +5839,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   dir="ltr"
                   value={partnerRneNumber}
                   onChange={e => setPartnerRneNumber(e.target.value)}
-                  placeholder="RNE"
+                  placeholder="RNE (اختياري)"
                   className="w-full text-xs p-2 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
                 />
                 <input
@@ -5560,7 +5890,11 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 <button
                   type="button"
                   disabled={entitySaving}
-                  onClick={() => { setEntityModalError(''); setShowAddPartnerModal(false); }}
+                  onClick={() => {
+                    setEntityModalError('');
+                    setShowAddPartnerModal(false);
+                    resetPartnerForm();
+                  }}
                   className="px-3 py-2 text-xs font-bold text-[#7A756D] dark:text-[#8E8980] hover:text-[#111113] dark:hover:text-[#F7F6F3] disabled:opacity-50 cursor-pointer"
                 >
                   إلغاء
@@ -5570,7 +5904,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   disabled={entitySaving}
                   className="px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60 active:scale-95"
                 >
-                  {entitySaving ? 'جارٍ الحفظ...' : 'حفظ الشريك'}
+                  {entitySaving ? 'جارٍ الحفظ...' : editingPartnerId ? 'حفظ التعديلات' : 'حفظ الشريك'}
                 </button>
               </div>
             </form>

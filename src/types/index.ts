@@ -88,8 +88,13 @@ export interface Company {
   email: string;
   address: string;
   governorate: string;
+  delegation?: string;
   description: MultilingualText;
   website?: string;
+  sellerType?: SellerType;
+  isPhonePublic?: boolean;
+  deliveryBy?: DeliveryBy;
+  deliveryCost?: number;
   legalMetadata?: CompanyLegalMetadata;
 }
 

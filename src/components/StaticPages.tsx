@@ -158,7 +158,9 @@ export const CompaniesView: React.FC = () => {
                     <p className="text-xs text-[#7A756D] dark:text-[#8E8980] flex items-center gap-2 mt-0.5">
                       <span className="flex items-center gap-1">
                         <MapPin className="w-3.5 h-3.5 text-[#FF6B00]" />
-                        <span>{comp.address} ({getGovernorateName(comp.governorate, language)})</span>
+                        <span>
+                          {comp.address ? `${comp.address} (${getGovernorateName(comp.governorate, language)})` : getGovernorateName(comp.governorate, language)}
+                        </span>
                       </span>
                     </p>
                   </div>
@@ -181,13 +183,15 @@ export const CompaniesView: React.FC = () => {
                       </span>
                     </button>
                   )}
-                  <a 
-                    href={`tel:${comp.phone}`} 
-                    className="px-3.5 py-2 rounded-xl bg-[#F3F1EC] dark:bg-[#18181E] hover:bg-[#EBE7DF] dark:hover:bg-[#1D1D24] border border-[#E6E2D8] dark:border-[#23232C] text-[#111113] dark:text-[#F7F6F3] font-bold flex items-center gap-1.5"
-                  >
-                    <Phone className="w-3.5 h-3.5" />
-                    <span dir="ltr">{comp.phone}</span>
-                  </a>
+                  {comp.phone && comp.phone.trim() && (
+                    <a 
+                      href={`tel:${comp.phone}`} 
+                      className="px-3.5 py-2 rounded-xl bg-[#F3F1EC] dark:bg-[#18181E] hover:bg-[#EBE7DF] dark:hover:bg-[#1D1D24] border border-[#E6E2D8] dark:border-[#23232C] text-[#111113] dark:text-[#F7F6F3] font-bold flex items-center gap-1.5"
+                    >
+                      <Phone className="w-3.5 h-3.5" />
+                      <span dir="ltr">{comp.phone}</span>
+                    </a>
+                  )}
                 </div>
               </div>
 
