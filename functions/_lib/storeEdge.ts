@@ -245,6 +245,28 @@ export function resolveCompanyInfo(
   };
 }
 
+function applyEdgeCompanyInfoToProduct(prod: Product, company: Company): Product {
+  const next: Product = {
+    ...prod,
+    companyName: company.name || prod.companyName,
+    governorate: company.governorate || prod.governorate || 'tunis',
+    sellerGovernorate: company.governorate || prod.sellerGovernorate || prod.governorate,
+    sellerName: company.name || prod.sellerName,
+    sellerPhone: company.phone || null,
+    isPhonePublic: typeof company.isPhonePublic === 'boolean' ? company.isPhonePublic : false,
+  };
+  if (company.sellerType) next.sellerType = company.sellerType;
+  else delete next.sellerType;
+  if (company.delegation) next.delegation = company.delegation;
+  else delete next.delegation;
+  if (company.address) next.sellerAddress = company.address;
+  if (company.deliveryBy) next.deliveryBy = company.deliveryBy;
+  else delete next.deliveryBy;
+  if (typeof company.deliveryCost === 'number') next.deliveryCost = company.deliveryCost;
+  else delete next.deliveryCost;
+  return next;
+}
+
 function sanitizeEdgeProductForPublic(product: Product): Product {
   const { sellerPhone, sellerAddress: _omitSellerAddress, ...rest } = product;
   if (product.isPhonePublic === true && sellerPhone) {
@@ -686,11 +708,24 @@ function validateEdgeStorePatch(patch: Partial<StorefrontDatabase>): { ok: boole
                 : next.siteSettings.returnWindowDays,
           };
         }
-        if (Array.isArray(patch.products)) {
-          next.products = next.products.map((prod) => resolveSellerInfo(prod, next.siteSettings));
-        }
         if (Array.isArray(patch.companies)) {
           next.companies = next.companies.map((comp) => resolveCompanyInfo(comp, next.siteSettings));
+          const companyMap = new Map(next.companies.map((c) => [c.id, c]));
+          next.products = next.products.map((prod) => {
+            const matched = companyMap.get(prod.companyId);
+            const synced = matched ? applyEdgeCompanyInfoToProduct(prod, matched) : prod;
+            return resolveSellerInfo(synced, next.siteSettings);
+          });
+        } else if (Array.isArray(patch.products)) {
+          const companyMap = new Map(next.companies.map((c) => [c.id, c]));
+          next.products = next.products.map((prod) => {
+            const matched = companyMap.get(prod.companyId);
+            const enriched =
+              matched && !prod.sellerType && !prod.sellerGovernorate
+                ? applyEdgeCompanyInfoToProduct(prod, matched)
+                : prod;
+            return resolveSellerInfo(enriched, next.siteSettings);
+          });
         }
         if (patch.ownerSettings && typeof patch.ownerSettings === 'object') {
           next.ownerSettings = {

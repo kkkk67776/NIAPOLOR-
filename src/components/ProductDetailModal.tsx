@@ -13,7 +13,8 @@ import {
   CheckCircle,
   Plus,
   Minus,
-  MessageSquare
+  MessageSquare,
+  Phone
 } from 'lucide-react';
 import { getGovernorateName } from '../data/governorates';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
@@ -23,6 +24,7 @@ export const ProductDetailModal: React.FC = () => {
     selectedProductId, 
     setSelectedProductId, 
     products, 
+    companies,
     language, 
     t, 
     addToCart, 
@@ -58,6 +60,40 @@ export const ProductDetailModal: React.FC = () => {
   }, [selectedProductId]);
 
   if (!product) return null;
+
+  const linkedPartner = companies.find((c) => c.id === product.companyId);
+  const displaySellerType = product.sellerType || linkedPartner?.sellerType || 'company';
+  const displaySellerName = linkedPartner?.name || product.sellerName || product.companyName;
+  const displayGov = linkedPartner?.governorate || product.sellerGovernorate || product.governorate;
+  const displayDelegation = linkedPartner?.delegation || product.delegation || '';
+  const displayIsPhonePublic =
+    typeof product.isPhonePublic === 'boolean'
+      ? product.isPhonePublic
+      : Boolean(linkedPartner?.isPhonePublic);
+  const displayPhone = displayIsPhonePublic
+    ? (linkedPartner?.phone || product.sellerPhone || '')
+    : '';
+  const displayDeliveryBy = product.deliveryBy || linkedPartner?.deliveryBy;
+  const displayDeliveryCost =
+    typeof product.deliveryCost === 'number'
+      ? product.deliveryCost
+      : linkedPartner?.deliveryCost;
+
+  const sellerTypeLabel =
+    displaySellerType === 'citizen'
+      ? language === 'ar' ? 'بائع مواطن' : language === 'fr' ? 'Vendeur particulier' : 'Private Seller'
+      : displaySellerType === 'store'
+      ? language === 'ar' ? 'متجر' : language === 'fr' ? 'Boutique' : 'Store'
+      : displaySellerType === 'distributor'
+      ? language === 'ar' ? 'موزع' : language === 'fr' ? 'Distributeur' : 'Distributor'
+      : '';
+
+  const deliveryByLabel =
+    displayDeliveryBy === 'seller'
+      ? language === 'ar' ? 'توصيل عبر البائع' : language === 'fr' ? 'Livraison par le vendeur' : 'Seller delivery'
+      : displayDeliveryBy === 'niapolor'
+      ? language === 'ar' ? 'توصيل NIAPOLOR' : language === 'fr' ? 'Livraison NIAPOLOR' : 'NIAPOLOR delivery'
+      : '';
 
   const isWishlisted = wishlist.includes(product.id);
   const discountPercent = product.originalPrice 
@@ -215,16 +251,56 @@ export const ProductDetailModal: React.FC = () => {
             <div className="lg:col-span-5 space-y-6">
               
               {/* Company & Governorate meta */}
-              <div className="flex items-center gap-2 text-xs text-[#7A756D] dark:text-[#8E8980]">
-                <span className="flex items-center gap-1 font-semibold text-[#FF6B00]">
-                  <Building2 className="w-3.5 h-3.5" />
-                  <span>{product.companyName}</span>
-                </span>
-                <span aria-hidden="true">·</span>
-                <span className="flex items-center gap-1">
-                  <MapPin className="w-3.5 h-3.5" />
-                  <span>{getGovernorateName(product.governorate, language)}</span>
-                </span>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#7A756D] dark:text-[#8E8980]">
+                  <span className="flex items-center gap-1 font-semibold text-[#FF6B00]">
+                    <Building2 className="w-3.5 h-3.5" />
+                    <span>{displaySellerName}</span>
+                  </span>
+                  {sellerTypeLabel && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-[#5A5854] dark:text-[#B5B0A8]">{sellerTypeLabel}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="flex items-center gap-1">
+                    <MapPin className="w-3.5 h-3.5" />
+                    <span>
+                      {getGovernorateName(displayGov, language)}
+                      {displayDelegation ? ` - ${displayDelegation}` : ''}
+                    </span>
+                  </span>
+                </div>
+
+                {(displayPhone || deliveryByLabel || typeof displayDeliveryCost === 'number') && (
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#5A5854] dark:text-[#B5B0A8]">
+                    {displayPhone && (
+                      <a
+                        href={`tel:${displayPhone.replace(/\s+/g, '')}`}
+                        dir="ltr"
+                        className="inline-flex items-center gap-1 font-semibold text-[#111113] dark:text-[#F7F6F3] hover:text-[#FF6B00] transition-colors"
+                      >
+                        <Phone className="w-3.5 h-3.5 text-[#FF6B00]" />
+                        <span>{displayPhone}</span>
+                      </a>
+                    )}
+                    {displayPhone && (deliveryByLabel || typeof displayDeliveryCost === 'number') && (
+                      <span aria-hidden="true" className="text-[#7A756D] dark:text-[#8E8980]">·</span>
+                    )}
+                    {(deliveryByLabel || typeof displayDeliveryCost === 'number') && (
+                      <span className="inline-flex items-center gap-1">
+                        <Truck className="w-3.5 h-3.5 text-[#FF6B00]" />
+                        <span>
+                          {deliveryByLabel || (language === 'ar' ? 'التوصيل' : language === 'fr' ? 'Livraison' : 'Delivery')}
+                          {typeof displayDeliveryCost === 'number'
+                            ? ` (${displayDeliveryCost.toFixed(3)} ${t.cart.currency})`
+                            : ''}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Title */}

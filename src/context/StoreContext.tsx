@@ -2127,10 +2127,40 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const updateCompany = async (id: string, updates: Partial<Company>): Promise<{ ok: boolean; error?: string }> => {
-    const next = companies.map(c => c.id === id ? { ...c, ...updates } : c);
-    const res = await pushAdminStoreState({ companies: next });
+    const nextCompanies = companies.map(c => c.id === id ? { ...c, ...updates } : c);
+    const updatedComp = nextCompanies.find(c => c.id === id);
+    const nextProducts = updatedComp
+      ? products.map(p => {
+          if (p.companyId !== id) return p;
+          const synced: Product = {
+            ...p,
+            companyName: updatedComp.name || p.companyName,
+            governorate: updatedComp.governorate || p.governorate || 'tunis',
+            sellerGovernorate: updatedComp.governorate || p.sellerGovernorate || p.governorate,
+            sellerName: updatedComp.name || p.sellerName,
+            sellerPhone: updatedComp.phone || null,
+            isPhonePublic: typeof updatedComp.isPhonePublic === 'boolean' ? updatedComp.isPhonePublic : false,
+          };
+          if (updatedComp.sellerType) synced.sellerType = updatedComp.sellerType;
+          else delete synced.sellerType;
+          if (updatedComp.delegation) synced.delegation = updatedComp.delegation;
+          else delete synced.delegation;
+          if (updatedComp.address) synced.sellerAddress = updatedComp.address;
+          if (updatedComp.deliveryBy) synced.deliveryBy = updatedComp.deliveryBy;
+          else delete synced.deliveryBy;
+          if (typeof updatedComp.deliveryCost === 'number') synced.deliveryCost = updatedComp.deliveryCost;
+          else delete synced.deliveryCost;
+          return synced;
+        })
+      : products;
+    const res = await pushAdminStoreState({ companies: nextCompanies, products: nextProducts });
     if (!res.ok) return { ok: false, error: res.error };
-    setCompanies(Array.isArray(res.data?.companies) ? res.data.companies : next);
+    setCompanies(Array.isArray(res.data?.companies) ? res.data.companies : nextCompanies);
+    if (Array.isArray(res.data?.products)) {
+      setProducts(res.data.products);
+    } else if (updatedComp) {
+      setProducts(nextProducts);
+    }
     return { ok: true };
   };
 

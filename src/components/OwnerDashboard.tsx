@@ -1176,6 +1176,27 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     }
 
     const selectedComp = companies.find(c => c.id === prodCompanyId);
+    const syncedGov = selectedComp?.governorate || prodGov || 'tunis';
+    const partnerSyncFields: Partial<Product> = selectedComp
+      ? {
+          companyId: selectedComp.id,
+          companyName: selectedComp.name,
+          governorate: syncedGov,
+          delegation: selectedComp.delegation,
+          sellerType: selectedComp.sellerType,
+          sellerName: selectedComp.name,
+          sellerPhone: selectedComp.phone || null,
+          isPhonePublic: typeof selectedComp.isPhonePublic === 'boolean' ? selectedComp.isPhonePublic : false,
+          sellerGovernorate: syncedGov,
+          sellerAddress: selectedComp.address,
+          deliveryBy: selectedComp.deliveryBy,
+          deliveryCost: selectedComp.deliveryCost,
+        }
+      : {
+          companyId: prodCompanyId,
+          companyName: editingProd?.companyName || 'NIAPOLOR Distribution',
+          governorate: prodGov || 'tunis',
+        };
 
     const res = editingProd
       ? await updateProduct(editingProd.id, {
@@ -1185,9 +1206,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           originalPrice: prodOriginalPrice ? parseFloat(prodOriginalPrice) : undefined,
           stock: parseInt(prodStock) || 0,
           category: prodCategory,
-          companyId: prodCompanyId,
-          companyName: selectedComp?.name || editingProd.companyName,
-          governorate: prodGov,
+          ...partnerSyncFields,
           images: normalizedImgs.length > 0 ? normalizedImgs : editingProd.images,
           featured: prodFeatured,
         })
@@ -1200,7 +1219,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           stock: parseInt(prodStock) || 10,
           companyId: prodCompanyId,
           companyName: selectedComp?.name || 'NIAPOLOR Distribution',
-          governorate: prodGov,
+          governorate: syncedGov,
+          ...(selectedComp?.delegation ? { delegation: selectedComp.delegation } : {}),
+          ...(selectedComp?.sellerType ? { sellerType: selectedComp.sellerType } : {}),
+          ...(selectedComp?.name ? { sellerName: selectedComp.name } : {}),
+          sellerPhone: selectedComp?.phone || null,
+          isPhonePublic: typeof selectedComp?.isPhonePublic === 'boolean' ? selectedComp.isPhonePublic : false,
+          sellerGovernorate: syncedGov,
+          ...(selectedComp?.address ? { sellerAddress: selectedComp.address } : {}),
+          ...(selectedComp?.deliveryBy ? { deliveryBy: selectedComp.deliveryBy } : {}),
+          ...(typeof selectedComp?.deliveryCost === 'number' ? { deliveryCost: selectedComp.deliveryCost } : {}),
           images: normalizedImgs.length > 0 ? normalizedImgs : ['/assets/images/niapolor-badge.webp'],
           featured: prodFeatured,
           active: true,
@@ -2271,7 +2299,13 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
-                onClick={() => setShowAddProdModal(true)}
+                onClick={() => {
+                  const defaultComp = companies[0];
+                  setEditingProd(null);
+                  setProdCompanyId(defaultComp?.id || 'comp_echox');
+                  setProdGov(defaultComp?.governorate || 'tunis');
+                  setShowAddProdModal(true);
+                }}
                 className="p-3 bg-white dark:bg-[#141418] rounded-2xl border border-[#E6E2D8] dark:border-[#32323C] hover:border-[#FF6B00] text-start transition-all cursor-pointer"
               >
                 <Package className="w-5 h-5 text-[#FF6B00] mb-1.5" />
@@ -4013,8 +4047,9 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 setProdOriginalPrice('');
                 setProdStock('10');
                 setProdCategory('power_tools');
-                setProdCompanyId(companies[0]?.id || 'comp_echox');
-                setProdGov('tunis');
+                const defaultComp = companies[0];
+                setProdCompanyId(defaultComp?.id || 'comp_echox');
+                setProdGov(defaultComp?.governorate || 'tunis');
                 setProdImagesText('');
                 setProdFeatured(false);
                 setProdImgDomStatus({});
@@ -5112,16 +5147,45 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold block">الشركة المصنعة أو الموزعة</label>
+                <label className="text-xs font-bold block">الشركة المصنعة أو الموزعة / البائع</label>
                 <select
                   value={prodCompanyId}
-                  onChange={e => setProdCompanyId(e.target.value)}
+                  onChange={e => {
+                    const nextId = e.target.value;
+                    setProdCompanyId(nextId);
+                    const chosen = companies.find(c => c.id === nextId);
+                    if (chosen?.governorate) {
+                      setProdGov(chosen.governorate);
+                    }
+                  }}
                   className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3] font-bold outline-none focus:border-[#FF6B00]"
                 >
                   {companies.map(c => (
-                    <option key={c.id} value={c.id} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">{c.name}</option>
+                    <option key={c.id} value={c.id} className="bg-white dark:bg-[#141418] text-[#111113] dark:text-[#F7F6F3]">
+                      {c.name} — {getGovernorateName(c.governorate, 'ar')}
+                    </option>
                   ))}
                 </select>
+                {(() => {
+                  const chosen = companies.find(c => c.id === prodCompanyId);
+                  if (!chosen) return null;
+                  const typeLabel =
+                    chosen.sellerType === 'niapolor'
+                      ? 'NIAPOLOR الرسمي'
+                      : chosen.sellerType === 'citizen'
+                      ? 'مواطن بائع'
+                      : chosen.sellerType === 'store'
+                      ? 'متجر'
+                      : chosen.sellerType === 'distributor'
+                      ? 'موزّع'
+                      : 'شركة';
+                  return (
+                    <p className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">
+                      سيتم اعتماد بيانات الشريك تلقائياً: {typeLabel} · {getGovernorateName(chosen.governorate, 'ar')}
+                      {chosen.delegation ? ` (${chosen.delegation})` : ''} · {chosen.deliveryBy === 'seller' ? 'توصيل البائع' : 'توصيل NIAPOLOR'}
+                    </p>
+                  );
+                })()}
               </div>
 
               <div className="space-y-2">

@@ -13,12 +13,17 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
   const {
     language,
     t,
+    companies,
     setSelectedProductId,
     addToCart,
     wishlist,
     toggleWishlist,
     siteSettings,
   } = useStore();
+
+  const linkedPartner = companies.find((c) => c.id === product.companyId);
+  const displayCompanyName = linkedPartner?.name || product.sellerName || product.companyName;
+  const displayGov = linkedPartner?.governorate || product.sellerGovernorate || product.governorate;
 
   const [isAddedRecently, setIsAddedRecently] = React.useState(false);
   const isWishlisted = wishlist.includes(product.id);
@@ -104,14 +109,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           <div className="flex items-center gap-1.5 text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold min-w-0">
             {showCompanyName && (
               <>
-                <span className="text-[#FF6B00] truncate" title={product.companyName}>
-                  {product.companyName}
+                <span className="text-[#FF6B00] truncate" title={displayCompanyName}>
+                  {displayCompanyName}
                 </span>
                 <span aria-hidden="true" className="shrink-0">·</span>
               </>
             )}
-            <span className="shrink-0" title={getGovernorateName(product.governorate, language)}>
-              {getGovernorateName(product.governorate, language)}
+            <span className="shrink-0" title={getGovernorateName(displayGov, language)}>
+              {getGovernorateName(displayGov, language)}
             </span>
           </div>
 

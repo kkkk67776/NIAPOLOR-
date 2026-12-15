@@ -37,6 +37,7 @@ import {
 export const StorefrontView: React.FC = () => {
   const {
     products,
+    companies,
     categories,
     language,
     t,
@@ -91,6 +92,10 @@ export const StorefrontView: React.FC = () => {
       if (!product.active) return false;
       if (hideOutOfStock && product.stock <= 0) return false;
 
+      const linkedPartner = companies.find((c) => c.id === product.companyId);
+      const resolvedCompName = linkedPartner?.name || product.sellerName || product.companyName || '';
+      const resolvedGov = linkedPartner?.governorate || product.sellerGovernorate || product.governorate;
+
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase().trim();
         const matchName =
@@ -98,7 +103,7 @@ export const StorefrontView: React.FC = () => {
           product.name.ar.toLowerCase().includes(q) ||
           product.name.fr.toLowerCase().includes(q) ||
           product.name.en?.toLowerCase().includes(q);
-        const matchComp = product.companyName?.toLowerCase().includes(q);
+        const matchComp = resolvedCompName.toLowerCase().includes(q);
         const matchDesc = product.description[language]?.toLowerCase().includes(q);
         if (!matchName && !matchComp && !matchDesc) return false;
       }
@@ -110,7 +115,7 @@ export const StorefrontView: React.FC = () => {
         }
       }
 
-      if (selectedGovFilter !== 'all' && product.governorate !== selectedGovFilter) {
+      if (selectedGovFilter !== 'all' && resolvedGov !== selectedGovFilter) {
         return false;
       }
 
@@ -462,6 +467,8 @@ export const StorefrontView: React.FC = () => {
             {sectionProducts.map((product, index) => {
               const prodName = product.name[language] || product.name.ar;
               const isAdded = addedItemIds[product.id];
+              const linkedPartner = companies.find((c) => c.id === product.companyId);
+              const displayCompanyName = linkedPartner?.name || product.sellerName || product.companyName;
               return (
                 <div
                   key={`${section.id}-${product.id}`}
@@ -494,8 +501,8 @@ export const StorefrontView: React.FC = () => {
                       </h4>
                       <div className="flex items-center gap-1.5 text-[10px] text-[#7A756D] dark:text-[#8E8980] font-semibold min-w-0 mt-0.5">
                         {showCompanyName && (
-                          <span className="text-[#FF6B00] truncate" title={product.companyName}>
-                            {product.companyName}
+                          <span className="text-[#FF6B00] truncate" title={displayCompanyName}>
+                            {displayCompanyName}
                           </span>
                         )}
                         {showCompanyName && showRatings && (
@@ -678,6 +685,8 @@ export const StorefrontView: React.FC = () => {
             {sectionProducts.map((product) => {
               const prodName = product.name[language] || product.name.ar;
               const isAdded = addedItemIds[product.id];
+              const linkedPartner = companies.find((c) => c.id === product.companyId);
+              const displayCompanyName = linkedPartner?.name || product.sellerName || product.companyName;
               const discountPct =
                 product.originalPrice && product.originalPrice > product.price
                   ? Math.round(((product.originalPrice - product.price) / product.originalPrice) * 100)
@@ -714,9 +723,9 @@ export const StorefrontView: React.FC = () => {
                       {showCompanyName && (
                         <span
                           className="text-[10px] font-semibold text-[#FF6B00] block truncate"
-                          title={product.companyName}
+                          title={displayCompanyName}
                         >
-                          {product.companyName}
+                          {displayCompanyName}
                         </span>
                       )}
                       <h3

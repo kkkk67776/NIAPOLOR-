@@ -21,6 +21,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
     t,
     language,
     products,
+    companies,
     searchQuery,
     setSearchQuery,
     categories: storeCategories,
@@ -197,6 +198,8 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
         const descEn = item.description?.en?.toLowerCase() || '';
         const flatName = typeof (item as any).name === 'string' ? (item as any).name.toLowerCase() : '';
         const flatDesc = typeof (item as any).description === 'string' ? (item as any).description.toLowerCase() : '';
+        const linkedPartner = companies.find((c) => c.id === item.companyId);
+        const compName = (linkedPartner?.name || item.sellerName || item.companyName || '').toLowerCase();
 
         return (
           nameAr.includes(term) ||
@@ -206,7 +209,8 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
           descFr.includes(term) ||
           descEn.includes(term) ||
           flatName.includes(term) ||
-          flatDesc.includes(term)
+          flatDesc.includes(term) ||
+          compName.includes(term)
         );
       });
       setSearchResults(filtered);
@@ -452,6 +456,8 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
                 </span>
                 {searchResults.map((product) => {
                   const prodName = product.name[language] || product.name.ar;
+                  const linkedPartner = companies.find((c) => c.id === product.companyId);
+                  const displayCompanyName = linkedPartner?.name || product.sellerName || product.companyName;
                   return (
                     <div
                       key={product.id}
@@ -472,7 +478,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
                           <h4 className="text-xs sm:text-sm font-bold text-[#111113] dark:text-[#F7F6F3] truncate group-hover:text-[#FF6B00] transition-colors">
                             {prodName}
                           </h4>
-                          <span className="text-[10px] text-[#6B665F] dark:text-[#A19E97] block truncate">{product.companyName}</span>
+                          <span className="text-[10px] text-[#6B665F] dark:text-[#A19E97] block truncate">{displayCompanyName}</span>
                           <div className="flex items-center gap-1 text-[10px] text-[#C8A25A] mt-0.5">
                             <Star className="w-3 h-3 fill-[#FF6B00] text-[#FF6B00]" />
                             <span className="font-bold text-[#111113] dark:text-[#F7F6F3]">{product.rating || '4.9'}</span>
