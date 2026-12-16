@@ -21,8 +21,11 @@ import {
   Upload,
   Loader2,
   FileImage,
+  Printer,
 } from 'lucide-react';
+import { BanknoteInvoiceModal } from './invoices/BanknoteInvoiceModal';
 import { handleStoreImageError } from '../lib/imageFallback';
+import { formatAmount } from '../lib/currency';
 import {
   TUNISIAN_GOVERNORATES,
   getDelegationsForGovernorate,
@@ -111,6 +114,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
   const [completedCcpDetails, setCompletedCcpDetails] = useState<PosteCcpTransferDetails | null>(null);
   const [gatewayPayUrl, setGatewayPayUrl] = useState<string | undefined>(undefined);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
 
   // Live server quote, address selection, and price/shipping guardrails
   const [serverQuote, setServerQuote] = useState<ServerQuoteResponse | null>(null);
@@ -716,7 +720,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                 <div className="pt-3 border-t border-[#E6E2D8] dark:border-[#32323C] flex flex-wrap items-center justify-between gap-2 text-xs">
                   <span className="text-[#7A756D] dark:text-[#8E8980]">{t.payments.totalAmount}:</span>
                   <strong className="text-base font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums font-mono">
-                    {completedOrder.totalAmount.toFixed(3)} {completedOrder.currency || currencyLabel}
+                    {formatAmount(completedOrder.totalAmount)} {completedOrder.currency || currencyLabel}
                   </strong>
                 </div>
 
@@ -748,7 +752,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                       <span>{t.payments.posteCcpDetailsTitle}</span>
                     </div>
                     <span className="text-[11px] font-mono font-bold text-[#FF6B00]">
-                      {completedOrder.totalAmount.toFixed(3)} {completedOrder.currency || currencyLabel}
+                      {formatAmount(completedOrder.totalAmount)} {completedOrder.currency || currencyLabel}
                     </span>
                   </div>
 
@@ -891,7 +895,21 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
               )}
 
               {/* Bottom Actions */}
-              <div className="flex flex-col sm:flex-row justify-center gap-3 pt-2">
+              <div className="flex flex-col sm:flex-row flex-wrap justify-center gap-3 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setInvoiceModalOpen(true)}
+                  className="px-5 py-3 rounded-xl bg-[#FAF6EC] dark:bg-[#1E1C16] border border-[#D4AF37]/60 hover:border-[#FF6B00] text-[#111113] dark:text-[#F7F6F3] font-bold text-sm transition-colors flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <Printer className="w-4 h-4 text-[#FF6B00]" />
+                  <span>
+                    {language === 'ar'
+                      ? 'الفاتورة الأصلية المختومة (PDF / QR)'
+                      : language === 'fr'
+                      ? 'Facture Certifiée (PDF / QR)'
+                      : 'Certified Invoice (PDF / QR)'}
+                  </span>
+                </button>
                 <button
                   type="button"
                   onClick={handleTrackOrderNow}
@@ -1409,12 +1427,12 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                               {item.product.name[language] || item.product.name.ar}
                             </p>
                             <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980] font-mono tabular-nums">
-                              {item.quantity} × {item.product.price.toFixed(3)} {currencyLabel}
+                              {item.quantity} × {formatAmount(item.product.price)} {currencyLabel}
                             </p>
                           </div>
                         </div>
                         <span className="text-xs font-black text-[#111113] dark:text-[#F7F6F3] font-mono tabular-nums shrink-0">
-                          {(item.product.price * item.quantity).toFixed(3)} {currencyLabel}
+                          {formatAmount(item.product.price * item.quantity)} {currencyLabel}
                         </span>
                       </div>
                     ))}
@@ -1445,14 +1463,14 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                           <div className="flex justify-between text-[#5A5854] dark:text-[#B5B0A8]">
                             <span>{t.payments.subtotal}</span>
                             <span className="font-mono tabular-nums font-bold">
-                              {effSubtotal.toFixed(3)} {currencyLabel}
+                              {formatAmount(effSubtotal)} {currencyLabel}
                             </span>
                           </div>
                           {effDiscount > 0 && (
                             <div className="flex justify-between text-emerald-600 dark:text-emerald-400">
                               <span>{t.payments.discount}</span>
                               <span className="font-mono tabular-nums font-bold">
-                                -{effDiscount.toFixed(3)} {currencyLabel}
+                                -{formatAmount(effDiscount)} {currencyLabel}
                               </span>
                             </div>
                           )}
@@ -1462,7 +1480,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                                 {t.payments.tax} ({paymentConfig.taxRatePercent}%)
                               </span>
                               <span className="font-mono tabular-nums font-bold">
-                                {effTax.toFixed(3)} {currencyLabel}
+                                {formatAmount(effTax)} {currencyLabel}
                               </span>
                             </div>
                           )}
@@ -1479,7 +1497,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                                 ? '—'
                                 : effShipping === 0
                                 ? t.cart.freeShipping
-                                : `${effShipping.toFixed(3)} ${currencyLabel}`}
+                                : `${formatAmount(effShipping)} ${currencyLabel}`}
                             </span>
                           </div>
                           {serverQuote?.estimatedDelivery && (
@@ -1499,7 +1517,7 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
                               {t.payments.totalAmount}
                             </span>
                             <span className="text-2xl font-black text-[#FF6B00] tabular-nums font-mono">
-                              {effTotal.toFixed(3)} {currencyLabel}
+                              {formatAmount(effTotal)} {currencyLabel}
                             </span>
                           </div>
 
@@ -1617,6 +1635,23 @@ export const CheckoutModal: React.FC<CheckoutModalProps> = ({ isOpen, onClose })
           setCurrentView(view);
         }}
       />
+
+      {invoiceModalOpen && completedOrder && (
+        <BanknoteInvoiceModal
+          orderIdOrTracking={completedOrder.trackingNumber}
+          trackingToken={completedTrackingToken}
+          initialLanguage={language}
+          siteSettings={siteSettings}
+          onClose={() => setInvoiceModalOpen(false)}
+          onOpenVerificationPage={(invNo, hashPrefix) => {
+            setInvoiceModalOpen(false);
+            handleCloseModal();
+            const verifyPath = `/verify-invoice/${encodeURIComponent(invNo)}?h=${encodeURIComponent(hashPrefix)}`;
+            window.history.pushState({}, '', verifyPath);
+            window.dispatchEvent(new PopStateEvent('popstate'));
+          }}
+        />
+      )}
     </div>
   );
 };

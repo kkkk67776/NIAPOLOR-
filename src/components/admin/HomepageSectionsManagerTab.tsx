@@ -43,6 +43,7 @@ import {
   type HomepageSectionTemplate,
 } from '../../data/homepageSectionTemplates';
 import { HomepageSectionTemplateLibrary } from './HomepageSectionTemplateLibrary';
+import { formatAmount } from '../../lib/currency';
 import { resolveCategoryLabel, sortCategories } from '../../data/marketplaceCategories';
 
 const LAYOUT_LABELS: Record<HomepageSectionLayout, string> = {
@@ -1239,7 +1240,7 @@ export const HomepageSectionsManagerTab: React.FC = () => {
                                   <span className="truncate font-bold">{p.name.ar || p.name.en}</span>
                                 </div>
                                 <span className="text-[10px] font-mono text-[#FF6B00] shrink-0">
-                                  {p.price.toFixed(3)} TND
+                                  {formatAmount(p.price)} TND
                                 </span>
                               </label>
                             );
@@ -1414,7 +1415,7 @@ export const HomepageSectionsManagerTab: React.FC = () => {
                               >
                                 <div className="font-bold truncate">{p.name[language] || p.name.ar}</div>
                                 <div className="text-[#FF6B00] font-black tabular-nums">
-                                  {p.price.toFixed(3)} TND
+                                  {formatAmount(p.price)} TND
                                 </div>
                               </div>
                             ))}

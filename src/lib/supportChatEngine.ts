@@ -12,6 +12,7 @@ import type {
 } from '../types';
 import { getTranslation } from '../data/translations';
 import { getAdminAuthHeaders, notifySessionExpired } from './security';
+import { formatAmount } from './currency';
 
 export const DEFAULT_CHAT_CONFIG: SupportChatConfig = {
   autoReplyEnabled: true,
@@ -131,18 +132,18 @@ export function generateSmartStoreReply(params: {
       const payLabel = (t.payments.statuses as Record<string, string>)[foundOrder.paymentStatus] || foundOrder.paymentStatus;
       if (language === 'fr') {
         return {
-          text: `Commande ${foundOrder.trackingNumber} :\n• Statut : ${statusLabel}\n• Paiement : ${payLabel}\n• Total : ${foundOrder.totalAmount.toFixed(3)} ${t.cart.currency}\n• Transporteur : ${foundOrder.carrierName}`,
+          text: `Commande ${foundOrder.trackingNumber} :\n• Statut : ${statusLabel}\n• Paiement : ${payLabel}\n• Total : ${formatAmount(foundOrder.totalAmount)} ${t.cart.currency}\n• Transporteur : ${foundOrder.carrierName}`,
           actionView: 'my_orders',
         };
       }
       if (language === 'en') {
         return {
-          text: `Order ${foundOrder.trackingNumber}:\n• Status: ${statusLabel}\n• Payment: ${payLabel}\n• Total: ${foundOrder.totalAmount.toFixed(3)} ${t.cart.currency}\n• Carrier: ${foundOrder.carrierName}`,
+          text: `Order ${foundOrder.trackingNumber}:\n• Status: ${statusLabel}\n• Payment: ${payLabel}\n• Total: ${formatAmount(foundOrder.totalAmount)} ${t.cart.currency}\n• Carrier: ${foundOrder.carrierName}`,
           actionView: 'my_orders',
         };
       }
       return {
-        text: `تفاصيل طلبك رقم ${foundOrder.trackingNumber}:\n• الحالة الحالية: ${statusLabel}\n• حالة الدفع: ${payLabel}\n• المبلغ الإجمالي: ${foundOrder.totalAmount.toFixed(3)} ${t.cart.currency}\n• شركة التوصيل: ${foundOrder.carrierName}`,
+        text: `تفاصيل طلبك رقم ${foundOrder.trackingNumber}:\n• الحالة الحالية: ${statusLabel}\n• حالة الدفع: ${payLabel}\n• المبلغ الإجمالي: ${formatAmount(foundOrder.totalAmount)} ${t.cart.currency}\n• شركة التوصيل: ${foundOrder.carrierName}`,
         actionView: 'my_orders',
       };
     }
@@ -168,7 +169,7 @@ export function generateSmartStoreReply(params: {
 
   // 4. Shipping / Delivery / Governorates
   if (/(توصيل|شحن|ولای|ولايه|مده|وقت|سريع|livraison|delai|expedition|gouvernorat|frais|shipping|delivery|governorate|arrive|fast)/i.test(norm)) {
-    const fee = Number(siteSettings.standardShippingFee ?? 7).toFixed(3);
+    const fee = formatAmount(siteSettings.standardShippingFee ?? 7);
     const freeLimit = Number(siteSettings.freeShippingThreshold ?? 150).toFixed(0);
     if (language === 'fr') {
       return {
@@ -373,7 +374,7 @@ export function generateSmartStoreReply(params: {
             : language === 'en'
             ? 'Out of stock'
             : 'غير متوفر';
-        return `• ${name} — ${product.price.toFixed(3)} ${t.cart.currency} (${stockNote})`;
+        return `• ${name} — ${formatAmount(product.price)} ${t.cart.currency} (${stockNote})`;
       });
       if (language === 'fr') {
         return {

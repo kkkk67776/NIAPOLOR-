@@ -16,6 +16,7 @@ import {
   Download,
   Smartphone,
   User,
+  Store,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { Product } from '../types';
@@ -601,6 +602,16 @@ export default function Header(_props: HeaderProps) {
               >
                 <span>{currentUser ? `${t.nav.account} (${currentUser.fullName})` : `${t.nav.account} · ${(t as any).customerAuth?.signInTab || ''}`}</span>
                 <User className="w-4 h-4 text-[#FF6B00] shrink-0" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleNavClick('seller')}
+                className="w-full text-start flex items-center justify-between min-h-[44px] px-3 py-2 rounded-xl bg-transparent hover:bg-[#F5F3EE] dark:hover:bg-[#1E1E22] hover:text-[#FF6B00] transition-colors cursor-pointer"
+              >
+                <span>
+                  {language === 'ar' ? 'بوابة البائع المستقلة' : language === 'fr' ? 'Portail Vendeur' : 'Seller Portal'}
+                </span>
+                <Store className="w-4 h-4 text-[#FF6B00] shrink-0" />
               </button>
               <button
                 type="button"

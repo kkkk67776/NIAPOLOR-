@@ -17,7 +17,9 @@ import {
   Building2,
   Upload,
   FileImage,
+  Printer,
 } from 'lucide-react';
+import { BanknoteInvoiceModal } from './invoices/BanknoteInvoiceModal';
 import { getGovernorateName } from '../data/governorates';
 import { Order, OrderStatus, PosteCcpTransferDetails } from '../types';
 import {
@@ -31,6 +33,7 @@ import {
   trackOrderServer,
 } from '../lib/payments';
 import { handleStoreImageError } from '../lib/imageFallback';
+import { formatAmount } from '../lib/currency';
 
 export const OrderTrackingView: React.FC = () => {
   const { orders, currentUser, language, t, siteSettings, paymentConfig, updateOrderInState, isOnline } = useStore();
@@ -45,6 +48,7 @@ export const OrderTrackingView: React.FC = () => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState('');
   const [actionError, setActionError] = useState('');
+  const [invoiceModalOpen, setInvoiceModalOpen] = useState(false);
 
   // Refund / Cancel request state
   const [showRefundBox, setShowRefundBox] = useState(false);
@@ -217,15 +221,19 @@ export const OrderTrackingView: React.FC = () => {
 
   const statusSteps: { key: OrderStatus; label: string }[] = [
     { key: 'new', label: t.orderStatus.new },
-    { key: 'under_confirmation', label: t.orderStatus.under_confirmation },
+    { key: 'confirmed', label: t.orderStatus.confirmed },
     { key: 'preparing', label: t.orderStatus.preparing },
-    { key: 'out_for_delivery', label: t.orderStatus.out_for_delivery },
+    { key: 'shipped', label: t.orderStatus.shipped },
     { key: 'delivered', label: t.orderStatus.delivered },
   ];
 
   const getStatusIndex = (status: OrderStatus) => {
-    if (status === 'cancelled') return -1;
-    return statusSteps.findIndex((s) => s.key === status);
+    if (status === 'cancelled' || status === 'returned') return -1;
+    if (status === 'under_confirmation' || status === 'confirmed') return 1;
+    if (status === 'preparing' || status === 'ready_to_ship') return 2;
+    if (status === 'shipped' || status === 'out_for_delivery') return 3;
+    if (status === 'delivered' || status === 'completed') return 4;
+    return 0;
   };
 
   const currentStepIndex = activeOrder ? getStatusIndex(activeOrder.status) : 0;
@@ -372,7 +380,21 @@ export const OrderTrackingView: React.FC = () => {
                 <MessageCircle className="w-3.5 h-3.5" />
                 <span>WhatsApp</span>
               </a>
-              {activeOrder.status !== 'cancelled' && activeOrder.paymentStatus !== 'Refunded' && (
+              <button
+                type="button"
+                onClick={() => setInvoiceModalOpen(true)}
+                className="min-h-[44px] px-3.5 py-2 rounded-xl bg-[#FAF6EC] dark:bg-[#1E1C16] border border-[#D4AF37]/60 hover:border-[#FF6B00] text-[#111113] dark:text-[#F7F6F3] text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5 text-[#FF6B00]" />
+                <span>
+                  {language === 'ar'
+                    ? 'الفاتورة المختومة (QR)'
+                    : language === 'fr'
+                    ? 'Facture Certifiée (QR)'
+                    : 'Certified Invoice (QR)'}
+                </span>
+              </button>
+              {activeOrder.status !== 'cancelled' && activeOrder.status !== 'returned' && activeOrder.paymentStatus !== 'Refunded' && (
                 <button
                   type="button"
                   onClick={() => setShowRefundBox(!showRefundBox)}
@@ -628,12 +650,16 @@ export const OrderTrackingView: React.FC = () => {
             )}
 
           {/* Stepper Timeline */}
-          {activeOrder.status === 'cancelled' ? (
+          {activeOrder.status === 'cancelled' || activeOrder.status === 'returned' ? (
             <div className="p-4 rounded-2xl bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 flex items-center gap-3 text-red-800 dark:text-red-300">
               <XCircle className="w-6 h-6 text-red-600 shrink-0" />
               <div>
-                <p className="font-bold text-sm">{t.orderStatus.cancelled}</p>
-                <p className="text-xs opacity-80">{activeOrder.refundReason || 'تم إلغاء الطلب.'}</p>
+                <p className="font-bold text-sm">
+                  {activeOrder.status === 'returned' ? t.orderStatus.returned : t.orderStatus.cancelled}
+                </p>
+                <p className="text-xs opacity-80">
+                  {activeOrder.refundReason || activeOrder.cancelReason || (activeOrder.status === 'returned' ? 'طلب مرتجع.' : 'تم إلغاء الطلب.')}
+                </p>
               </div>
             </div>
           ) : (
@@ -741,12 +767,12 @@ export const OrderTrackingView: React.FC = () => {
                             : it.productName?.[language] || it.productName?.ar || ''}
                         </p>
                         <p className="text-[#7A756D] dark:text-[#8E8980] text-[11px] font-mono">
-                          {it.quantity} × {it.unitPrice.toFixed(3)} {currencyLabel}
+                          {it.quantity} × {formatAmount(it.unitPrice)} {currencyLabel}
                         </p>
                       </div>
                     </div>
                     <span className="font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums font-mono">
-                      {it.totalPrice.toFixed(3)} {currencyLabel}
+                      {formatAmount(it.totalPrice)} {currencyLabel}
                     </span>
                   </div>
                 ))}
@@ -755,7 +781,7 @@ export const OrderTrackingView: React.FC = () => {
                   <div className="flex justify-between font-bold text-sm">
                     <span>{t.tracking.total}</span>
                     <span className="text-[#FF6B00] tabular-nums font-mono">
-                      {activeOrder.totalAmount.toFixed(3)} {currencyLabel}
+                      {formatAmount(activeOrder.totalAmount)} {currencyLabel}
                     </span>
                   </div>
                   <div className="flex justify-between text-[11px] text-[#7A756D] dark:text-[#8E8980]">
@@ -782,6 +808,16 @@ export const OrderTrackingView: React.FC = () => {
           <p className="text-xs text-[#7A756D] dark:text-[#8E8980]">ECH-TN-XXXXXX</p>
         </div>
       ) : null}
+
+      {invoiceModalOpen && activeOrder && (
+        <BanknoteInvoiceModal
+          orderIdOrTracking={activeOrder.trackingNumber}
+          trackingToken={resolveTokenForOrder(activeOrder.trackingNumber)}
+          initialLanguage={language}
+          siteSettings={siteSettings}
+          onClose={() => setInvoiceModalOpen(false)}
+        />
+      )}
     </div>
   );
 };

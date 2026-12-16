@@ -291,10 +291,15 @@ export const translations = {
     orderStatus: {
       new: 'طلب جديد (بانتظار المراجعة)',
       under_confirmation: 'قيد التأكيد الهاتفي',
-      preparing: 'قيد التحضير والتغليف',
-      out_for_delivery: 'خرج للتوصيل مع الساعي',
-      delivered: 'تم التسليم بنجاح',
-      cancelled: 'تم إلغاء الطلب',
+      confirmed: 'تم التأكيد',
+      preparing: 'قيد التجهيز والتغليف',
+      ready_to_ship: 'جاهز للشحن',
+      shipped: 'تم الشحن',
+      out_for_delivery: 'تم الشحن / خرج للتسليم',
+      delivered: 'تم التسليم',
+      completed: 'مكتمل',
+      cancelled: 'ملغى',
+      returned: 'مرتجع',
     },
 
     tracking: {
@@ -1135,10 +1140,15 @@ export const translations = {
     orderStatus: {
       new: 'Nouvelle (En attente de revue)',
       under_confirmation: 'En cours de confirmation téléphonique',
+      confirmed: 'Confirmée',
       preparing: 'En cours de préparation',
-      out_for_delivery: 'Remise au transporteur / En livraison',
-      delivered: 'Livrée avec succès',
+      ready_to_ship: 'Prête pour expédition',
+      shipped: 'Expédiée',
+      out_for_delivery: 'Expédiée / En livraison',
+      delivered: 'Livrée',
+      completed: 'Terminée',
       cancelled: 'Annulée',
+      returned: 'Retournée',
     },
 
     tracking: {
@@ -1979,10 +1989,15 @@ export const translations = {
     orderStatus: {
       new: 'New (Pending Review)',
       under_confirmation: 'Phone Confirmation in Progress',
+      confirmed: 'Confirmed',
       preparing: 'Preparing & Packing',
-      out_for_delivery: 'Out for Delivery with Courier',
-      delivered: 'Successfully Delivered',
+      ready_to_ship: 'Ready to Ship',
+      shipped: 'Shipped',
+      out_for_delivery: 'Shipped / Out for Delivery',
+      delivered: 'Delivered',
+      completed: 'Completed',
       cancelled: 'Cancelled',
+      returned: 'Returned',
     },
 
     tracking: {

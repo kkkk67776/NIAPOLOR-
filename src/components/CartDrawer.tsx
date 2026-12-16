@@ -14,6 +14,7 @@ import {
   WifiOff
 } from 'lucide-react';
 import { handleStoreImageError } from '../lib/imageFallback';
+import { formatAmount } from '../lib/currency';
 
 interface CartDrawerProps {
   onOpenCheckout: () => void;
@@ -109,7 +110,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ onOpenCheckout }) => {
                 {amountLeftForFreeDelivery === 0 ? (
                   <span className="text-emerald-700 dark:text-emerald-400 font-bold">{t.cart.freeShippingEligible}</span>
                 ) : (
-                  <span>{t.cart.addForFreeShipping || 'أضف'} <strong className="text-[#FF6B00] tabular-nums">{amountLeftForFreeDelivery.toFixed(3)} {t.cart.currency}</strong> {t.cart.toGetFreeShipping || 'لتحصل على توصيل مجاني!'}</span>
+                  <span>{t.cart.addForFreeShipping || 'أضف'} <strong className="text-[#FF6B00] tabular-nums">{formatAmount(amountLeftForFreeDelivery)} {t.cart.currency}</strong> {t.cart.toGetFreeShipping || 'لتحصل على توصيل مجاني!'}</span>
                 )}
               </span>
               <span className="text-[11px] text-[#7A756D] dark:text-[#8E8980] tabular-nums">{Math.round(progressToFreeDelivery)}%</span>
@@ -155,7 +156,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ onOpenCheckout }) => {
                   </h4>
                   <div className="text-xs text-[#7A756D] dark:text-[#8E8980] flex items-center gap-2 mt-0.5">
                     <span className="font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums">
-                      {item.product.price.toFixed(3)} {t.cart.currency}
+                      {formatAmount(item.product.price)} {t.cart.currency}
                     </span>
                     <span className="text-[11px] text-[#7A756D] dark:text-[#8E8980]">× {item.quantity}</span>
                   </div>
@@ -246,18 +247,18 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ onOpenCheckout }) => {
             <div className="space-y-1.5 text-xs text-[#5A5854] dark:text-[#B5B0A8] pt-2 border-t border-[#E6E2D8] dark:border-[#23232C]">
               <div className="flex justify-between">
                 <span>{t.cart.subtotal}</span>
-                <span className="font-bold text-[#111113] dark:text-[#F7F6F3] tabular-nums">{cartSubtotal.toFixed(3)} {t.cart.currency}</span>
+                <span className="font-bold text-[#111113] dark:text-[#F7F6F3] tabular-nums">{formatAmount(cartSubtotal)} {t.cart.currency}</span>
               </div>
               {cartDiscountAmount > 0 && (
                 <div className="flex justify-between text-emerald-700 dark:text-emerald-400 font-bold">
                   <span>{t.cart.discount}</span>
-                  <span className="tabular-nums">-{cartDiscountAmount.toFixed(3)} {t.cart.currency}</span>
+                  <span className="tabular-nums">-{formatAmount(cartDiscountAmount)} {t.cart.currency}</span>
                 </div>
               )}
               {cartTaxAmount > 0 && (
                 <div className="flex justify-between">
                   <span>{t.payments.tax} ({paymentConfig.taxRatePercent}%)</span>
-                  <span className="font-bold text-[#111113] dark:text-[#F7F6F3] tabular-nums">{cartTaxAmount.toFixed(3)} {t.cart.currency}</span>
+                  <span className="font-bold text-[#111113] dark:text-[#F7F6F3] tabular-nums">{formatAmount(cartTaxAmount)} {t.cart.currency}</span>
                 </div>
               )}
               <div className="flex justify-between">
@@ -266,13 +267,13 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({ onOpenCheckout }) => {
                   {cartShippingFee === 0 ? (
                     <span className="text-emerald-700 dark:text-emerald-400">{t.cart.freeShipping}</span>
                   ) : (
-                    `${cartShippingFee.toFixed(3)} ${t.cart.currency}`
+                    `${formatAmount(cartShippingFee)} ${t.cart.currency}`
                   )}
                 </span>
               </div>
               <div className="flex justify-between text-sm font-black text-[#111113] dark:text-[#F7F6F3] pt-2 border-t border-[#E6E2D8] dark:border-[#23232C]">
                 <span>{t.cart.total}</span>
-                <span className="text-[#FF6B00] text-base tabular-nums">{cartTotal.toFixed(3)} {t.cart.currency}</span>
+                <span className="text-[#FF6B00] text-base tabular-nums">{formatAmount(cartTotal)} {t.cart.currency}</span>
               </div>
             </div>
 

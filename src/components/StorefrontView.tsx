@@ -22,6 +22,7 @@ import {
 import { TUNISIAN_GOVERNORATES } from '../data/governorates';
 import { CategoryItem, HomepageSectionConfig, Product } from '../types';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
+import { formatAmount } from '../lib/currency';
 import {
   MARKETPLACE_MAIN_CATEGORIES,
   MARKETPLACE_TEMPLATE_MAP,
@@ -575,7 +576,7 @@ export const StorefrontView: React.FC = () => {
                   <div className="flex flex-col sm:flex-row items-end sm:items-center gap-1.5 sm:gap-2.5 shrink-0">
                     <div className="text-end">
                       <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums block leading-none">
-                        {product.price.toFixed(3)}
+                        {formatAmount(product.price)}
                       </span>
                       <span className="text-[9px] font-bold text-[#FF6B00]">{t.cart.currency}</span>
                     </div>
@@ -664,7 +665,7 @@ export const StorefrontView: React.FC = () => {
                       <div className="pt-2 mt-1.5 border-t border-[#ECE8DF] dark:border-[#1E1E26] flex items-center justify-between gap-2">
                         <div>
                           <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums block leading-none">
-                            {product.price.toFixed(3)}
+                            {formatAmount(product.price)}
                           </span>
                           <span className="text-[9px] text-[#FF6B00] font-bold">{t.cart.currency}</span>
                         </div>
@@ -790,11 +791,11 @@ export const StorefrontView: React.FC = () => {
                       </h3>
                       <div className="flex items-baseline gap-1.5 pt-0.5 flex-wrap">
                         <span className="text-xs sm:text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums">
-                          {product.price.toFixed(3)} <span className="text-[#FF6B00]">{t.cart.currency}</span>
+                          {formatAmount(product.price)} <span className="text-[#FF6B00]">{t.cart.currency}</span>
                         </span>
                         {product.originalPrice && product.originalPrice > product.price && (
                           <span className="text-[10px] text-[#8A857C] dark:text-[#6E6A63] line-through tabular-nums">
-                            {product.originalPrice.toFixed(3)}
+                            {formatAmount(product.originalPrice)}
                           </span>
                         )}
                       </div>

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { handleStoreImageError } from '../lib/imageFallback';
 import { shouldHideFloatingLauncher } from '../lib/floatingUiCoordinator';
+import { formatAmount } from '../lib/currency';
 
 export const FloatingActions: React.FC = () => {
   const {
@@ -383,7 +384,7 @@ export const FloatingActions: React.FC = () => {
                                       {prod.name}
                                     </span>
                                     <span className="text-[10px] font-black text-[#FF6B00] font-mono tabular-nums">
-                                      {Number(prod.price).toFixed(3)} {t.cart.currency}
+                                      {formatAmount(prod.price)} {t.cart.currency}
                                     </span>
                                   </div>
                                 </div>

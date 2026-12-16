@@ -23,6 +23,7 @@ import {
 } from '../lib/payments';
 import { isOwnerUnlocked } from '../lib/security';
 import { handleStoreImageError } from '../lib/imageFallback';
+import { formatAmount } from '../lib/currency';
 
 // 1. The Promise Page (الوعد)
 export const PromiseView: React.FC = () => {
@@ -221,7 +222,7 @@ export const CompaniesView: React.FC = () => {
                         />
                         <div className="overflow-hidden">
                           <p className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">{p.name[language]}</p>
-                          <p className="text-xs font-black text-[#FF6B00] tabular-nums">{p.price.toFixed(3)} {t.cart.currency}</p>
+                          <p className="text-xs font-black text-[#FF6B00] font-mono tabular-nums">{formatAmount(p.price)} {t.cart.currency}</p>
                         </div>
                       </div>
                     ))}
@@ -312,31 +313,31 @@ export const CompaniesView: React.FC = () => {
                     <div className="p-3 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A]">
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">إجمالي المبيعات</span>
                       <strong className="text-sm font-black font-mono tabular-nums">
-                        {vendorFinancials.grossTotal.toFixed(3)} {vendorFinancials.currency}
+                        {formatAmount(vendorFinancials.grossTotal)} {vendorFinancials.currency}
                       </strong>
                     </div>
                     <div className="p-3 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A]">
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">عمولة المنصة المقتطعة</span>
                       <strong className="text-sm font-black text-[#FF6B00] font-mono tabular-nums">
-                        {vendorFinancials.commissionTotal.toFixed(3)} {vendorFinancials.currency}
+                        {formatAmount(vendorFinancials.commissionTotal)} {vendorFinancials.currency}
                       </strong>
                     </div>
                     <div className="p-3 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A]">
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">رصيد معلق (قبل تأكيد الدفع)</span>
                       <strong className="text-sm font-black text-amber-600 font-mono tabular-nums">
-                        {vendorFinancials.netPending.toFixed(3)} {vendorFinancials.currency}
+                        {formatAmount(vendorFinancials.netPending)} {vendorFinancials.currency}
                       </strong>
                     </div>
                     <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/20">
                       <span className="text-[10px] text-emerald-700 dark:text-emerald-300 block">صافي مؤهل للصرف</span>
                       <strong className="text-sm font-black text-emerald-700 dark:text-emerald-300 font-mono tabular-nums">
-                        {vendorFinancials.netEligible.toFixed(3)} {vendorFinancials.currency}
+                        {formatAmount(vendorFinancials.netEligible)} {vendorFinancials.currency}
                       </strong>
                     </div>
                     <div className="p-3 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A] sm:col-span-2">
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">تمت تسويته وصرفه</span>
                       <strong className="text-sm font-black text-blue-600 dark:text-blue-400 font-mono tabular-nums">
-                        {vendorFinancials.netSettled.toFixed(3)} {vendorFinancials.currency}
+                        {formatAmount(vendorFinancials.netSettled)} {vendorFinancials.currency}
                       </strong>
                     </div>
                   </div>
@@ -367,9 +368,9 @@ export const CompaniesView: React.FC = () => {
                             </span>
                           </div>
                           <div className="text-end font-mono tabular-nums">
-                            <div className="font-black">{sub.netVendorAmount.toFixed(3)} {vendorFinancials.currency} صافي</div>
+                            <div className="font-black">{formatAmount(sub.netVendorAmount)} {vendorFinancials.currency} صافي</div>
                             <div className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">
-                              الإجمالي {sub.grossAmount.toFixed(3)} • العمولة {sub.commissionAmount.toFixed(3)}
+                              الإجمالي {formatAmount(sub.grossAmount)} • العمولة {formatAmount(sub.commissionAmount)}
                             </div>
                           </div>
                         </div>

@@ -21,7 +21,10 @@ import {
   Cookie,
   CheckCircle2,
   ExternalLink,
+  Printer,
 } from 'lucide-react';
+import { BanknoteInvoiceModal } from './invoices/BanknoteInvoiceModal';
+import { formatAmount } from '../lib/currency';
 import {
   TUNISIAN_GOVERNORATES,
   getDelegationsForGovernorate,
@@ -88,6 +91,7 @@ export const CustomerPortal: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'orders' | 'addresses' | 'wishlist' | 'privacy'>(
     currentView === 'wishlist' ? 'wishlist' : 'orders'
   );
+  const [invoiceOrderTarget, setInvoiceOrderTarget] = useState<string | null>(null);
 
   // Privacy & Data Rights Center states
   const [profileFullName, setProfileFullName] = useState('');
@@ -501,7 +505,7 @@ export const CustomerPortal: React.FC = () => {
                         {prod.name[language]}
                       </h4>
                       <p className="text-xs font-black text-[#FF6B00] tabular-nums mt-1">
-                        {prod.price.toFixed(3)} {t.cart.currency}
+                        {formatAmount(prod.price)} {t.cart.currency}
                       </p>
                     </div>
                   </div>
@@ -663,6 +667,20 @@ export const CustomerPortal: React.FC = () => {
                     </span>
                     <button
                       type="button"
+                      onClick={() => setInvoiceOrderTarget(order.id)}
+                      className="text-xs px-2.5 py-1 rounded-lg border border-[#D4AF37]/60 bg-[#FAF6EC] dark:bg-[#1E1C16] text-[#111113] dark:text-[#F7F6F3] hover:border-[#FF6B00] font-bold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Printer className="w-3 h-3 text-[#FF6B00]" />
+                      <span>
+                        {language === 'ar'
+                          ? 'الفاتورة'
+                          : language === 'fr'
+                          ? 'Facture'
+                          : 'Invoice'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setCurrentView('my_orders')}
                       className="text-xs text-[#FF6B00] hover:underline font-bold cursor-pointer"
                     >
@@ -678,7 +696,7 @@ export const CustomerPortal: React.FC = () => {
                       ` (${order.shippingAddress.delegation || order.shippingAddress.city})`}
                   </span>
                   <span className="text-sm font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums">
-                    {order.totalAmount.toFixed(3)} {t.cart.currency}
+                    {formatAmount(order.totalAmount)} {t.cart.currency}
                   </span>
                 </div>
               </div>
@@ -881,7 +899,7 @@ export const CustomerPortal: React.FC = () => {
                         {prod.name[language]}
                       </h4>
                       <p className="text-xs font-black text-[#FF6B00] tabular-nums mt-1">
-                        {prod.price.toFixed(3)} {t.cart.currency}
+                        {formatAmount(prod.price)} {t.cart.currency}
                       </p>
                     </div>
                   </div>
@@ -1152,6 +1170,15 @@ export const CustomerPortal: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {invoiceOrderTarget && (
+        <BanknoteInvoiceModal
+          orderIdOrTracking={invoiceOrderTarget}
+          initialLanguage={language}
+          siteSettings={siteSettings}
+          onClose={() => setInvoiceOrderTarget(null)}
+        />
       )}
     </div>
   );

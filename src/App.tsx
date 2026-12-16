@@ -55,6 +55,8 @@ const ShippingView = lazy(() => import('./components/LegalInfoPages').then(m => 
 const FaqView = lazy(() => import('./components/LegalInfoPages').then(m => ({ default: m.FaqView })));
 const LegalNoticeView = lazy(() => import('./components/LegalInfoPages').then(m => ({ default: m.LegalNoticeView })));
 const SellerTermsView = lazy(() => import('./components/LegalInfoPages').then(m => ({ default: m.SellerTermsView })));
+const SellerPortalView = lazy(() => import('./components/seller/SellerPortalView').then(m => ({ default: m.SellerPortalView })));
+const InvoiceVerificationView = lazy(() => import('./components/invoices/InvoiceVerificationView').then(m => ({ default: m.InvoiceVerificationView })));
 
 const RouteFallback: React.FC = () => {
   return (
@@ -346,6 +348,10 @@ const AppContent: React.FC = () => {
         setCurrentView('legal');
       } else if (path === '/seller-terms' || path === '/seller_terms') {
         setCurrentView('seller_terms');
+      } else if (path === '/seller' || path === '/seller-portal') {
+        setCurrentView('seller');
+      } else if (path === '/verify-invoice' || path.startsWith('/verify-invoice/')) {
+        setCurrentView('verify_invoice');
       } else {
         setCurrentView('store');
       }
@@ -549,6 +555,8 @@ const AppContent: React.FC = () => {
                 {currentView === 'terms' && <TermsView />}
                 {currentView === 'legal' && <LegalNoticeView />}
                 {currentView === 'seller_terms' && <SellerTermsView />}
+                {currentView === 'seller' && <SellerPortalView />}
+                {currentView === 'verify_invoice' && <InvoiceVerificationView />}
               </>
             )}
           </Suspense>

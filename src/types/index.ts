@@ -3,10 +3,15 @@ export type Language = 'ar' | 'fr' | 'en';
 export type OrderStatus = 
   | 'new' 
   | 'under_confirmation' 
+  | 'confirmed'
   | 'preparing' 
+  | 'ready_to_ship'
+  | 'shipped'
   | 'out_for_delivery' 
   | 'delivered' 
-  | 'cancelled';
+  | 'completed'
+  | 'cancelled'
+  | 'returned';
 
 export interface MultilingualText {
   ar: string;
@@ -69,6 +74,11 @@ export interface Product {
   pickupAvailable?: boolean;
   deliveryCost?: number;
   deliveryTime?: string;
+  // Multi-vendor seller portal workflow (backwards-compatible optional fields)
+  sellerApprovalStatus?: 'approved' | 'pending_review' | 'rejected';
+  sellerDeletionRequested?: boolean;
+  sellerDeletionReason?: string;
+  createdBySellerId?: string;
 }
 
 export interface CompanyLegalMetadata {
@@ -756,3 +766,353 @@ export interface PromoBanner {
   link?: string;
   bgGradient?: string;
 }
+
+// ==========================================
+// Multi-Vendor Seller Portal & RBAC Types
+// ==========================================
+
+export type SellerAccountStatus = 'active' | 'suspended';
+
+export interface SellerPermissions {
+  canAddProducts: boolean;
+  canEditProducts: boolean;
+  canDeleteProducts: boolean; // request deletion / hide product
+  canUpdateOrderStatus: boolean;
+  requiresProductApproval: boolean;
+}
+
+export interface SellerAccountPublic {
+  id: string;
+  vendorId: string; // Linked 1:1 with Company.id
+  storeName: string;
+  ownerName: string;
+  email: string;
+  phone: string;
+  governorate: string;
+  address?: string;
+  logo?: string;
+  status: SellerAccountStatus;
+  permissions: SellerPermissions;
+  commissionRateOverride?: number | null;
+  mustChangePassword?: boolean;
+  lastLoginAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VendorSettlementRecord {
+  id: string;
+  settlementNumber: string;
+  vendorId: string;
+  vendorName: string;
+  amount: number;
+  currency: string;
+  ledgerIds: string[];
+  ordersCount: number;
+  note?: string;
+  settledBy: string;
+  settledAt: string;
+}
+
+export interface SellerActivityEntry {
+  id: string;
+  vendorId: string;
+  sellerId: string;
+  action: string;
+  details: string;
+  targetId?: string;
+  timestamp: string;
+}
+
+export interface SellerScopedOrder {
+  id: string;
+  trackingNumber: string;
+  subOrderId: string;
+  createdAt: string;
+  updatedAt: string;
+  status: OrderStatus;
+  paymentMethod: PaymentMethodType;
+  paymentStatus: PaymentStatus;
+  carrierName: string;
+  estimatedDelivery?: string;
+  customerName: string;
+  customerPhone: string;
+  shippingAddress: CustomerAddress;
+  sellerItems: OrderItem[];
+  sellerGrossTotal: number;
+  commissionRate: number;
+  commissionAmount: number;
+  netVendorAmount: number;
+  payoutStatus: 'pending' | 'eligible' | 'settled' | 'reversed';
+  orderTotalAmount: number;
+  isMultiVendorOrder: boolean;
+  notes?: string;
+  statusHistory: {
+    status: OrderStatus;
+    timestamp: string;
+    note?: string;
+  }[];
+}
+
+export interface SellerTopProductStat {
+  productId: string;
+  productName: MultilingualText;
+  productImage: string;
+  unitsSold: number;
+  grossRevenue: number;
+  currentStock: number;
+  price: number;
+  active: boolean;
+}
+
+export interface SellerDashboardResponse {
+  seller: SellerAccountPublic;
+  company: Company | null;
+  currency: string;
+  commissionRatePercent: number;
+  salesStats: {
+    dailySales: number;
+    weeklySales: number;
+    monthlySales: number;
+    grossProductsSold: number;
+    totalCommissionDeducted: number;
+    netSellerEarnings: number;
+    pendingBalance: number;
+    eligibleBalance: number;
+    settledBalance: number;
+    reversedBalance: number;
+  };
+  orderCounts: {
+    total: number;
+    new: number;
+    inProgress: number;
+    completed: number;
+    cancelledOrReturned: number;
+  };
+  topProducts: SellerTopProductStat[];
+  recentOrders: SellerScopedOrder[];
+  recentActivities: SellerActivityEntry[];
+}
+
+export interface SellerFinancialsResponse {
+  vendorId: string;
+  storeName: string;
+  currency: string;
+  commissionRatePercent: number;
+  grossTotal: number;
+  commissionTotal: number;
+  netPending: number;
+  netEligible: number;
+  netSettled: number;
+  netReversed: number;
+  ledgerEntries: VendorLedgerEntry[];
+  settlements: VendorSettlementRecord[];
+}
+
+// ==========================================
+// Anti-Counterfeit Cryptographic Invoice System
+// ==========================================
+
+export type InvoiceDocumentKind =
+  | 'proforma_order'
+  | 'confirmed_invoice'
+  | 'delivery_in_progress'
+  | 'final_receipt'
+  | 'cancellation_notice';
+
+export type InvoiceTrustLevel =
+  | 'external_kms'
+  | 'server_env_ed25519'
+  | 'ephemeral_preview';
+
+export type InvoiceVerificationStatus =
+  | 'authentic'
+  | 'cancelled'
+  | 'superseded'
+  | 'tampered'
+  | 'forged'
+  | 'not_found';
+
+export interface SignedInvoiceItem {
+  productId: string;
+  sku?: string;
+  productName: MultilingualText;
+  companyId?: string;
+  companyName?: string;
+  unitPriceMillimes: number;
+  quantity: number;
+  totalPriceMillimes: number;
+  unitPrice: number;
+  totalPrice: number;
+}
+
+export interface SignedInvoicePayload {
+  schemaVersion: '1.0';
+  invoiceNumber: string;
+  serialNumber: string;
+  version: number;
+  previousVersionHash: string | null;
+  orderId: string;
+  trackingNumber: string;
+  paymentReference?: string;
+  issuedAt: string;
+  documentKind: InvoiceDocumentKind;
+  orderStatus: OrderStatus;
+  paymentStatus: PaymentStatus;
+  paymentMethod: PaymentMethodType;
+  isPaid: boolean;
+  amountDueMillimes: number;
+  amountDue: number;
+  currency: string;
+  subtotalMillimes: number;
+  discountMillimes: number;
+  taxAmountMillimes: number;
+  shippingFeeMillimes: number;
+  totalAmountMillimes: number;
+  subtotal: number;
+  discount: number;
+  taxAmount: number;
+  shippingFee: number;
+  totalAmount: number;
+  couponCode?: string;
+  carrierName: string;
+  sellerEntities: Array<{
+    vendorId: string;
+    vendorName: string;
+  }>;
+  customerBindingHash: string;
+  items: SignedInvoiceItem[];
+  issuerMeta: {
+    platformName: 'NIAPOLOR';
+    domain: string;
+    legalEntity?: string;
+    rneNumber?: string;
+    taxId?: string;
+  };
+}
+
+export interface SignedInvoiceRecord {
+  id: string;
+  invoiceNumber: string;
+  serialNumber: string;
+  orderId: string;
+  trackingNumber: string;
+  version: number;
+  previousVersionHash: string | null;
+  payload: SignedInvoicePayload;
+  payloadHash: string;
+  signatureAlgorithm: 'Ed25519';
+  signature: string;
+  keyId: string;
+  publicKeyFingerprint: string;
+  trustLevel: InvoiceTrustLevel;
+  signerModeLabel: string;
+  supersededByInvoiceNumber?: string;
+  supersededAt?: string;
+  isActive: boolean;
+  reason: string;
+  actor: string;
+}
+
+export interface AuthorizedInvoiceBundle {
+  activeInvoice: SignedInvoiceRecord;
+  versions: SignedInvoiceRecord[];
+  customerDisplay: {
+    customerName: string;
+    customerPhone: string;
+    customerEmail?: string;
+    governorate: string;
+    delegation?: string;
+    street: string;
+    piiMasked?: boolean;
+  };
+  verificationUrlPath: string;
+  auditEvents: InvoiceAuditEvent[];
+}
+
+export interface InvoiceAuditEvent {
+  id: string;
+  timestamp: string;
+  action:
+    | 'ISSUED'
+    | 'VERSION_CHAINED'
+    | 'VOIDED'
+    | 'VERIFIED_PUBLIC'
+    | 'VERIFY_TAMPER_DETECTED'
+    | 'VERIFY_FORGED_DETECTED'
+    | 'DUPLICATE_REJECTED';
+  invoiceNumber: string;
+  serialNumber: string;
+  orderId: string;
+  trackingNumber: string;
+  actor: string;
+  details: string;
+}
+
+export interface InvoiceSignaturePublicInfo {
+  keyId: string;
+  algorithm: 'Ed25519';
+  publicKeyPem: string;
+  publicKeyFingerprint: string;
+  trustLevel: InvoiceTrustLevel;
+  externalVerifierUrl?: string;
+  keyCustodyNotice: MultilingualText;
+}
+
+export interface InvoiceVerificationResult {
+  ok: boolean;
+  status: InvoiceVerificationStatus;
+  checkedAt: string;
+  queryRef: string;
+  invoiceNumber?: string;
+  serialNumber?: string;
+  trackingNumber?: string;
+  issuedAt?: string;
+  version?: number;
+  totalVersionsForOrder?: number;
+  supersededByInvoiceNumber?: string;
+  documentKind?: InvoiceDocumentKind;
+  orderStatus?: OrderStatus;
+  paymentStatus?: PaymentStatus;
+  paymentMethod?: PaymentMethodType;
+  isPaid?: boolean;
+  amountDue?: number;
+  currency?: string;
+  subtotal?: number;
+  discount?: number;
+  taxAmount?: number;
+  shippingFee?: number;
+  totalAmount?: number;
+  signatureAlgorithm?: 'Ed25519';
+  keyId?: string;
+  publicKeyFingerprint?: string;
+  trustLevel?: InvoiceTrustLevel;
+  payloadHashPrefix?: string;
+  signaturePrefix?: string;
+  previousVersionHashPrefix?: string | null;
+  checks: {
+    recordFound: boolean;
+    digestMatches: boolean;
+    ed25519SignatureValid: boolean;
+    keyTrusted: boolean;
+    hashChainValid: boolean;
+    orderParityValid: boolean;
+    qrDigestMatches: boolean;
+    printedAmountMatches: boolean | null;
+    printedSerialMatches: boolean | null;
+  };
+  reasons: string[];
+  publicSecurityInfo: InvoiceSignaturePublicInfo;
+  versionHistory: Array<{
+    invoiceNumber: string;
+    serialNumber: string;
+    version: number;
+    documentKind: InvoiceDocumentKind;
+    issuedAt: string;
+    totalAmount: number;
+    currency: string;
+    payloadHashPrefix: string;
+    isActive: boolean;
+  }>;
+}
+

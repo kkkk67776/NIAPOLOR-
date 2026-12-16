@@ -45,6 +45,7 @@ import {
   Order,
   PaymentStatus,
 } from '../types';
+import { formatAmount, parseCurrencyInput } from '../lib/currency';
 
 type SubTab =
   | 'settings'
@@ -250,8 +251,8 @@ export const PaymentManagementTab: React.FC = () => {
     setSavingConfig(true);
     const parsedComm = parseFloat(commissionRate);
     const parsedTax = parseFloat(taxRate);
-    const parsedShipFee = shippingFee.trim() === '' ? null : parseFloat(shippingFee);
-    const parsedFreeThresh = freeShippingThreshold.trim() === '' ? null : parseFloat(freeShippingThreshold);
+    const parsedShipFee = shippingFee.trim() === '' ? null : parseCurrencyInput(shippingFee);
+    const parsedFreeThresh = freeShippingThreshold.trim() === '' ? null : parseCurrencyInput(freeShippingThreshold);
 
     const payload: any = {
       currency,
@@ -421,7 +422,7 @@ export const PaymentManagementTab: React.FC = () => {
     await loadAll();
     showBanner(
       'ok',
-      `تم تسجيل تسوية مستحقات (${vendorName}) بمبلغ ${(res.settledTotal || 0).toFixed(3)} ${
+      `تم تسجيل تسوية مستحقات (${vendorName}) بمبلغ ${formatAmount(res.settledTotal || 0)} ${
         overview?.config.currency || 'TND'
       } ✓`
     );
@@ -508,7 +509,7 @@ export const PaymentManagementTab: React.FC = () => {
             {language === 'ar' ? 'المدفوعات المؤكدة (Paid)' : 'Confirmed Paid'}
           </span>
           <span className="text-lg font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-1 block">
-            {totalGrossRevenue.toFixed(3)} {currentCfg.currency}
+            {formatAmount(totalGrossRevenue)} {currentCfg.currency}
           </span>
         </div>
 
@@ -526,7 +527,7 @@ export const PaymentManagementTab: React.FC = () => {
             {language === 'ar' ? 'مستحقات البائعين المؤهلة' : 'Vendor Eligible Payouts'}
           </span>
           <span className="text-lg font-black text-[#FF6B00] font-mono tabular-nums mt-1 block">
-            {totalVendorEligible.toFixed(3)} {currentCfg.currency}
+            {formatAmount(totalVendorEligible)} {currentCfg.currency}
           </span>
         </div>
 
@@ -535,7 +536,7 @@ export const PaymentManagementTab: React.FC = () => {
             {language === 'ar' ? 'دعم NIAPOLOR المستقل (Paid)' : 'Support NIAPOLOR (Paid)'}
           </span>
           <span className="text-lg font-black text-blue-600 dark:text-blue-400 font-mono tabular-nums mt-1 block">
-            {(overview?.supportTotalPaid || 0).toFixed(3)} {currentCfg.currency}
+            {formatAmount(overview?.supportTotalPaid || 0)} {currentCfg.currency}
           </span>
         </div>
       </div>
@@ -1219,7 +1220,7 @@ export const PaymentManagementTab: React.FC = () => {
                         </span>
                       </div>
                       <span className="text-base font-black font-mono tabular-nums text-[#111113] dark:text-[#F7F6F3]">
-                        {tx.amount.toFixed(3)} {tx.currency}
+                        {formatAmount(tx.amount)} {tx.currency}
                       </span>
                     </div>
 
@@ -1286,7 +1287,7 @@ export const PaymentManagementTab: React.FC = () => {
                             className="mt-0.5 w-4 h-4 accent-emerald-600 cursor-pointer shrink-0"
                           />
                           <span>
-                            أؤكد أنني راجعت كشف حساب CCP / البنك وتأكدت من وصول مبلغ ({tx.amount.toFixed(3)} {tx.currency}) فعلياً بالكامل.
+                            أؤكد أنني راجعت كشف حساب CCP / البنك وتأكدت من وصول مبلغ ({formatAmount(tx.amount)} {tx.currency}) فعلياً بالكامل.
                           </span>
                         </label>
 
@@ -1360,8 +1361,8 @@ export const PaymentManagementTab: React.FC = () => {
                     <div>
                       <span className="font-mono font-bold text-[#FF6B00]">{req.trackingNumber}</span>
                       <span className="mx-2 text-[#8E8980]">•</span>
-                      <span className="font-bold tabular-nums">
-                        {req.amount.toFixed(3)} {currentCfg.currency}
+                      <span className="font-bold font-mono tabular-nums">
+                        {formatAmount(req.amount)} {currentCfg.currency}
                       </span>
                       <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980] mt-0.5">{req.reason}</p>
                     </div>
@@ -1453,8 +1454,8 @@ export const PaymentManagementTab: React.FC = () => {
                       </div>
 
                       <div className="flex items-center gap-3">
-                        <span className="text-sm font-black tabular-nums text-[#111113] dark:text-[#F7F6F3]">
-                          {tx.amount.toFixed(3)} {tx.currency}
+                        <span className="text-sm font-black font-mono tabular-nums text-[#111113] dark:text-[#F7F6F3]">
+                          {formatAmount(tx.amount)} {tx.currency}
                         </span>
                         <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980]">
                           {new Date(tx.updatedAt).toLocaleString('ar-TN')}
@@ -1532,7 +1533,7 @@ export const PaymentManagementTab: React.FC = () => {
                                 orderId: tx.orderId,
                                 txId: tx.id,
                                 trackingNumber: tx.trackingNumber,
-                                amountLabel: `${tx.amount.toFixed(3)} ${tx.currency}`,
+                                amountLabel: `${formatAmount(tx.amount)} ${tx.currency}`,
                               });
                             } else {
                               handleVerifyPayment(tx.orderId, tx.id, 'approve');
@@ -1644,19 +1645,19 @@ export const PaymentManagementTab: React.FC = () => {
                     <div className="p-2.5 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#32323C]">
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">إجمالي المبيعات</span>
                       <strong className="font-mono tabular-nums">
-                        {vs.grossTotal.toFixed(3)} {currentCfg.currency}
+                        {formatAmount(vs.grossTotal)} {currentCfg.currency}
                       </strong>
                     </div>
                     <div className="p-2.5 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#32323C]">
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">عمولة المنصة</span>
                       <strong className="font-mono tabular-nums text-[#FF6B00]">
-                        {vs.commissionTotal.toFixed(3)} {currentCfg.currency}
+                        {formatAmount(vs.commissionTotal)} {currentCfg.currency}
                       </strong>
                     </div>
                     <div className="p-2.5 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#32323C]">
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">معلق (غير مؤكد)</span>
                       <strong className="font-mono tabular-nums text-amber-600">
-                        {vs.netPending.toFixed(3)} {currentCfg.currency}
+                        {formatAmount(vs.netPending)} {currentCfg.currency}
                       </strong>
                     </div>
                     <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/20">
@@ -1664,13 +1665,13 @@ export const PaymentManagementTab: React.FC = () => {
                         صافي مؤهل للصرف
                       </span>
                       <strong className="font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
-                        {vs.netEligible.toFixed(3)} {currentCfg.currency}
+                        {formatAmount(vs.netEligible)} {currentCfg.currency}
                       </strong>
                     </div>
                     <div className="p-2.5 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#32323C] sm:col-span-2">
                       <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] block">تمت تسويته وصرفه</span>
                       <strong className="font-mono tabular-nums text-blue-600">
-                        {vs.netSettled.toFixed(3)} {currentCfg.currency}
+                        {formatAmount(vs.netSettled)} {currentCfg.currency}
                       </strong>
                     </div>
                   </div>
@@ -1684,7 +1685,7 @@ export const PaymentManagementTab: React.FC = () => {
                     >
                       {actionBusyId === vs.vendorId
                         ? 'جارٍ تسجيل التسوية...'
-                        : `تسجيل تسوية وصرف (${vs.netEligible.toFixed(3)} ${currentCfg.currency})`}
+                        : `تسجيل تسوية وصرف (${formatAmount(vs.netEligible)} ${currentCfg.currency})`}
                     </button>
                   )}
                 </div>
@@ -1742,8 +1743,8 @@ export const PaymentManagementTab: React.FC = () => {
                   </div>
 
                   <div className="flex items-center gap-2 shrink-0">
-                    <span className="text-sm font-black tabular-nums">
-                      {sup.amount.toFixed(3)} {sup.currency}
+                    <span className="text-sm font-black font-mono tabular-nums">
+                      {formatAmount(sup.amount)} {sup.currency}
                     </span>
                     {sup.status !== 'Paid' && sup.status !== 'Cancelled' && (
                       <>
@@ -1853,7 +1854,7 @@ export const PaymentManagementTab: React.FC = () => {
                           value={typeof rule.fee === 'number' ? String(rule.fee) : ''}
                           onChange={(e) => {
                             const val = e.target.value.trim();
-                            const num = val === '' ? null : parseFloat(val);
+                            const num = val === '' ? null : parseCurrencyInput(val);
                             setShippingRules((prev) => ({
                               ...prev,
                               [gov.id]: {
@@ -1952,7 +1953,7 @@ export const PaymentManagementTab: React.FC = () => {
                         fee: null,
                         estimatedDelivery: '24-48 ساعة',
                       };
-                      const numFee = overrideDelFee.trim() === '' ? undefined : parseFloat(overrideDelFee);
+                      const numFee = overrideDelFee.trim() === '' ? undefined : parseCurrencyInput(overrideDelFee);
                       setShippingRules((prev) => ({
                         ...prev,
                         [selectedGovOverride]: {
@@ -2074,10 +2075,10 @@ export const PaymentManagementTab: React.FC = () => {
                   type="button"
                   onClick={() => {
                     const clean = newCouponCode.trim().toUpperCase();
-                    const val = parseFloat(newCouponValue);
+                    const val = parseCurrencyInput(newCouponValue);
                     if (!clean || !Number.isFinite(val) || val <= 0) return;
-                    const minVal = newCouponMin.trim() ? parseFloat(newCouponMin) : undefined;
-                    const maxVal = newCouponMax.trim() ? parseFloat(newCouponMax) : undefined;
+                    const minVal = newCouponMin.trim() ? parseCurrencyInput(newCouponMin) : undefined;
+                    const maxVal = newCouponMax.trim() ? parseCurrencyInput(newCouponMax) : undefined;
                     const nextRule: CouponRule = {
                       code: clean,
                       discountType: newCouponType,
@@ -2107,7 +2108,7 @@ export const PaymentManagementTab: React.FC = () => {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono font-black text-[#FF6B00]">{cp.code}</span>
                     <span className="font-bold">
-                      {cp.discountType === 'percentage' ? `${cp.discountValue}%` : `${cp.discountValue.toFixed(3)} ${currentCfg.currency}`}
+                      {cp.discountType === 'percentage' ? `${cp.discountValue}%` : `${formatAmount(cp.discountValue)} ${currentCfg.currency}`}
                     </span>
                     {typeof cp.minSubtotal === 'number' && (
                       <span className="text-[11px] text-[#7A756D]">Min: {cp.minSubtotal}</span>
@@ -2175,7 +2176,7 @@ export const PaymentManagementTab: React.FC = () => {
                 <div className="flex items-center gap-3 shrink-0">
                   {typeof log.amount === 'number' && (
                     <span className="font-mono font-bold text-[#FF6B00] tabular-nums">
-                      {log.amount.toFixed(3)} {currentCfg.currency}
+                      {formatAmount(log.amount)} {currentCfg.currency}
                     </span>
                   )}
                   <span className="text-[10px] font-mono text-[#7A756D] dark:text-[#8E8980]">

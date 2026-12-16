@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useStore } from '../context/StoreContext';
+import { formatAmount, parseCurrencyInput } from '../lib/currency';
 import { 
   ShieldCheck, 
   Lock, 
@@ -49,6 +50,7 @@ import {
   FolderTree,
   Layers,
   Settings2,
+  Store,
 } from 'lucide-react';
 import {
   Product,
@@ -76,6 +78,7 @@ import { OwnerSecurityCenter } from './security/OwnerSecurityCenter';
 import { HomepageSectionsManagerTab } from './admin/HomepageSectionsManagerTab';
 import { SiteSettingsManagerTab } from './admin/SiteSettingsManagerTab';
 import { OrdersSalesTab } from './admin/OrdersSalesTab';
+import { SellersManagementTab } from './admin/SellersManagementTab';
 import {
   fetchAdminLegalConsents,
   updateAdminPrivacyRequestStatus,
@@ -141,6 +144,7 @@ type DashboardTab =
   | 'products'
   | 'categories'
   | 'partners'
+  | 'sellers'
   | 'banners'
   | 'orders'
   | 'support_chat';
@@ -438,6 +442,10 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
   const [partnerDeliveryCost, setPartnerDeliveryCost] = useState('');
   const [partnerDesc, setPartnerDesc] = useState('');
   const [partnerLogo, setPartnerLogo] = useState('');
+  const [partnerLogoUploading, setPartnerLogoUploading] = useState(false);
+  const [partnerLogoUploadProgress, setPartnerLogoUploadProgress] = useState(0);
+  const [partnerLogoUploadError, setPartnerLogoUploadError] = useState('');
+  const [partnerLogoDomError, setPartnerLogoDomError] = useState(false);
   const [partnerLegalForm, setPartnerLegalForm] = useState('');
   const [partnerRneNumber, setPartnerRneNumber] = useState('');
   const [partnerTaxId, setPartnerTaxId] = useState('');
@@ -1189,12 +1197,14 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           governorate: prodGov || 'tunis',
         };
 
+    const parsedProdPrice = parseCurrencyInput(prodPrice);
+    const parsedProdOriginalPrice = prodOriginalPrice.trim() ? parseCurrencyInput(prodOriginalPrice) : undefined;
     const res = editingProd
       ? await updateProduct(editingProd.id, {
           name: { ar: prodNameAr, fr: prodNameFr || prodNameAr, en: prodNameAr },
           description: { ar: prodDescAr || editingProd.description.ar, fr: prodDescAr || editingProd.description.fr, en: prodDescAr || editingProd.description.en },
-          price: parseFloat(prodPrice) || 0,
-          originalPrice: prodOriginalPrice ? parseFloat(prodOriginalPrice) : undefined,
+          price: parsedProdPrice || 0,
+          originalPrice: parsedProdOriginalPrice && parsedProdOriginalPrice > 0 ? parsedProdOriginalPrice : undefined,
           stock: parseInt(prodStock) || 0,
           category: prodCategory,
           ...partnerSyncFields,
@@ -1205,8 +1215,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           name: { ar: prodNameAr, fr: prodNameFr || prodNameAr, en: prodNameAr },
           description: { ar: prodDescAr, fr: prodDescAr, en: prodDescAr },
           category: prodCategory,
-          price: parseFloat(prodPrice) || 0,
-          originalPrice: prodOriginalPrice ? parseFloat(prodOriginalPrice) : undefined,
+          price: parsedProdPrice || 0,
+          originalPrice: parsedProdOriginalPrice && parsedProdOriginalPrice > 0 ? parsedProdOriginalPrice : undefined,
           stock: parseInt(prodStock) || 10,
           companyId: prodCompanyId,
           companyName: selectedComp?.name || 'NIAPOLOR Distribution',
@@ -1508,6 +1518,9 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     setPartnerDeliveryCost('');
     setPartnerDesc('');
     setPartnerLogo('');
+    setPartnerLogoUploadProgress(0);
+    setPartnerLogoUploadError('');
+    setPartnerLogoDomError(false);
     setPartnerLegalForm('');
     setPartnerRneNumber('');
     setPartnerTaxId('');
@@ -1539,11 +1552,42 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     );
     setPartnerDesc(comp.description?.ar || comp.description?.fr || comp.description?.en || '');
     setPartnerLogo(comp.logo || '');
+    setPartnerLogoUploadProgress(0);
+    setPartnerLogoUploadError('');
+    setPartnerLogoDomError(false);
     setPartnerLegalForm(comp.legalMetadata?.legalForm || '');
     setPartnerRneNumber(comp.legalMetadata?.rneNumber || '');
     setPartnerTaxId(comp.legalMetadata?.taxId || '');
     setPartnerAgreementAccepted(Boolean(comp.legalMetadata?.agreementAccepted));
     setShowAddPartnerModal(true);
+  };
+
+  const handlePartnerLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setEntityModalError('');
+    setPartnerLogoUploadError('');
+    setPartnerLogoDomError(false);
+    setPartnerLogoUploading(true);
+    setPartnerLogoUploadProgress(2);
+
+    try {
+      const uploaded = await uploadProductImageToCloud(file, {
+        onProgress: (pct) => {
+          setPartnerLogoUploadProgress(pct);
+        },
+      });
+      setPartnerLogo(uploaded.url);
+      setPartnerLogoUploadProgress(100);
+    } catch (err: any) {
+      const msg = err?.message || 'فشل رفع صورة أو شعار الشريك إلى التخزين السحابي الدائم.';
+      setPartnerLogoUploadProgress(0);
+      setPartnerLogoUploadError(msg);
+    } finally {
+      setPartnerLogoUploading(false);
+    }
   };
 
   const handlePartnerSellerTypeChange = (nextType: SellerType) => {
@@ -1565,6 +1609,10 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
   const handleSavePartner = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (partnerLogoUploading) {
+      setEntityModalError('يرجى انتظار اكتمال رفع صورة أو شعار الشريك أولاً.');
+      return;
+    }
     const resolvedName =
       partnerSellerType === 'niapolor'
         ? partnerName.trim() || siteSettings.storeName?.trim() || 'NIAPOLOR'
@@ -1576,6 +1624,24 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     if (!partnerAgreementAccepted) {
       setEntityModalError(getLegalConsentErrorMessage('ar', 'partner'));
       return;
+    }
+
+    let cleanPartnerLogo = partnerLogo.trim();
+    if (cleanPartnerLogo) {
+      const norm = normalizeProductImageUrl(cleanPartnerLogo);
+      if (norm.issue) {
+        setEntityModalError(
+          norm.reason || 'رابط صورة أو شعار الشريك غير صالح. يرجى استخدام رابط مباشر أو زر الرفع.'
+        );
+        return;
+      }
+      if (partnerLogoDomError) {
+        setEntityModalError(
+          'تعذر تحميل صورة الشريك من الرابط المدخل. استخدم رابط صورة مباشر صالح أو ارفع الصورة من جهازك.'
+        );
+        return;
+      }
+      cleanPartnerLogo = norm.url || cleanPartnerLogo;
     }
 
     const parsedDeliveryCost = partnerDeliveryCost.trim()
@@ -1607,7 +1673,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
 
     const payload: Omit<Company, 'id'> = {
       name: resolvedName,
-      logo: partnerLogo.trim() || existingCompany?.logo || '/assets/images/niapolor-badge.webp',
+      logo: cleanPartnerLogo || existingCompany?.logo || '/assets/images/niapolor-badge.webp',
       phone: resolvedPhone,
       email: partnerEmail.trim() || existingCompany?.email || '',
       address: resolvedAddress,
@@ -1685,7 +1751,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
     setEntitySaving(true);
     setEntityModalError('');
 
-    const amt = parseFloat(manualAmount) || 0;
+    const amt = parseCurrencyInput(manualAmount) || 0;
     const res = await addManualOrder({
       customerName: manualCustName.trim(),
       customerPhone: manualCustPhone.trim(),
@@ -1861,8 +1927,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
             </span>
           </div>
           <div className="mt-2">
-            <span className="text-lg sm:text-2xl font-black text-[#FF6B00] font-mono block leading-none">
-              {totalSales.toFixed(3)}
+            <span className="text-lg sm:text-2xl font-black text-[#FF6B00] font-mono tabular-nums block leading-none">
+              {formatAmount(totalSales)}
             </span>
             <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] font-bold mt-1 block">دينار تونسي</span>
           </div>
@@ -2090,6 +2156,19 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         >
           <Building2 className="w-3.5 h-3.5" />
           <span>الشركاء والعلامات ({companies.length})</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('sellers')}
+          className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer flex items-center gap-1.5 active:scale-95 ${
+            activeTab === 'sellers'
+              ? 'bg-[#FF6B00] text-white shadow-xs'
+              : 'bg-[#F3F1EC] dark:bg-[#18181D] text-[#5A5854] dark:text-[#B5B0A8] border border-[#E6E2D8] dark:border-[#23232A] hover:border-[#FF6B00]'
+          }`}
+        >
+          <Store className="w-3.5 h-3.5" />
+          <span>البائعون والحسابات</span>
         </button>
 
         <button
@@ -4073,12 +4152,12 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                         {p.companyName} • {p.stock > 0 ? `متوفر: ${p.stock}` : 'نفد المخزون'}
                       </span>
                       <div className="flex items-center gap-2 mt-0.5">
-                        <span className="text-xs font-black text-[#FF6B00] font-mono">
-                          {p.price.toFixed(3)} د.ت
+                        <span className="text-xs font-black text-[#FF6B00] font-mono tabular-nums">
+                          {formatAmount(p.price)} د.ت
                         </span>
                         {p.originalPrice && p.originalPrice > p.price && (
-                          <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] line-through">
-                            {p.originalPrice.toFixed(3)}
+                          <span className="text-[10px] text-[#7A756D] dark:text-[#8E8980] line-through font-mono tabular-nums">
+                            {formatAmount(p.originalPrice)}
                           </span>
                         )}
                       </div>
@@ -4558,6 +4637,16 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
         </div>
       )}
 
+      {/* Tab 5.5: Independent Multi-Vendor Sellers & Financial Reports */}
+      {activeTab === 'sellers' && (
+        <SellersManagementTab
+          language={language}
+          siteSettings={siteSettings}
+          onRefreshCatalog={refreshAdminStoreState}
+          onDeleteProduct={deleteProduct}
+        />
+      )}
+
       {/* Tab 6: Banners & Promos */}
       {activeTab === 'banners' && (
         <div className="space-y-4">
@@ -4738,26 +4827,38 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 <div className="space-y-1">
                   <label className="text-xs font-bold block">السعر (د.ت) *</label>
                   <input
-                    type="number"
-                    step="0.001"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
                     required
                     value={prodPrice}
                     onChange={e => setProdPrice(e.target.value)}
-                    placeholder="345.000"
-                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                    placeholder="1400.000"
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono tabular-nums outline-none focus:border-[#FF6B00]"
                   />
+                  {prodPrice.trim() !== '' && (
+                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums block">
+                      المعاينة: {formatAmount(parseCurrencyInput(prodPrice))} د.ت
+                    </span>
+                  )}
                 </div>
 
                 <div className="space-y-1">
                   <label className="text-xs font-bold block">السعر قبل التخفيض (اختياري)</label>
                   <input
-                    type="number"
-                    step="0.001"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
                     value={prodOriginalPrice}
                     onChange={e => setProdOriginalPrice(e.target.value)}
-                    placeholder="420.000"
-                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                    placeholder="1650.000"
+                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono tabular-nums outline-none focus:border-[#FF6B00]"
                   />
+                  {prodOriginalPrice.trim() !== '' && (
+                    <span className="text-[10px] font-bold text-[#7A756D] dark:text-[#8E8980] font-mono tabular-nums block">
+                      المعاينة: {formatAmount(parseCurrencyInput(prodOriginalPrice))} د.ت
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -5322,7 +5423,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       {showAddPartnerModal && (
         <div
           onClick={() => {
-            if (!entitySaving) {
+            if (!entitySaving && !partnerLogoUploading) {
               setEntityModalError('');
               setShowAddPartnerModal(false);
               resetPartnerForm();
@@ -5340,7 +5441,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               </h3>
               <button
                 type="button"
-                disabled={entitySaving}
+                disabled={entitySaving || partnerLogoUploading}
                 onClick={() => {
                   setEntityModalError('');
                   setShowAddPartnerModal(false);
@@ -5523,30 +5624,106 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-bold block">البريد الإلكتروني (اختياري)</label>
-                  <input
-                    type="email"
-                    dir="ltr"
-                    value={partnerEmail}
-                    onChange={e => setPartnerEmail(e.target.value)}
-                    placeholder="contact@company.tn"
-                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
-                  />
-                </div>
+              <div className="space-y-1">
+                <label className="text-xs font-bold block">البريد الإلكتروني (اختياري)</label>
+                <input
+                  type="email"
+                  dir="ltr"
+                  value={partnerEmail}
+                  onChange={e => setPartnerEmail(e.target.value)}
+                  placeholder="contact@company.tn"
+                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                />
+              </div>
 
-                <div className="space-y-1">
-                  <label className="text-xs font-bold block">رابط الشعار (Logo URL)</label>
+              <div className="space-y-2 p-3 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181D] border border-[#E6E2D8] dark:border-[#23232A]">
+                <label className="text-xs font-bold block">
+                  صورة الشريك أو شعار الشركة (رابط مباشر أو رفع من الجهاز)
+                </label>
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
                     dir="ltr"
                     value={partnerLogo}
-                    onChange={e => setPartnerLogo(e.target.value)}
-                    placeholder="https://..."
-                    className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                    onChange={e => {
+                      setPartnerLogo(e.target.value);
+                      setPartnerLogoUploadError('');
+                      setPartnerLogoDomError(false);
+                    }}
+                    placeholder="https://example.com/logo.png"
+                    className="flex-1 min-w-0 text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-white dark:bg-[#141418] font-mono outline-none focus:border-[#FF6B00]"
                   />
+                  <label
+                    className={`min-h-[38px] px-3 py-2 rounded-xl border border-[#FF6B00]/40 bg-[#FF6B00]/10 hover:bg-[#FF6B00]/20 text-[#FF6B00] text-[11px] font-bold inline-flex items-center justify-center shrink-0 transition-colors ${
+                      partnerLogoUploading ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                    }`}
+                  >
+                    <span>{partnerLogoUploading ? `${partnerLogoUploadProgress}%` : 'رفع صورة'}</span>
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={partnerLogoUploading || entitySaving}
+                      onChange={handlePartnerLogoUpload}
+                      className="hidden"
+                    />
+                  </label>
                 </div>
+
+                {partnerLogoUploadError && (
+                  <p className="text-[11px] font-semibold text-red-600 dark:text-red-400">
+                    {partnerLogoUploadError}
+                  </p>
+                )}
+
+                {partnerLogo.trim() ? (
+                  <div className="flex items-center justify-between gap-3 pt-1">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-14 h-14 rounded-xl bg-white dark:bg-[#141418] border border-[#E6E2D8] dark:border-[#23232C] flex items-center justify-center overflow-hidden shrink-0">
+                        {!partnerLogoDomError ? (
+                          <img
+                            key={partnerLogo.trim()}
+                            src={partnerLogo.trim()}
+                            alt={partnerName || 'معاينة شعار الشريك'}
+                            referrerPolicy="no-referrer"
+                            onLoad={(e) => {
+                              if (e.currentTarget.naturalWidth === 0) setPartnerLogoDomError(true);
+                            }}
+                            onError={() => setPartnerLogoDomError(true)}
+                            className="w-full h-full object-contain p-1"
+                          />
+                        ) : (
+                          <AlertTriangle className="w-5 h-5 text-red-500" />
+                        )}
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">
+                          {partnerName.trim() || 'معاينة هوية الشريك'}
+                        </p>
+                        <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980]">
+                          {partnerLogoDomError
+                            ? 'تعذر تحميل الصورة — تأكد من الرابط أو ارفع صورة من جهازك'
+                            : 'سيظهر هذا الشعار للزبائن في صفحة الشركات والمنتجات'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={partnerLogoUploading || entitySaving}
+                      onClick={() => {
+                        setPartnerLogo('');
+                        setPartnerLogoDomError(false);
+                        setPartnerLogoUploadError('');
+                      }}
+                      className="text-[11px] font-bold text-red-600 dark:text-red-400 hover:underline shrink-0 cursor-pointer"
+                    >
+                      إزالة
+                    </button>
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-[#7A756D] dark:text-[#8E8980]">
+                    ارفع صورة البائع أو شعار الشركة (JPEG/PNG/WebP) أو ألصق رابطاً مباشراً ليتعرّف الزبون عليه.
+                  </p>
+                )}
               </div>
 
               <div className="space-y-1">
@@ -5623,7 +5800,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  disabled={entitySaving}
+                  disabled={entitySaving || partnerLogoUploading}
                   onClick={() => {
                     setEntityModalError('');
                     setShowAddPartnerModal(false);
@@ -5635,7 +5812,7 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                 </button>
                 <button
                   type="submit"
-                  disabled={entitySaving}
+                  disabled={entitySaving || partnerLogoUploading}
                   className="px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-bold shadow-xs cursor-pointer disabled:opacity-60 active:scale-95"
                 >
                   {entitySaving ? 'جارٍ الحفظ...' : editingPartnerId ? 'حفظ التعديلات' : 'حفظ الشريك'}
@@ -5819,14 +5996,20 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               <div className="space-y-1">
                 <label className="text-xs font-bold block">المبلغ الإجمالي (د.ت) *</label>
                 <input
-                  type="number"
-                  step="0.001"
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
                   required
                   value={manualAmount}
                   onChange={e => setManualAmount(e.target.value)}
-                  placeholder="120.000"
-                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono outline-none focus:border-[#FF6B00]"
+                  placeholder="1400.000"
+                  className="w-full text-xs p-2.5 rounded-xl border border-[#D6D0C4] dark:border-[#32323C] bg-transparent font-mono tabular-nums outline-none focus:border-[#FF6B00]"
                 />
+                {manualAmount.trim() !== '' && (
+                  <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 font-mono tabular-nums block">
+                    المعاينة: {formatAmount(parseCurrencyInput(manualAmount))} د.ت
+                  </span>
+                )}
               </div>
 
               <div className="space-y-1">

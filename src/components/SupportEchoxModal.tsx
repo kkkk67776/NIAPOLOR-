@@ -22,6 +22,7 @@ import {
   readReceiptFileAsDataUrl,
 } from '../lib/payments';
 import { PaymentMethodType, PosteCcpTransferDetails, SupportTransaction } from '../types';
+import { formatAmount, parseCurrencyInput } from '../lib/currency';
 
 const QUICK_AMOUNTS = [10, 25, 50, 100];
 
@@ -125,7 +126,7 @@ export const SupportEchoxModal: React.FC = () => {
       return;
     }
 
-    const parsedAmount = parseFloat(amountInput);
+    const parsedAmount = parseCurrencyInput(amountInput);
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       setErrorMsg(
         language === 'ar'
@@ -229,8 +230,8 @@ export const SupportEchoxModal: React.FC = () => {
                   <strong className="font-mono text-[#FF6B00]">{receipt.supportReference}</strong>
                 </p>
                 <div className="flex items-center justify-center gap-2 pt-1">
-                  <span className="text-sm font-black tabular-nums">
-                    {receipt.amount.toFixed(3)} {receipt.currency}
+                  <span className="text-sm font-black font-mono tabular-nums">
+                    {formatAmount(receipt.amount)} {receipt.currency}
                   </span>
                   <span
                     className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${getPaymentStatusTone(
@@ -310,7 +311,7 @@ export const SupportEchoxModal: React.FC = () => {
                       type="button"
                       onClick={() => setAmountInput(amt.toString())}
                       className={`py-2 rounded-xl text-xs font-black tabular-nums border transition-all cursor-pointer ${
-                        parseFloat(amountInput) === amt
+                        parseCurrencyInput(amountInput) === amt
                           ? 'bg-[#FF6B00] text-white border-[#FF6B00] shadow-xs'
                           : 'bg-[#FAF9F7] dark:bg-[#18181D] border-[#E6E2D8] dark:border-[#23232A] hover:border-[#FF6B00]'
                       }`}

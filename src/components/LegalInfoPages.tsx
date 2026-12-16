@@ -26,6 +26,7 @@ import {
 import { useStore } from '../context/StoreContext';
 import { LEGAL_TRANSLATIONS } from '../data/legalTranslations';
 import { resolveLegalDisclosures } from '../lib/legal';
+import { formatAmount } from '../lib/currency';
 
 const PageBackAction: React.FC<{ onBack: () => void; label: string; isRtl: boolean }> = ({
   onBack,
@@ -535,13 +536,13 @@ export const ShippingView: React.FC = () => {
           <div className="p-4 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C]">
             <span className="text-xs text-[#7A756D] dark:text-[#8E8980] block">{sh.standardFeeLabel}</span>
             <strong className="text-lg font-black text-[#FF6B00] font-mono tabular-nums mt-1 block">
-              {standardFee.toFixed(3)} {t.cart.currency}
+              {formatAmount(standardFee)} {t.cart.currency}
             </strong>
           </div>
           <div className="p-4 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C]">
             <span className="text-xs text-[#7A756D] dark:text-[#8E8980] block">{sh.freeThresholdLabel}</span>
             <strong className="text-lg font-black text-emerald-600 dark:text-emerald-400 font-mono tabular-nums mt-1 block">
-              {freeThreshold.toFixed(3)} {t.cart.currency}
+              {formatAmount(freeThreshold)} {t.cart.currency}
             </strong>
           </div>
           <div className="p-4 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C]">

@@ -17,6 +17,7 @@ import {
 } from './securityEngine';
 import { getValidatedHmacSecret, requireServerHmacSecret } from './hmacKey';
 import { uploadVerifiedTransferReceiptDataUrl } from './mediaStorage';
+import { issueOrSyncInvoiceForOrder } from './invoiceEngine';
 import type {
   CouponRule,
   DelegationShippingOverride,
@@ -35,14 +36,25 @@ import type {
   ProductAvailabilityStatus,
   ProductCondition,
   SellerType,
+  SellerDashboardResponse,
+  SellerFinancialsResponse,
+  SellerScopedOrder,
+  SellerTopProductStat,
   VendorLedgerEntry,
+  VendorSettlementRecord,
   VendorSubOrder,
   RefundRequest,
   SupportTransaction,
   FinancialActivityLog,
   TransferProof,
   PosteCcpTransferDetails,
+  Company,
 } from '../src/types/index';
+import {
+  getSellerAccountByVendorId,
+  getSellerActivities,
+  recordSellerActivity,
+} from './sellerEngine';
 import {
   getGovernorateName,
   isValidDelegationForGovernorate,
@@ -110,6 +122,7 @@ interface PaymentSystemDatabase {
   orders: Order[];
   transactions: PaymentTransaction[];
   vendorLedgers: VendorLedgerEntry[];
+  vendorSettlements: VendorSettlementRecord[];
   refundRequests: RefundRequest[];
   supportTransactions: SupportTransaction[];
   activityLogs: FinancialActivityLog[];
@@ -246,6 +259,7 @@ function createInitialDb(): PaymentSystemDatabase {
     orders: [],
     transactions: [],
     vendorLedgers: [],
+    vendorSettlements: [],
     refundRequests: [],
     supportTransactions: [],
     activityLogs: [
@@ -389,6 +403,7 @@ function mergeDatabaseSnapshot(raw: Partial<PaymentSystemDatabase>): PaymentSyst
     orders: Array.isArray(raw.orders) ? raw.orders : [],
     transactions: Array.isArray(raw.transactions) ? raw.transactions : [],
     vendorLedgers: Array.isArray(raw.vendorLedgers) ? raw.vendorLedgers : [],
+    vendorSettlements: Array.isArray(raw.vendorSettlements) ? raw.vendorSettlements : [],
     refundRequests: Array.isArray(raw.refundRequests) ? raw.refundRequests : [],
     supportTransactions: Array.isArray(raw.supportTransactions) ? raw.supportTransactions : [],
     activityLogs: Array.isArray(raw.activityLogs) ? raw.activityLogs : def.activityLogs,
@@ -697,8 +712,19 @@ function appendActivity(
   paymentDb.activityLogs = [entry, ...paymentDb.activityLogs].slice(0, 300);
 }
 
+function toMillimesServer(n: unknown): number {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return 0;
+  return Math.round(num * 1000);
+}
+
+function fromMillimesServer(m: number): number {
+  if (!Number.isFinite(m)) return 0;
+  return Math.round(m) / 1000;
+}
+
 function round3(n: number): number {
-  return Math.round(n * 1000) / 1000;
+  return fromMillimesServer(toMillimesServer(n));
 }
 
 function normalizePhone(phone: string): string {
@@ -1906,7 +1932,7 @@ export function validateCouponServer(params: {
       ok: false,
       statusCode: 400,
       code: 'COUPON_MIN_SUBTOTAL',
-      error: `يتطلب هذا الكوبون حداً أدنى للمشتريات قدره ${found.minSubtotal.toFixed(3)} ${paymentDb.config.currency}.`,
+      error: `يتطلب هذا الكوبون حداً أدنى للمشتريات قدره ${new Intl.NumberFormat('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(found.minSubtotal)} ${paymentDb.config.currency}.`,
       discount: 0,
       coupon: null,
     };
@@ -2015,7 +2041,7 @@ export function calculateServerOrderQuote(input: ServerQuoteInput): {
       companyName: catalogItem.companyName,
       unitPrice: catalogItem.price,
       quantity: qty,
-      totalPrice: round3(catalogItem.price * qty),
+      totalPrice: fromMillimesServer(toMillimesServer(catalogItem.price) * qty),
     });
   }
 
@@ -2035,7 +2061,8 @@ export function calculateServerOrderQuote(input: ServerQuoteInput): {
     }
   }
 
-  const subtotal = round3(verifiedItems.reduce((sum, it) => sum + it.totalPrice, 0));
+  const subtotalMillimes = verifiedItems.reduce((sum, it) => sum + toMillimesServer(it.totalPrice), 0);
+  const subtotal = fromMillimesServer(subtotalMillimes);
 
   const couponCheck = validateCouponServer({ couponCode: input.couponCode, subtotal });
   if (!couponCheck.ok) {
@@ -2048,13 +2075,17 @@ export function calculateServerOrderQuote(input: ServerQuoteInput): {
   }
 
   const discount = couponCheck.discount;
-  if (discount > 0 && subtotal > 0) {
+  const discountMillimes = toMillimesServer(discount);
+  if (discountMillimes > 0 && subtotalMillimes > 0) {
     verifiedItems.forEach((it) => {
-      it.discountApplied = round3(discount * (it.totalPrice / subtotal));
+      it.discountApplied = fromMillimesServer(
+        Math.round((discountMillimes * toMillimesServer(it.totalPrice)) / subtotalMillimes)
+      );
     });
   }
-  const netItemsTotal = Math.max(0, round3(subtotal - discount));
-  const taxAmount = round3(netItemsTotal * (cfg.taxRatePercent / 100));
+  const netItemsMillimes = Math.max(0, subtotalMillimes - discountMillimes);
+  const taxMillimes = Math.round(netItemsMillimes * (cfg.taxRatePercent / 100));
+  const taxAmount = fromMillimesServer(taxMillimes);
 
   let shippingFee = 0;
   let estimatedDelivery = '';
@@ -2079,7 +2110,8 @@ export function calculateServerOrderQuote(input: ServerQuoteInput): {
     freeShippingApplied = shipCheck.freeShippingApplied;
   }
 
-  const totalAmount = round3(netItemsTotal + taxAmount + shippingFee);
+  const shippingMillimes = toMillimesServer(shippingFee);
+  const totalAmount = fromMillimesServer(netItemsMillimes + taxMillimes + shippingMillimes);
 
   if (priceMismatches.length > 0) {
     return {
@@ -2520,7 +2552,14 @@ export async function processServerCheckout(input: ServerCheckoutInput): Promise
       const rawGross = round3(group.items.reduce((s, it) => s + it.totalPrice, 0));
       const proratedDiscount = subtotal > 0 ? round3(discount * (rawGross / subtotal)) : 0;
       const grossAfterDiscount = Math.max(0, round3(rawGross - proratedDiscount));
-      const commAmount = round3(grossAfterDiscount * (cfg.commissionRatePercent / 100));
+      const sellerAccount = getSellerAccountByVendorId(vendorId);
+      const effectiveCommissionRate =
+        typeof sellerAccount?.commissionRateOverride === 'number' &&
+        Number.isFinite(sellerAccount.commissionRateOverride) &&
+        sellerAccount.commissionRateOverride >= 0
+          ? sellerAccount.commissionRateOverride
+          : cfg.commissionRatePercent;
+      const commAmount = round3(grossAfterDiscount * (effectiveCommissionRate / 100));
       const netVendor = round3(grossAfterDiscount - commAmount);
       platformCommissionTotal = round3(platformCommissionTotal + commAmount);
 
@@ -2533,7 +2572,7 @@ export async function processServerCheckout(input: ServerCheckoutInput): Promise
         vendorName: group.vendorName,
         items: group.items,
         grossAmount: grossAfterDiscount,
-        commissionRate: cfg.commissionRatePercent,
+        commissionRate: effectiveCommissionRate,
         commissionAmount: commAmount,
         netVendorAmount: netVendor,
         payoutStatus: 'pending',
@@ -2708,6 +2747,13 @@ export async function processServerCheckout(input: ServerCheckoutInput): Promise
       await storeProductBridge.adjustStockBatch(stockAdjustments).catch(() => {});
     }
 
+    await issueOrSyncInvoiceForOrder(order, {
+      reason: 'Initial server checkout issuance',
+      actor: input.customerId ? `customer:${input.customerId}` : 'guest_checkout',
+    }).catch((err) => {
+      console.warn('[InvoiceEngine] Checkout invoice sync notice:', err);
+    });
+
     return {
       ok: true,
       order: stripOrderSecrets(order),
@@ -2819,6 +2865,11 @@ export async function submitBankTransferProof(payload: {
     if (!saved.ok) {
       return { ok: false, statusCode: saved.statusCode || 503, error: saved.error };
     }
+    await issueOrSyncInvoiceForOrder(order, {
+      reason: 'Transfer payment proof submitted',
+      actor: payload.customerId ? `customer:${payload.customerId}` : 'customer_tracking',
+    }).catch(() => {});
+
     return { ok: true, order: stripOrderSecrets(order) };
   });
 }
@@ -2880,7 +2931,7 @@ export async function adminVerifyPayment(payload: {
             timestamp: now,
             note:
               payload.action === 'approve'
-                ? `تم التحقق يدوياً من وصول الأموال (${order.totalAmount.toFixed(3)} ${order.currency || 'TND'}) واعتماد الدفع عبر Poste Tunisienne / CCP${cleanVerifyNote ? ` — ${cleanVerifyNote}` : ''}`
+                ? `تم التحقق يدوياً من وصول الأموال (${new Intl.NumberFormat('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(order.totalAmount)} ${order.currency || 'TND'}) واعتماد الدفع عبر Poste Tunisienne / CCP${cleanVerifyNote ? ` — ${cleanVerifyNote}` : ''}`
                 : `تم رفض وصل التحويل البريدي / CCP${payload.reason ? `: ${payload.reason}` : ''}`,
           },
         ];
@@ -2926,6 +2977,13 @@ export async function adminVerifyPayment(payload: {
     if (!saved.ok) {
       return { ok: false, statusCode: saved.statusCode || 503, error: saved.error };
     }
+    if (order) {
+      await issueOrSyncInvoiceForOrder(order, {
+        reason: payload.action === 'approve' ? 'Admin verified funds and marked Paid' : 'Admin rejected payment',
+        actor: payload.adminEmail || 'admin',
+      }).catch(() => {});
+    }
+
     return {
       ok: true,
       order: order ? stripOrderSecrets(order) : undefined,
@@ -3095,6 +3153,10 @@ export async function adminProcessRefundOrCancel(payload: {
     if (storeProductBridge && restoredAdjustments.length > 0) {
       await storeProductBridge.adjustStockBatch(restoredAdjustments).catch(() => {});
     }
+    await issueOrSyncInvoiceForOrder(order, {
+      reason: cleanReason,
+      actor: 'admin',
+    }).catch(() => {});
     return { ok: true, order: stripOrderSecrets(order) };
   });
 }
@@ -3157,11 +3219,136 @@ export function canOrderShip(order: Pick<Order, 'paymentMethod' | 'paymentStatus
 const VALID_ORDER_STATUSES = new Set<OrderStatus>([
   'new',
   'under_confirmation',
+  'confirmed',
   'preparing',
+  'ready_to_ship',
+  'shipped',
   'out_for_delivery',
   'delivered',
+  'completed',
   'cancelled',
+  'returned',
 ]);
+
+const SHIPPING_GATED_STATUSES: OrderStatus[] = [
+  'preparing',
+  'ready_to_ship',
+  'shipped',
+  'out_for_delivery',
+  'delivered',
+  'completed',
+];
+
+function applyOrderStatusTransitionUnlocked(params: {
+  order: Order;
+  status: OrderStatus;
+  note?: string;
+  reason?: string;
+  actor: 'admin' | 'vendor';
+  actorLabel?: string;
+}): { restoredAdjustments: Array<{ productId: string; delta: number }> } {
+  const { order, status, note, reason, actor, actorLabel } = params;
+  const now = new Date().toISOString();
+  order.status = status;
+  order.updatedAt = now;
+  const statusNote = note || reason || `Updated order status to ${status}`;
+  order.statusHistory = [
+    ...(Array.isArray(order.statusHistory) ? order.statusHistory : []),
+    { status, timestamp: now, note: actorLabel ? `${statusNote} (${actorLabel})` : statusNote },
+  ];
+
+  let restoredAdjustments: Array<{ productId: string; delta: number }> = [];
+  if (status === 'cancelled' || status === 'returned') {
+    const cancelNote = (
+      reason ||
+      note ||
+      (status === 'returned' ? 'تم تسجيل الطلب كمرتجع' : 'تم إلغاء الطلب')
+    ).trim();
+    if (status === 'cancelled') {
+      order.cancelReason = cancelNote;
+    } else {
+      order.refundReason = cancelNote;
+    }
+    if (order.paymentStatus !== 'Refunded') {
+      if (status === 'cancelled') {
+        order.paymentStatus = 'Cancelled';
+      }
+      const txn = paymentDb.transactions.find(t => t.orderId === order.id);
+      if (txn) {
+        if (status === 'cancelled') txn.status = 'Cancelled';
+        txn.refundReason = cancelNote;
+        txn.updatedAt = now;
+      }
+      paymentDb.vendorLedgers.forEach(entry => {
+        if (entry.orderId === order.id) {
+          if (status === 'cancelled') entry.paymentStatus = 'Cancelled';
+          entry.payoutStatus = 'reversed';
+          entry.updatedAt = now;
+        }
+      });
+      order.subOrders?.forEach(sub => {
+        sub.payoutStatus = 'reversed';
+        sub.updatedAt = now;
+      });
+    }
+    restoredAdjustments = restoreOrderStockOnceUnlocked(
+      order,
+      status === 'returned' ? 'order_refund_restore' : 'order_cancel_restore',
+      actorLabel || actor
+    );
+  }
+
+  // Logical COD lifecycle settlement: once COD parcel is delivered/completed, mark Paid & unlock vendor earnings
+  if (
+    (status === 'delivered' || status === 'completed') &&
+    normalizePaymentMethod(order.paymentMethod) === 'cod' &&
+    order.paymentStatus !== 'Paid' &&
+    order.paymentStatus !== 'paid' &&
+    order.paymentStatus !== 'Refunded' &&
+    order.paymentStatus !== 'Cancelled'
+  ) {
+    order.paymentStatus = 'Paid';
+    const txn = paymentDb.transactions.find(t => t.orderId === order.id);
+    if (txn) {
+      txn.status = 'Paid';
+      txn.verifiedByAdmin = 'COD Auto-Settlement on Delivery';
+      txn.verifiedAt = now;
+      txn.updatedAt = now;
+    }
+    if (order.subOrders) {
+      order.subOrders.forEach(sub => {
+        if (sub.payoutStatus === 'pending') sub.payoutStatus = 'eligible';
+        sub.updatedAt = now;
+      });
+    }
+    paymentDb.vendorLedgers.forEach(entry => {
+      if (entry.orderId === order.id && entry.payoutStatus === 'pending') {
+        entry.paymentStatus = 'Paid';
+        entry.payoutStatus = 'eligible';
+        entry.updatedAt = now;
+      } else if (entry.orderId === order.id) {
+        entry.paymentStatus = 'Paid';
+        entry.updatedAt = now;
+      }
+    });
+    appendActivity(
+      'COD_COLLECTED_ON_DELIVERY',
+      'system',
+      `Marked COD order ${order.trackingNumber} Paid upon ${status} and unlocked vendor balances.`,
+      order.id,
+      order.totalAmount
+    );
+  }
+
+  appendActivity(
+    'ORDER_STATUS_UPDATED',
+    actor,
+    `Order ${order.trackingNumber} transitioned to "${status}"${actorLabel ? ` by ${actorLabel}` : ''}.`,
+    order.id
+  );
+
+  return { restoredAdjustments };
+}
 
 export async function adminUpdateOrderStatus(
   orderId: string,
@@ -3184,16 +3371,15 @@ export async function adminUpdateOrderStatus(
       return { ok: false, statusCode: 404, error: 'الطلب غير موجود.' };
     }
 
-    if (order.status === 'cancelled' && status !== 'cancelled') {
+    if ((order.status === 'cancelled' || order.status === 'returned') && status !== order.status) {
       return {
         ok: false,
         statusCode: 409,
-        error: 'لا يمكن شحن أو تفعيل طلب ملغى مالياً.',
+        error: 'لا يمكن شحن أو تفعيل طلب ملغى أو مرتجع مالياً.',
       };
     }
 
-    const shippingStatuses: OrderStatus[] = ['preparing', 'out_for_delivery', 'delivered'];
-    if (shippingStatuses.includes(status) && !canOrderShip(order)) {
+    if (SHIPPING_GATED_STATUSES.includes(status) && !canOrderShip(order)) {
       return {
         ok: false,
         statusCode: 409,
@@ -3202,79 +3388,14 @@ export async function adminUpdateOrderStatus(
     }
 
     const snapshot = JSON.stringify(paymentDb);
-    const now = new Date().toISOString();
-    order.status = status;
-    order.updatedAt = now;
-    const statusNote = note || reason || `Updated shipping status to ${status}`;
-    order.statusHistory = [
-      ...order.statusHistory,
-      { status, timestamp: now, note: statusNote },
-    ];
+    const { restoredAdjustments } = applyOrderStatusTransitionUnlocked({
+      order,
+      status,
+      note,
+      reason,
+      actor: 'admin',
+    });
 
-    let restoredAdjustments: Array<{ productId: string; delta: number }> = [];
-    if (status === 'cancelled') {
-      const cancelNote = (reason || note || 'تم إلغاء الطلب من لوحة الإدارة').trim();
-      order.cancelReason = cancelNote;
-      if (order.paymentStatus !== 'Refunded') {
-        order.paymentStatus = 'Cancelled';
-        const txn = paymentDb.transactions.find(t => t.orderId === order.id);
-        if (txn) {
-          txn.status = 'Cancelled';
-          txn.refundReason = cancelNote;
-          txn.updatedAt = now;
-        }
-        paymentDb.vendorLedgers.forEach(entry => {
-          if (entry.orderId === order.id) {
-            entry.paymentStatus = 'Cancelled';
-            entry.payoutStatus = 'reversed';
-            entry.updatedAt = now;
-          }
-        });
-        order.subOrders?.forEach(sub => {
-          sub.payoutStatus = 'reversed';
-          sub.updatedAt = now;
-        });
-      }
-      restoredAdjustments = restoreOrderStockOnceUnlocked(order, 'order_cancel_restore', 'admin');
-    }
-
-    // Logical COD lifecycle settlement: once COD parcel is delivered, mark payment Paid & unlock vendor earnings
-    if (
-      status === 'delivered' &&
-      normalizePaymentMethod(order.paymentMethod) === 'cod' &&
-      order.paymentStatus !== 'Paid' &&
-      order.paymentStatus !== 'paid' &&
-      order.paymentStatus !== 'Refunded' &&
-      order.paymentStatus !== 'Cancelled'
-    ) {
-      order.paymentStatus = 'Paid';
-      const txn = paymentDb.transactions.find(t => t.orderId === order.id);
-      if (txn) {
-        txn.status = 'Paid';
-        txn.verifiedByAdmin = 'COD Auto-Settlement on Delivery';
-        txn.verifiedAt = now;
-        txn.updatedAt = now;
-      }
-      if (order.subOrders) {
-        order.subOrders.forEach(sub => {
-          if (sub.payoutStatus === 'pending') sub.payoutStatus = 'eligible';
-          sub.updatedAt = now;
-        });
-      }
-      paymentDb.vendorLedgers.forEach(entry => {
-        if (entry.orderId === order.id && entry.payoutStatus === 'pending') {
-          entry.paymentStatus = 'Paid';
-          entry.payoutStatus = 'eligible';
-          entry.updatedAt = now;
-        } else if (entry.orderId === order.id) {
-          entry.paymentStatus = 'Paid';
-          entry.updatedAt = now;
-        }
-      });
-      appendActivity('COD_COLLECTED_ON_DELIVERY', 'system', `Marked COD order ${order.trackingNumber} Paid upon delivery and unlocked vendor balances.`, order.id, order.totalAmount);
-    }
-
-    appendActivity('ORDER_STATUS_UPDATED', 'admin', `Order ${order.trackingNumber} transitioned to "${status}".`, order.id);
     const saved = await saveDatabaseStrict(snapshot);
     if (!saved.ok) {
       return { ok: false, statusCode: saved.statusCode || 503, error: saved.error };
@@ -3282,68 +3403,116 @@ export async function adminUpdateOrderStatus(
     if (storeProductBridge && restoredAdjustments.length > 0) {
       await storeProductBridge.adjustStockBatch(restoredAdjustments).catch(() => {});
     }
+    await issueOrSyncInvoiceForOrder(order, {
+      reason: note || reason || `Admin transitioned order to ${status}`,
+      actor: 'admin',
+    }).catch(() => {});
     return { ok: true, order: stripOrderSecrets(order) };
   });
 }
 
-export async function adminSettleVendorPayout(vendorId: string, settlementNote?: string): Promise<{
+export async function adminSettleVendorPayout(
+  vendorId: string,
+  settlementNote?: string,
+  settledBy = 'Owner Admin'
+): Promise<{
   ok: boolean;
   statusCode?: number;
   error?: string;
   settledCount: number;
   settledTotal: number;
+  settlement?: VendorSettlementRecord;
 }> {
-  await syncPaymentDbIfStale(true);
-  const snapshot = JSON.stringify(paymentDb);
-  const now = new Date().toISOString();
-  let settledCount = 0;
-  let settledTotal = 0;
+  return withPaymentMutationLock(async () => {
+    await syncPaymentDbIfStale(true);
+    const snapshot = JSON.stringify(paymentDb);
+    const now = new Date().toISOString();
+    let settledCount = 0;
+    let settledTotal = 0;
+    const ledgerIds: string[] = [];
+    const orderIds = new Set<string>();
+    let vendorName = vendorId;
 
-  paymentDb.vendorLedgers.forEach(entry => {
-    if (entry.vendorId === vendorId && entry.payoutStatus === 'eligible') {
-      entry.payoutStatus = 'settled';
-      entry.settledAt = now;
-      entry.settlementNote = settlementNote || 'Settled manually from Admin Panel';
-      entry.updatedAt = now;
-      settledCount++;
-      settledTotal = round3(settledTotal + entry.netAmount);
-    }
-  });
-
-  paymentDb.orders.forEach(o => {
-    o.subOrders?.forEach(sub => {
-      if (sub.vendorId === vendorId && sub.payoutStatus === 'eligible') {
-        sub.payoutStatus = 'settled';
-        sub.updatedAt = now;
+    paymentDb.vendorLedgers.forEach(entry => {
+      if (entry.vendorId === vendorId && entry.payoutStatus === 'eligible') {
+        vendorName = entry.vendorName || vendorName;
+        entry.payoutStatus = 'settled';
+        entry.settledAt = now;
+        entry.settlementNote = settlementNote || 'Settled manually from Admin Panel';
+        entry.updatedAt = now;
+        settledCount++;
+        settledTotal = round3(settledTotal + entry.netAmount);
+        ledgerIds.push(entry.id);
+        orderIds.add(entry.orderId);
       }
     });
-  });
 
-  if (settledCount > 0) {
-    appendActivity(
-      'VENDOR_PAYOUT_SETTLED',
-      'admin',
-      `Marked ${settledCount} ledger item(s) settled for vendor ${vendorId} (${settledTotal.toFixed(3)} ${paymentDb.config.currency}). Note: bank payouts are settled manually outside automated split.`,
-      vendorId,
-      settledTotal
-    );
-    const saved = await saveDatabaseStrict(snapshot);
-    if (!saved.ok) {
-      return { ok: false, statusCode: saved.statusCode || 503, error: saved.error, settledCount: 0, settledTotal: 0 };
+    paymentDb.orders.forEach(o => {
+      o.subOrders?.forEach(sub => {
+        if (sub.vendorId === vendorId && sub.payoutStatus === 'eligible') {
+          vendorName = sub.vendorName || vendorName;
+          sub.payoutStatus = 'settled';
+          sub.updatedAt = now;
+        }
+      });
+    });
+
+    let settlement: VendorSettlementRecord | undefined;
+    if (settledCount > 0) {
+      settlement = {
+        id: `stl_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`,
+        settlementNumber: `SET-TN-${crypto.randomBytes(3).toString('hex').toUpperCase()}`,
+        vendorId,
+        vendorName,
+        amount: settledTotal,
+        currency: paymentDb.config.currency,
+        ledgerIds,
+        ordersCount: orderIds.size,
+        ...(settlementNote?.trim() ? { note: settlementNote.trim() } : {}),
+        settledBy,
+        settledAt: now,
+      };
+      paymentDb.vendorSettlements = [settlement, ...(paymentDb.vendorSettlements || [])];
+      appendActivity(
+        'VENDOR_PAYOUT_SETTLED',
+        'admin',
+        `Settled ${settledCount} ledger item(s) [${settlement.settlementNumber}] for vendor ${vendorId} (${new Intl.NumberFormat('en-US', { minimumFractionDigits: 3, maximumFractionDigits: 3 }).format(settledTotal)} ${paymentDb.config.currency}).`,
+        vendorId,
+        settledTotal
+      );
+      const saved = await saveDatabaseStrict(snapshot);
+      if (!saved.ok) {
+        return { ok: false, statusCode: saved.statusCode || 503, error: saved.error, settledCount: 0, settledTotal: 0 };
+      }
     }
-  }
 
-  return { ok: true, settledCount, settledTotal };
+    return { ok: true, settledCount, settledTotal, ...(settlement ? { settlement } : {}) };
+  });
 }
 
-export function getScopedVendorFinancials(vendorId: string) {
-  // STRICT VENDOR ISOLATION: only entries and sub-orders matching exact vendorId
+export function getScopedVendorFinancials(vendorId: string): SellerFinancialsResponse & {
+  subOrders: Array<
+    VendorSubOrder & {
+      orderPaymentStatus: PaymentStatus;
+      orderTrackingStatus: OrderStatus;
+      paymentMethod: PaymentMethodType;
+    }
+  >;
+} {
+  // STRICT VENDOR ISOLATION: only entries, settlements, and sub-orders matching exact vendorId
   const entries = paymentDb.vendorLedgers.filter(e => e.vendorId === vendorId);
   const grossTotal = round3(entries.filter(e => e.payoutStatus !== 'reversed').reduce((s, e) => s + e.grossAmount, 0));
   const commissionTotal = round3(entries.filter(e => e.payoutStatus !== 'reversed').reduce((s, e) => s + e.commissionAmount, 0));
   const netPending = round3(entries.filter(e => e.payoutStatus === 'pending').reduce((s, e) => s + e.netAmount, 0));
   const netEligible = round3(entries.filter(e => e.payoutStatus === 'eligible').reduce((s, e) => s + e.netAmount, 0));
   const netSettled = round3(entries.filter(e => e.payoutStatus === 'settled').reduce((s, e) => s + e.netAmount, 0));
+  const netReversed = round3(entries.filter(e => e.payoutStatus === 'reversed').reduce((s, e) => s + e.netAmount, 0));
+  const settlements = (paymentDb.vendorSettlements || []).filter(s => s.vendorId === vendorId);
+  const sellerAcct = getSellerAccountByVendorId(vendorId);
+  const effectiveComm =
+    typeof sellerAcct?.commissionRateOverride === 'number' && Number.isFinite(sellerAcct.commissionRateOverride)
+      ? sellerAcct.commissionRateOverride
+      : paymentDb.config.commissionRatePercent;
 
   const subOrders = paymentDb.orders.flatMap(o =>
     (o.subOrders || [])
@@ -3358,14 +3527,18 @@ export function getScopedVendorFinancials(vendorId: string) {
 
   return {
     vendorId,
+    storeName: sellerAcct?.storeName || entries[0]?.vendorName || vendorId,
     currency: paymentDb.config.currency,
+    commissionRatePercent: effectiveComm,
     grossTotal,
     commissionTotal,
     netPending,
     netEligible,
     netSettled,
+    netReversed,
     subOrders,
     ledgerEntries: entries,
+    settlements,
   };
 }
 
@@ -3464,6 +3637,10 @@ export async function adminCreateManualOrder(input: Partial<Order>): Promise<{
   if (!saved.ok) {
     return { ok: false, statusCode: saved.statusCode || 503, error: saved.error };
   }
+  await issueOrSyncInvoiceForOrder(created, {
+    reason: 'Admin manual order creation',
+    actor: 'admin',
+  }).catch(() => {});
   return { ok: true, order: created };
 }
 
@@ -3694,6 +3871,7 @@ export function getAdminPaymentOverview() {
     orders: paymentDb.orders.map((o) => stripOrderSecrets(o)),
     transactions: paymentDb.transactions,
     vendorLedgers: paymentDb.vendorLedgers,
+    vendorSettlements: paymentDb.vendorSettlements || [],
     vendorSummaries,
     refundRequests: paymentDb.refundRequests,
     supportTransactions: paymentDb.supportTransactions,
@@ -3916,6 +4094,15 @@ export async function handlePaymentWebhook(payload: {
     if (!saved.ok) {
       return { ok: false, statusCode: saved.statusCode || 503, message: saved.error || 'Failed persisting webhook transaction.' };
     }
+    if (txn) {
+      const updatedOrd = paymentDb.orders.find(o => o.id === txn.orderId);
+      if (updatedOrd) {
+        await issueOrSyncInvoiceForOrder(updatedOrd, {
+          reason: `${provider} webhook payment status -> ${nextStatus}`,
+          actor: `webhook:${provider}`,
+        }).catch(() => {});
+      }
+    }
     return { ok: true, statusCode: 200, message: `Webhook processed: ${nextStatus}` };
   });
 }
@@ -3985,6 +4172,12 @@ export async function verifyGatewayReturn(params: {
           appendActivity('GATEWAY_RETURN_VERIFIED_PAID', 'system', `Verified ${txn.trackingNumber} as Paid on return.`, txn.orderId, txn.amount);
           const saved = await saveDatabaseStrict(snapshot);
           if (!saved.ok) return { ok: false, statusCode: 503, error: saved.error };
+          if (order) {
+            await issueOrSyncInvoiceForOrder(order, {
+              reason: `${targetProvider} return verified Paid`,
+              actor: `gateway:${targetProvider}`,
+            }).catch(() => {});
+          }
           return { ok: true, kind: 'order', paymentStatus: 'Paid', order: order ? stripOrderSecrets(order) : undefined };
         } else if (supTxn) {
           supTxn.status = 'Paid';
@@ -4001,6 +4194,12 @@ export async function verifyGatewayReturn(params: {
           const order = markOrderPaymentFromGateway(txn, 'Payment Failed', `${targetProvider} return verify`, check.reason);
           const saved = await saveDatabaseStrict(snapshot);
           if (!saved.ok) return { ok: false, statusCode: 503, error: saved.error };
+          if (order) {
+            await issueOrSyncInvoiceForOrder(order, {
+              reason: `${targetProvider} return verified Payment Failed`,
+              actor: `gateway:${targetProvider}`,
+            }).catch(() => {});
+          }
           return { ok: true, kind: 'order', paymentStatus: 'Payment Failed', order: order ? stripOrderSecrets(order) : undefined };
         } else if (supTxn) {
           supTxn.status = 'Payment Failed';
@@ -4306,5 +4505,374 @@ export function getCustomerScopedOrders(customerId: string): Order[] {
     .map((o) => stripOrderSecrets(o))
     .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 }
+
+function buildSellerScopedOrder(order: Order, vendorId: string): SellerScopedOrder | null {
+  const subOrder = (order.subOrders || []).find((s) => s.vendorId === vendorId);
+  const matchingItems =
+    subOrder && Array.isArray(subOrder.items) && subOrder.items.length > 0
+      ? subOrder.items
+      : (order.items || []).filter((it) => (it.companyId || 'comp_echox') === vendorId);
+
+  if (!subOrder && matchingItems.length === 0) {
+    return null;
+  }
+
+  const ledger = paymentDb.vendorLedgers.find(
+    (l) => l.orderId === order.id && l.vendorId === vendorId
+  );
+
+  const fallbackRate = paymentDb.config.commissionRatePercent;
+  const sellerGrossTotal = subOrder
+    ? round3(subOrder.grossAmount)
+    : round3(matchingItems.reduce((s, it) => s + (Number(it.totalPrice) || 0), 0));
+  const commissionRate = subOrder?.commissionRate ?? fallbackRate;
+  const commissionAmount = subOrder
+    ? round3(subOrder.commissionAmount)
+    : round3(sellerGrossTotal * (commissionRate / 100));
+  const netVendorAmount = subOrder
+    ? round3(subOrder.netVendorAmount)
+    : round3(sellerGrossTotal - commissionAmount);
+
+  const payoutStatus: SellerScopedOrder['payoutStatus'] =
+    order.status === 'cancelled' || order.status === 'returned' || order.paymentStatus === 'Cancelled' || order.paymentStatus === 'Refunded'
+      ? 'reversed'
+      : ledger?.payoutStatus || subOrder?.payoutStatus || 'pending';
+
+  return {
+    id: order.id,
+    trackingNumber: order.trackingNumber,
+    subOrderId: subOrder?.subOrderId || `sub_${order.id}_${vendorId}`,
+    createdAt: order.createdAt,
+    updatedAt: order.updatedAt,
+    status: order.status,
+    paymentMethod: order.paymentMethod,
+    paymentStatus: order.paymentStatus,
+    carrierName: order.carrierName,
+    ...(order.estimatedDelivery ? { estimatedDelivery: order.estimatedDelivery } : {}),
+    customerName: order.customerName,
+    customerPhone: order.customerPhone,
+    shippingAddress: order.shippingAddress,
+    sellerItems: matchingItems,
+    sellerGrossTotal,
+    commissionRate,
+    commissionAmount,
+    netVendorAmount,
+    payoutStatus,
+    orderTotalAmount: order.totalAmount,
+    isMultiVendorOrder: Boolean(
+      (order.subOrders && order.subOrders.length > 1) ||
+        matchingItems.length < (order.items || []).length
+    ),
+    ...(order.notes ? { notes: order.notes } : {}),
+    statusHistory: Array.isArray(order.statusHistory) ? order.statusHistory : [],
+  };
+}
+
+export function getSellerScopedOrders(vendorId: string): SellerScopedOrder[] {
+  const cleanVendorId = String(vendorId || '').trim();
+  if (!cleanVendorId) return [];
+  const results: SellerScopedOrder[] = [];
+  for (const order of paymentDb.orders) {
+    const scoped = buildSellerScopedOrder(order, cleanVendorId);
+    if (scoped) results.push(scoped);
+  }
+  return results.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+}
+
+export function getSellerDashboardData(
+  vendorId: string,
+  sellerProducts: Product[],
+  company: Company | null
+): SellerDashboardResponse | null {
+  const seller = getSellerAccountByVendorId(vendorId);
+  if (!seller) return null;
+
+  const orders = getSellerScopedOrders(vendorId);
+  const financials = getScopedVendorFinancials(vendorId);
+
+  const nowMs = Date.now();
+  const dayMs = 24 * 60 * 60 * 1000;
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const todayStartMs = startOfToday.getTime();
+  const weekStartMs = nowMs - 7 * dayMs;
+  const monthStartMs = nowMs - 30 * dayMs;
+
+  let dailySales = 0;
+  let weeklySales = 0;
+  let monthlySales = 0;
+  let newCount = 0;
+  let inProgressCount = 0;
+  let completedCount = 0;
+  let cancelledCount = 0;
+
+  const productPerf = new Map<
+    string,
+    {
+      productId: string;
+      productName: MultilingualText;
+      productImage: string;
+      unitsSold: number;
+      grossRevenue: number;
+    }
+  >();
+
+  for (const o of orders) {
+    const createdMs = new Date(o.createdAt).getTime();
+    const isCancelledOrReturned = o.status === 'cancelled' || o.status === 'returned' || o.paymentStatus === 'Refunded' || o.paymentStatus === 'Cancelled';
+    if (isCancelledOrReturned) {
+      cancelledCount += 1;
+    } else {
+      if (o.status === 'new') newCount += 1;
+      else if (o.status === 'delivered' || o.status === 'completed') completedCount += 1;
+      else inProgressCount += 1;
+
+      if (createdMs >= todayStartMs) dailySales = round3(dailySales + o.sellerGrossTotal);
+      if (createdMs >= weekStartMs) weeklySales = round3(weeklySales + o.sellerGrossTotal);
+      if (createdMs >= monthStartMs) monthlySales = round3(monthlySales + o.sellerGrossTotal);
+
+      for (const item of o.sellerItems) {
+        const existing = productPerf.get(item.productId) || {
+          productId: item.productId,
+          productName: item.productName,
+          productImage: item.productImage,
+          unitsSold: 0,
+          grossRevenue: 0,
+        };
+        existing.unitsSold += Number(item.quantity) || 0;
+        existing.grossRevenue = round3(existing.grossRevenue + (Number(item.totalPrice) || 0));
+        productPerf.set(item.productId, existing);
+      }
+    }
+  }
+
+  const catalogById = new Map(sellerProducts.map((p) => [p.id, p]));
+  const topProducts: SellerTopProductStat[] = Array.from(productPerf.values())
+    .sort((a, b) => b.unitsSold - a.unitsSold || b.grossRevenue - a.grossRevenue)
+    .slice(0, 10)
+    .map((stat) => {
+      const p = catalogById.get(stat.productId);
+      return {
+        ...stat,
+        currentStock: p?.stock ?? 0,
+        price: p?.price ?? 0,
+        active: p ? p.active !== false : true,
+      };
+    });
+
+  const netSellerEarnings = round3(
+    financials.netPending + financials.netEligible + financials.netSettled
+  );
+
+  return {
+    seller,
+    company,
+    currency: financials.currency,
+    commissionRatePercent: financials.commissionRatePercent,
+    salesStats: {
+      dailySales,
+      weeklySales,
+      monthlySales,
+      grossProductsSold: financials.grossTotal,
+      totalCommissionDeducted: financials.commissionTotal,
+      netSellerEarnings,
+      pendingBalance: financials.netPending,
+      eligibleBalance: financials.netEligible,
+      settledBalance: financials.netSettled,
+      reversedBalance: financials.netReversed,
+    },
+    orderCounts: {
+      total: orders.length,
+      new: newCount,
+      inProgress: inProgressCount,
+      completed: completedCount,
+      cancelledOrReturned: cancelledCount,
+    },
+    topProducts,
+    recentOrders: orders.slice(0, 20),
+    recentActivities: getSellerActivities(vendorId, 25),
+  };
+}
+
+export async function sellerUpdateScopedOrderStatus(input: {
+  vendorId: string;
+  sellerId: string;
+  storeName: string;
+  orderId: string;
+  status: OrderStatus;
+  note?: string;
+  canUpdateOrderStatus: boolean;
+}): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  order?: SellerScopedOrder;
+}> {
+  if (!input.canUpdateOrderStatus) {
+    return {
+      ok: false,
+      statusCode: 403,
+      error: 'تم تقييد صلاحية تعديل حالة الطلبات لهذا البائع من طرف إدارة المنصة.',
+    };
+  }
+  if (!VALID_ORDER_STATUSES.has(input.status)) {
+    return { ok: false, statusCode: 400, error: 'حالة الطلب المحددة غير صالحة.' };
+  }
+
+  return withPaymentMutationLock(async () => {
+    await syncPaymentDbIfStale(true);
+    const order = paymentDb.orders.find(
+      (o) => o.id === input.orderId || o.trackingNumber === input.orderId
+    );
+    if (!order) {
+      return { ok: false, statusCode: 404, error: 'الطلب غير موجود.' };
+    }
+
+    const ownsItems =
+      (order.subOrders || []).some((s) => s.vendorId === input.vendorId) ||
+      (order.items || []).some((it) => (it.companyId || 'comp_echox') === input.vendorId);
+
+    if (!ownsItems) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'وصول مرفوض: هذا الطلب لا يحتوي على منتجات تابعة لحسابك.',
+      };
+    }
+
+    if ((order.status === 'cancelled' || order.status === 'returned') && input.status !== order.status) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'لا يمكن إعادة تفعيل طلب ملغى أو مرتجع.',
+      };
+    }
+
+    if (SHIPPING_GATED_STATUSES.includes(input.status) && !canOrderShip(order)) {
+      return {
+        ok: false,
+        statusCode: 409,
+        error: 'لا يمكن شحن أو تجهيز أو تسليم هذا الطلب قبل تأكيد الدفع الإلكتروني / التحويل.',
+      };
+    }
+
+    const snapshot = JSON.stringify(paymentDb);
+    const { restoredAdjustments } = applyOrderStatusTransitionUnlocked({
+      order,
+      status: input.status,
+      note: input.note,
+      actor: 'vendor',
+      actorLabel: input.storeName,
+    });
+
+    const saved = await saveDatabaseStrict(snapshot);
+    if (!saved.ok) {
+      return { ok: false, statusCode: saved.statusCode || 503, error: saved.error };
+    }
+    if (storeProductBridge && restoredAdjustments.length > 0) {
+      await storeProductBridge.adjustStockBatch(restoredAdjustments).catch(() => {});
+    }
+
+    await recordSellerActivity({
+      vendorId: input.vendorId,
+      sellerId: input.sellerId,
+      action: 'SELLER_ORDER_STATUS_UPDATED',
+      details: `تحديث حالة الطلب ${order.trackingNumber} إلى (${input.status})`,
+      targetId: order.id,
+    }).catch(() => {});
+
+    await issueOrSyncInvoiceForOrder(order, {
+      reason: input.note || `Vendor ${input.storeName} transitioned order to ${input.status}`,
+      actor: `vendor:${input.vendorId}`,
+    }).catch(() => {});
+
+    const scoped = buildSellerScopedOrder(order, input.vendorId);
+    return { ok: true, ...(scoped ? { order: scoped } : {}) };
+  });
+}
+
+export function getAuthoritativeOrderForInvoice(idOrTracking: string): Order | null {
+  const clean = String(idOrTracking || '').trim();
+  if (!clean) return null;
+  const upper = clean.toUpperCase();
+  const found = paymentDb.orders.find(
+    (o) =>
+      o.id === clean ||
+      o.trackingNumber.toUpperCase() === upper ||
+      (o.paymentReference && o.paymentReference.toUpperCase() === upper)
+  );
+  return found ? stripOrderSecrets(found) : null;
+}
+
+export function resolveOrderForAuthorizedInvoiceRequest(
+  idOrTracking: string,
+  options: {
+    isAdmin?: boolean;
+    customerId?: string;
+    trackingToken?: string;
+    sellerVendorId?: string;
+  }
+): {
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  order?: Order;
+  role?: 'admin' | 'customer' | 'guest_token' | 'seller';
+  piiMasked?: boolean;
+} {
+  const clean = String(idOrTracking || '').trim();
+  if (!clean) {
+    return { ok: false, statusCode: 400, error: 'معرّف الطلب أو رقم التتبع مطلوب.' };
+  }
+  const upper = clean.toUpperCase();
+  const found = paymentDb.orders.find(
+    (o) =>
+      o.id === clean ||
+      o.trackingNumber.toUpperCase() === upper ||
+      (o.paymentReference && o.paymentReference.toUpperCase() === upper)
+  );
+  if (!found) {
+    return { ok: false, statusCode: 404, error: 'الطلب غير موجود.' };
+  }
+  const cleanFound = stripOrderSecrets(found);
+
+  if (options.isAdmin) {
+    return { ok: true, order: cleanFound, role: 'admin', piiMasked: false };
+  }
+
+  if (options.sellerVendorId) {
+    const ownsItems =
+      (found.subOrders || []).some((s) => s.vendorId === options.sellerVendorId) ||
+      (found.items || []).some((it) => (it.companyId || 'comp_echox') === options.sellerVendorId);
+    if (ownsItems) {
+      return { ok: true, order: cleanFound, role: 'seller', piiMasked: false };
+    }
+  }
+
+  if (options.customerId && found.customerId && found.customerId === options.customerId) {
+    return { ok: true, order: cleanFound, role: 'customer', piiMasked: false };
+  }
+
+  if (verifyTrackingTokenMatch(found, options.trackingToken)) {
+    return { ok: true, order: cleanFound, role: 'guest_token', piiMasked: true };
+  }
+
+  return {
+    ok: false,
+    statusCode: options.trackingToken ? 403 : 401,
+    error: 'غير مصرح لك بعرض الفاتورة الكاملة لهذا الطلب بدون تسجيل الدخول أو رمز التتبع الصالح.',
+  };
+}
+
+export function __unsafeMutateOrderForParityTestOnly(
+  orderId: string,
+  mutator: (order: Order) => void
+): boolean {
+  const found = paymentDb.orders.find((o) => o.id === orderId || o.trackingNumber === orderId);
+  if (!found) return false;
+  mutator(found);
+  return true;
+}
+
 
 

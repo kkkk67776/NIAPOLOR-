@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { getGovernorateName } from '../data/governorates';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
+import { formatAmount } from '../lib/currency';
 
 export const ProductDetailModal: React.FC = () => {
   const { 
@@ -315,8 +316,18 @@ export const ProductDetailModal: React.FC = () => {
               {/* Company & Governorate meta */}
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#7A756D] dark:text-[#8E8980]">
-                  <span className="flex items-center gap-1 font-semibold text-[#FF6B00]">
-                    <Building2 className="w-3.5 h-3.5" />
+                  <span className="flex items-center gap-1.5 font-semibold text-[#FF6B00]">
+                    {linkedPartner?.logo ? (
+                      <img
+                        src={linkedPartner.logo}
+                        alt={displaySellerName}
+                        referrerPolicy="no-referrer"
+                        onError={handleStoreImageError}
+                        className="w-5 h-5 rounded-md object-contain bg-white dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C] shrink-0"
+                      />
+                    ) : (
+                      <Building2 className="w-3.5 h-3.5" />
+                    )}
                     <span>{displaySellerName}</span>
                   </span>
                   {sellerTypeLabel && (
@@ -356,7 +367,7 @@ export const ProductDetailModal: React.FC = () => {
                         <span>
                           {deliveryByLabel || (language === 'ar' ? 'التوصيل' : language === 'fr' ? 'Livraison' : 'Delivery')}
                           {typeof displayDeliveryCost === 'number'
-                            ? ` (${displayDeliveryCost.toFixed(3)} ${t.cart.currency})`
+                            ? ` (${formatAmount(displayDeliveryCost)} ${t.cart.currency})`
                             : ''}
                         </span>
                       </span>
@@ -388,13 +399,13 @@ export const ProductDetailModal: React.FC = () => {
               <div className="p-4 rounded-2xl bg-[#FAF9F7] dark:bg-[#18181E] border border-[#E6E2D8] dark:border-[#23232C] space-y-2">
                 <div className="flex items-baseline gap-2">
                   <span className="text-2xl sm:text-3xl font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums">
-                    {product.price.toFixed(3)}
+                    {formatAmount(product.price)}
                   </span>
                   <span className="text-sm font-bold text-[#5A5854] dark:text-[#B5B0A8]">{t.cart.currency}</span>
                   
                   {product.originalPrice && product.originalPrice > product.price && (
                     <span className="text-sm text-[#7A756D] dark:text-[#8E8980] line-through tabular-nums ms-2">
-                      {product.originalPrice.toFixed(3)} {t.cart.currency}
+                      {formatAmount(product.originalPrice)} {t.cart.currency}
                     </span>
                   )}
                 </div>
@@ -778,7 +789,7 @@ export const ProductDetailModal: React.FC = () => {
                     />
                     <div className="overflow-hidden">
                       <p className="text-xs font-bold text-[#111113] dark:text-[#F7F6F3] truncate">{rel.name[language]}</p>
-                      <p className="text-xs font-black text-[#FF6B00] tabular-nums">{rel.price.toFixed(3)} {t.cart.currency}</p>
+                      <p className="text-xs font-black text-[#FF6B00] tabular-nums">{formatAmount(rel.price)} {t.cart.currency}</p>
                     </div>
                   </div>
                 ))}

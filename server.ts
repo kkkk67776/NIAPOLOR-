@@ -39,12 +39,43 @@ import {
   getActiveCatalogProductIds,
   hasVerifiedCustomerPurchase,
   getCustomerScopedOrders,
+  getSellerScopedOrders,
+  getSellerDashboardData,
+  sellerUpdateScopedOrderStatus,
   isBankIdentityChange,
   isEnvLockedBank,
   syncPaymentDbIfStale,
   getPaymentRecoverySnapshot,
   restorePaymentRecoverySnapshot,
+  getAuthoritativeOrderForInvoice,
+  resolveOrderForAuthorizedInvoiceRequest,
 } from './server/paymentEngine';
+import {
+  hydrateInvoiceRegistryFromCloud,
+  registerInvoiceOrderParityProvider,
+  issueOrSyncInvoiceForOrder,
+  getAuthorizedInvoiceForOrder,
+  verifyInvoicePublic,
+  listAdminInvoicesSummary,
+} from './server/invoiceEngine';
+import { getPublicSecurityInfo } from './server/invoiceSignerBoundary';
+import {
+  hydrateSellerAccountsFromCloud,
+  syncSellerAccountsIfStale,
+  authenticateSellerAccount,
+  changeSellerPasswordSelf,
+  getSellerAccountById,
+  getSellerAccountByVendorId,
+  listSellerAccountsAdmin,
+  recordSellerActivity,
+  adminCreateSellerAccount,
+  adminUpdateSellerAccount,
+  adminResetSellerPassword,
+  adminDeleteSellerAccount,
+  signSellerSessionToken,
+  verifySellerSessionToken,
+  revokeSellerSession,
+} from './server/sellerEngine';
 import {
   hydrateCustomerAccountsFromCloud,
   syncCustomerAccountsIfStale,
@@ -101,6 +132,12 @@ import {
   initStorePaymentBridge,
   updateLockedOwnerLoginEmailInStore,
   getStoreCloudDocStatus,
+  getStoreCompanyById,
+  getAdminCompaniesSnapshot,
+  getSellerScopedProducts,
+  sellerUpsertScopedProduct,
+  sellerProductAction,
+  adminReviewSellerProduct,
 } from './server/storeEngine';
 import {
   atomicWriteJsonSync,
@@ -490,6 +527,96 @@ function verifyCustomerMutationSecurity(req: Request, res: Response): boolean {
   return true;
 }
 
+function buildSellerSessionCookie(req: Request, value: string, maxAgeSeconds: number): string {
+  const https = isHttpsRequest(req);
+  const sameSite = https && isAiStudioPreviewRequest(req) ? 'None' : 'Lax';
+  const secureFlag = https || sameSite === 'None' ? '; Secure' : '';
+  const partitionedFlag = sameSite === 'None' ? '; Partitioned' : '';
+  return `__seller_session=${value}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=${sameSite}; HttpOnly${secureFlag}${partitionedFlag}`;
+}
+
+function resolveSellerSession(
+  req: Request
+): { sellerId: string; vendorId: string; sessionId: string } | null {
+  const secret = getValidatedHmacSecret();
+  if (!secret) return null;
+  const cookies = parseCookies(req);
+  const raw = cookies['__seller_session'];
+  if (!raw) return null;
+  const parsed = verifySellerSessionToken(raw, secret);
+  if (!parsed) return null;
+  return { sellerId: parsed.sellerId, vendorId: parsed.vendorId, sessionId: parsed.sessionId };
+}
+
+function verifySellerMutationSecurity(req: Request, res: Response): boolean {
+  const reqOrigin = String(req.headers.origin || '').trim();
+  if (reqOrigin && !isAllowedOrigin(reqOrigin)) {
+    res.status(403).json({ success: false, error: 'حماية CSRF: مصدر الطلب غير مسموح به.' });
+    return false;
+  }
+  if (!reqOrigin) {
+    const reqReferer = String(req.headers.referer || '').trim();
+    if (reqReferer && !isAllowedOrigin(reqReferer)) {
+      res.status(403).json({ success: false, error: 'حماية CSRF: مصدر الطلب غير مسموح به.' });
+      return false;
+    }
+  }
+  const xrw = String(req.headers['x-requested-with'] || '').trim();
+  if (xrw !== 'NIAPOLOR-Seller') {
+    res.status(403).json({ success: false, error: 'رأس التحقق الأمني NIAPOLOR-Seller مفقود.' });
+    return false;
+  }
+  return true;
+}
+
+async function requireSellerAuth(
+  req: Request,
+  res: Response
+): Promise<{
+  sellerId: string;
+  vendorId: string;
+  sessionId: string;
+  seller: NonNullable<ReturnType<typeof getSellerAccountById>>;
+} | null> {
+  await syncSellerAccountsIfStale(false).catch(() => {});
+  const sess = resolveSellerSession(req);
+  if (!sess) {
+    res.status(401).json({ success: false, error: 'يرجى تسجيل الدخول إلى بوابة البائع.' });
+    return null;
+  }
+  const isMutating = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method.toUpperCase());
+  if (isMutating && !verifySellerMutationSecurity(req, res)) {
+    return null;
+  }
+
+  let seller = getSellerAccountById(sess.sellerId);
+  if (!seller) {
+    await syncSellerAccountsIfStale(true, 0).catch(() => {});
+    seller = getSellerAccountById(sess.sellerId);
+  }
+  if (!seller || seller.vendorId !== sess.vendorId) {
+    res.status(401).json({ success: false, error: 'جلسة البائع غير صالحة أو منتهية.' });
+    return null;
+  }
+  if (seller.status !== 'active') {
+    res.status(403).json({ success: false, error: 'تم إيقاف حساب البائع مؤقتاً من قبل إدارة NIAPOLOR.' });
+    return null;
+  }
+
+  // Enforce strict anti-IDOR isolation: reject any tampered vendorId/sellerId parameter
+  const suppliedVendorId =
+    (typeof req.params?.vendorId === 'string' && req.params.vendorId.trim()) ||
+    (typeof req.query?.vendorId === 'string' && req.query.vendorId.trim()) ||
+    (req.body && typeof req.body === 'object' && typeof req.body.vendorId === 'string' && req.body.vendorId.trim()) ||
+    '';
+  if (suppliedVendorId && suppliedVendorId !== seller.vendorId) {
+    res.status(403).json({ success: false, error: 'وصول مرفوض: لا يمكنك طلب بيانات بائع آخر.' });
+    return null;
+  }
+
+  return { sellerId: seller.id, vendorId: seller.vendorId, sessionId: sess.sessionId, seller };
+}
+
 function normalizeIpString(raw: string): string {
   let ip = (raw || '').trim();
   if (!ip) return '127.0.0.1';
@@ -665,6 +792,7 @@ app.use((req: Request, res: Response, next) => {
   );
   if (
     p.startsWith('/owner') ||
+    p.startsWith('/seller') ||
     p === '/my_orders' ||
     p === '/orders' ||
     p === '/account' ||
@@ -691,6 +819,13 @@ function isSensitiveHmacRoute(reqPath: string): boolean {
   if (reqPath === '/api/store/state' || reqPath === '/api/store/inquiries') return false;
   if (/^\/api\/store\/products\/[^/]+\/reviews$/.test(reqPath)) return false;
   if (reqPath === '/api/payments/config' || reqPath.startsWith('/api/payments/track/')) return false;
+  if (
+    reqPath === '/api/invoices/public-key' ||
+    reqPath === '/api/invoices/verify-manual' ||
+    reqPath.startsWith('/api/invoices/verify')
+  ) {
+    return false;
+  }
   if (reqPath === '/api/chat/config' || reqPath === '/api/notifications/public') return false;
   if (reqPath.startsWith('/api/media/products/')) return false;
   return (
@@ -699,6 +834,7 @@ function isSensitiveHmacRoute(reqPath: string): boolean {
     reqPath.startsWith('/api/security/') ||
     reqPath.startsWith('/api/admin/') ||
     reqPath.startsWith('/api/customer/') ||
+    reqPath.startsWith('/api/seller/') ||
     reqPath.startsWith('/api/payments/') ||
     reqPath.startsWith('/api/support/') ||
     reqPath.startsWith('/api/vendor/') ||
@@ -5225,12 +5361,13 @@ app.post('/api/admin/payments/refund', async (req: Request, res: Response) => {
 });
 
 app.post('/api/admin/payments/vendor-payout', async (req: Request, res: Response) => {
-  if (!requireAdminAuth(req, res)) return;
+  const admin = requireAdminAuth(req, res);
+  if (!admin) return;
   const { vendorId, settlementNote } = req.body || {};
   if (!vendorId) {
     return res.status(400).json({ success: false, error: 'معرف البائع مطلوب.' });
   }
-  const result = await adminSettleVendorPayout(vendorId, settlementNote);
+  const result = await adminSettleVendorPayout(vendorId, settlementNote, admin.email);
   if (!result.ok) {
     return res.status(result.statusCode || 503).json({ success: false, error: result.error });
   }
@@ -5352,6 +5489,188 @@ app.delete('/api/admin/orders/:orderId', async (req: Request, res: Response) => 
     deletedId: req.params.orderId,
     backupRetentionNote:
       'النسخ الاحتياطية المُنشأة مسبقاً والملفات المصدّرة قبل الحذف تبقى محفوظة وفق سياسة الاحتفاظ ولا تُعدّل بأثر رجعي.',
+  });
+});
+
+// 9.5 Cryptographic Anti-Counterfeit Digital Invoice Routes
+app.get('/api/invoices/public-key', (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.json({
+    success: true,
+    ...getPublicSecurityInfo(),
+  });
+});
+
+app.get('/api/invoices/verify/:ref?', async (req: Request, res: Response) => {
+  const ip = getClientIp(req);
+  const rate = checkSlidingWindowLimit('invoiceVerifyPublic', ip, 40, 60 * 1000);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      error: `تم تجاوز حد طلبات التحقق، يرجى الانتظار ${rate.retryAfterSeconds} ثانية.`,
+    });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  await syncPaymentDbIfStale(false).catch(() => {});
+  const ref = String(req.params.ref || req.query.ref || '').trim();
+  const digestPrefix = typeof req.query.h === 'string' ? req.query.h : undefined;
+  const sigPrefix = typeof req.query.s === 'string' ? req.query.s : undefined;
+  const checkAmount = typeof req.query.amount === 'string' ? req.query.amount : undefined;
+  const printedSerial = typeof req.query.serial === 'string' ? req.query.serial : undefined;
+
+  const result = await verifyInvoicePublic({
+    ref,
+    digestPrefix,
+    sigPrefix,
+    checkAmount,
+    printedSerial,
+  });
+
+  return res.json({
+    success: true,
+    verification: result,
+  });
+});
+
+app.post('/api/invoices/verify-manual', async (req: Request, res: Response) => {
+  const ip = getClientIp(req);
+  const rate = checkSlidingWindowLimit('invoiceVerifyManual', ip, 30, 60 * 1000);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      error: `تم تجاوز حد طلبات التحقق، يرجى الانتظار ${rate.retryAfterSeconds} ثانية.`,
+    });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  await syncPaymentDbIfStale(false).catch(() => {});
+  const ref = String(req.body?.ref || req.body?.invoiceNumber || req.body?.serialNumber || '').trim();
+  const digestPrefix = typeof req.body?.digestPrefix === 'string' ? req.body.digestPrefix : typeof req.body?.h === 'string' ? req.body.h : undefined;
+  const sigPrefix = typeof req.body?.sigPrefix === 'string' ? req.body.sigPrefix : typeof req.body?.s === 'string' ? req.body.s : undefined;
+  const checkAmount = req.body?.checkAmount ?? req.body?.printedTotal ?? undefined;
+  const printedSerial = typeof req.body?.printedSerial === 'string' ? req.body.printedSerial : undefined;
+
+  const result = await verifyInvoicePublic({
+    ref,
+    digestPrefix,
+    sigPrefix,
+    checkAmount,
+    printedSerial,
+  });
+
+  return res.json({
+    success: true,
+    verification: result,
+  });
+});
+
+app.get('/api/invoices/order/:orderIdOrTracking', async (req: Request, res: Response) => {
+  const ip = getClientIp(req);
+  const rate = checkSlidingWindowLimit('invoiceFetchAuth', ip, 40, 60 * 1000);
+  if (!rate.allowed) {
+    return res.status(429).json({
+      success: false,
+      error: `تم تجاوز الحد المسموح، يرجى الانتظار ${rate.retryAfterSeconds} ثانية.`,
+    });
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  await syncPaymentDbIfStale(false).catch(() => {});
+
+  const adminSess = resolveSessionRecord(req);
+  const isAdmin = Boolean(
+    adminSess && isAuthorizedOwnerEmail(adminSess.email) && adminSess.owner && adminSess.codeVerified
+  );
+  const custSess = resolveCustomerSession(req);
+  const sellerSess = resolveSellerSession(req);
+  const trackingToken = String(
+    req.headers['x-tracking-token'] || req.query?.token || ''
+  ).trim();
+
+  const authCheck = resolveOrderForAuthorizedInvoiceRequest(
+    String(req.params.orderIdOrTracking || ''),
+    {
+      isAdmin,
+      customerId: custSess?.customerId || undefined,
+      trackingToken: trackingToken || undefined,
+      sellerVendorId: sellerSess?.vendorId || undefined,
+    }
+  );
+
+  if (!authCheck.ok || !authCheck.order) {
+    return res.status(authCheck.statusCode || 401).json({
+      success: false,
+      error: authCheck.error || 'غير مصرح بالوصول إلى الفاتورة.',
+    });
+  }
+
+  const actorLabel = isAdmin
+    ? `admin:${adminSess!.email}`
+    : sellerSess
+    ? `seller:${sellerSess.vendorId}`
+    : custSess
+    ? `customer:${custSess.customerId}`
+    : 'guest_tracking_token';
+
+  const bundleRes = await getAuthorizedInvoiceForOrder(authCheck.order, {
+    role: authCheck.role || 'guest_token',
+    actorLabel,
+    piiMasked: authCheck.piiMasked,
+  });
+
+  if (!bundleRes.ok || !bundleRes.bundle) {
+    return res.status(bundleRes.statusCode || 503).json({
+      success: false,
+      error: bundleRes.error || 'تعذر استخراج أو توقيع الفاتورة.',
+    });
+  }
+
+  return res.json({
+    success: true,
+    invoiceBundle: bundleRes.bundle,
+    publicSecurityInfo: getPublicSecurityInfo(),
+  });
+});
+
+app.get('/api/admin/invoices', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const summary = listAdminInvoicesSummary();
+  return res.json({ success: true, ...summary });
+});
+
+app.post('/api/admin/invoices/:orderId/reissue', async (req: Request, res: Response) => {
+  const admin = requireAdminAuth(req, res);
+  if (!admin) return;
+  await syncPaymentDbIfStale(true).catch(() => {});
+  const order = getAuthoritativeOrderForInvoice(String(req.params.orderId || ''));
+  if (!order) {
+    return res.status(404).json({ success: false, error: 'الطلب غير موجود.' });
+  }
+  const explicitInvoiceNumber =
+    typeof req.body?.explicitInvoiceNumber === 'string' && req.body.explicitInvoiceNumber.trim()
+      ? req.body.explicitInvoiceNumber.trim()
+      : undefined;
+  const reason =
+    typeof req.body?.reason === 'string' && req.body.reason.trim()
+      ? req.body.reason.trim().slice(0, 200)
+      : 'Admin explicit cryptographic invoice reissue';
+
+  const issued = await issueOrSyncInvoiceForOrder(order, {
+    reason,
+    actor: `admin:${admin.email}`,
+    forceNewVersion: true,
+    explicitInvoiceNumber,
+  });
+
+  if (!issued.ok || !issued.record) {
+    return res.status(issued.statusCode || 409).json({
+      success: false,
+      error: issued.error || 'تعذر إعادة إصدار الفاتورة.',
+    });
+  }
+
+  return res.json({
+    success: true,
+    invoice: issued.record,
   });
 });
 
@@ -6426,6 +6745,566 @@ app.patch('/api/admin/legal/requests/:id', async (req: Request, res: Response) =
   return res.json({ success: true, entry: updated.entry });
 });
 
+// ==========================================
+// 🏪 MULTI-VENDOR SELLER PORTAL & OWNER SELLER RBAC
+// ==========================================
+
+app.post('/api/seller/login', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!verifySellerMutationSecurity(req, res)) return;
+  const ip = getClientIp(req);
+  const identifier = String(req.body?.identifier || req.body?.email || '').trim();
+  const identKey = identifier.toLowerCase();
+
+  const ipLock = checkLockout('sellerLogin', ip);
+  if (ipLock.locked) {
+    return res.status(429).json({ success: false, error: 'محاولات تسجيل دخول كثيرة جداً. يرجى الانتظار قليلاً.' });
+  }
+  if (identKey) {
+    const acctLock = checkLockout('sellerLoginIdent', identKey);
+    if (acctLock.locked) {
+      return res.status(429).json({ success: false, error: 'محاولات تسجيل دخول كثيرة جداً لهذا الحساب.' });
+    }
+  }
+
+  const secret = getValidatedHmacSecret();
+  if (!secret) {
+    return res.status(503).json({ success: false, error: 'خدمة التوثيق غير مهيأة حالياً.' });
+  }
+
+  const result = await authenticateSellerAccount({
+    identifier,
+    password: String(req.body?.password || ''),
+  });
+  if (!result.ok || !result.seller) {
+    recordFailedAttempt('sellerLogin', ip, 10, 5 * 60 * 1000);
+    if (identKey) {
+      recordFailedAttempt('sellerLoginIdent', identKey, 8, 5 * 60 * 1000);
+    }
+    return res.status(result.statusCode || 401).json({ success: false, error: result.error });
+  }
+
+  resetBucket('sellerLogin', ip);
+  if (identKey) resetBucket('sellerLoginIdent', identKey);
+
+  const signed = signSellerSessionToken(result.seller.id, result.seller.vendorId, secret);
+  res.setHeader('Set-Cookie', [buildSellerSessionCookie(req, signed.token, 7 * 24 * 3600)]);
+  await recordSellerActivity({
+    vendorId: result.seller.vendorId,
+    sellerId: result.seller.id,
+    action: 'SELLER_LOGIN',
+    details: 'تسجيل دخول ناجح إلى بوابة البائع.',
+  }).catch(() => {});
+
+  return res.json({ success: true, seller: result.seller });
+});
+
+app.post('/api/seller/logout', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!verifySellerMutationSecurity(req, res)) return;
+  const rawToken = parseCookies(req)['__seller_session'];
+  const secret = getValidatedHmacSecret();
+  if (rawToken && secret) {
+    const parsed = verifySellerSessionToken(rawToken, secret);
+    if (parsed) {
+      await revokeSellerSession(parsed.sessionId, parsed.expiresAt);
+    }
+  }
+  res.setHeader('Set-Cookie', [buildSellerSessionCookie(req, '', 0)]);
+  return res.json({ success: true });
+});
+
+app.get('/api/seller/me', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  await syncStoreStateIfStale(false).catch(() => {});
+  const company = getStoreCompanyById(auth.vendorId);
+  return res.json({
+    success: true,
+    authenticated: true,
+    seller: auth.seller,
+    company,
+  });
+});
+
+app.post('/api/seller/change-password', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  const result = await changeSellerPasswordSelf({
+    sellerId: auth.sellerId,
+    currentPassword: String(req.body?.currentPassword || ''),
+    newPassword: String(req.body?.newPassword || ''),
+  });
+  if (!result.ok) {
+    return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+  }
+  return res.json({ success: true, seller: result.seller });
+});
+
+app.get('/api/seller/dashboard', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  await Promise.all([
+    syncPaymentDbIfStale(false).catch(() => {}),
+    syncStoreStateIfStale(false).catch(() => {}),
+  ]);
+  const sellerProducts = getSellerScopedProducts(auth.vendorId);
+  const company = getStoreCompanyById(auth.vendorId);
+  const dashboard = getSellerDashboardData(auth.vendorId, sellerProducts, company);
+  if (!dashboard) {
+    return res.status(404).json({ success: false, error: 'حساب البائع غير موجود.' });
+  }
+  return res.json({ success: true, ...dashboard });
+});
+
+app.get('/api/seller/orders', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  await syncPaymentDbIfStale(false).catch(() => {});
+  const orders = getSellerScopedOrders(auth.vendorId);
+  return res.json({ success: true, orders });
+});
+
+app.patch('/api/seller/orders/:orderId/status', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  const status = req.body?.status;
+  const note = typeof req.body?.note === 'string' ? req.body.note.trim().slice(0, 240) : undefined;
+  const result = await sellerUpdateScopedOrderStatus({
+    vendorId: auth.vendorId,
+    sellerId: auth.sellerId,
+    storeName: auth.seller.storeName,
+    orderId: req.params.orderId || '',
+    status,
+    note,
+    canUpdateOrderStatus: auth.seller.permissions.canUpdateOrderStatus,
+  });
+  if (!result.ok) {
+    return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+  }
+  return res.json({ success: true, order: result.order });
+});
+
+app.get('/api/seller/financials', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  await syncPaymentDbIfStale(false).catch(() => {});
+  const financials = getScopedVendorFinancials(auth.vendorId);
+  return res.json({ success: true, ...financials });
+});
+
+app.get('/api/seller/products', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  await syncStoreStateIfStale(false).catch(() => {});
+  const products = getSellerScopedProducts(auth.vendorId);
+  const pubState = getPublicStoreState();
+  return res.json({ success: true, products, categories: pubState.categories });
+});
+
+app.post('/api/seller/products', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  const result = await sellerUpsertScopedProduct({
+    vendorId: auth.vendorId,
+    sellerId: auth.sellerId,
+    canAddProducts: auth.seller.permissions.canAddProducts,
+    canEditProducts: auth.seller.permissions.canEditProducts,
+    requiresProductApproval: auth.seller.permissions.requiresProductApproval,
+    payload: req.body || {},
+    actorIp: getClientIp(req),
+  });
+  if (!result.ok || !result.product) {
+    return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+  }
+  await syncCatalogSnapshot(getPublicStoreState().products, { replaceAll: false }).catch(() => {});
+  await recordSellerActivity({
+    vendorId: auth.vendorId,
+    sellerId: auth.sellerId,
+    action: 'SELLER_PRODUCT_CREATED',
+    details: `إضافة منتج: ${result.product.name.ar}`,
+    targetId: result.product.id,
+  }).catch(() => {});
+  return res.status(201).json({ success: true, product: result.product });
+});
+
+app.put('/api/seller/products/:productId', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  const result = await sellerUpsertScopedProduct({
+    vendorId: auth.vendorId,
+    sellerId: auth.sellerId,
+    canAddProducts: auth.seller.permissions.canAddProducts,
+    canEditProducts: auth.seller.permissions.canEditProducts,
+    requiresProductApproval: auth.seller.permissions.requiresProductApproval,
+    productId: req.params.productId || '',
+    payload: req.body || {},
+    actorIp: getClientIp(req),
+  });
+  if (!result.ok || !result.product) {
+    return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+  }
+  await syncCatalogSnapshot(getPublicStoreState().products, { replaceAll: false }).catch(() => {});
+  await recordSellerActivity({
+    vendorId: auth.vendorId,
+    sellerId: auth.sellerId,
+    action: 'SELLER_PRODUCT_UPDATED',
+    details: `تعديل منتج / مخزون: ${result.product.name.ar}`,
+    targetId: result.product.id,
+  }).catch(() => {});
+  return res.json({ success: true, product: result.product });
+});
+
+app.post('/api/seller/products/:productId/action', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  const action = req.body?.action;
+  if (action !== 'toggle_active' && action !== 'request_delete') {
+    return res.status(400).json({ success: false, error: 'الإجراء المطلوب غير صالح.' });
+  }
+  const result = await sellerProductAction({
+    vendorId: auth.vendorId,
+    productId: req.params.productId || '',
+    action,
+    canEditProducts: auth.seller.permissions.canEditProducts,
+    canDeleteProducts: auth.seller.permissions.canDeleteProducts,
+    reason: typeof req.body?.reason === 'string' ? req.body.reason : undefined,
+  });
+  if (!result.ok || !result.product) {
+    return res.status(result.statusCode || 400).json({ success: false, error: result.error });
+  }
+  await syncCatalogSnapshot(getPublicStoreState().products, { replaceAll: false }).catch(() => {});
+  await recordSellerActivity({
+    vendorId: auth.vendorId,
+    sellerId: auth.sellerId,
+    action: action === 'request_delete' ? 'SELLER_PRODUCT_DELETE_REQUESTED' : 'SELLER_PRODUCT_VISIBILITY_TOGGLED',
+    details:
+      action === 'request_delete'
+        ? `طلب حذف المنتج: ${result.product.name.ar}`
+        : `${result.product.active ? 'تفعيل ظهور' : 'إخفاء'} المنتج: ${result.product.name.ar}`,
+    targetId: result.product.id,
+  }).catch(() => {});
+  return res.json({ success: true, product: result.product });
+});
+
+app.post(
+  '/api/seller/media/upload',
+  express.raw({
+    type: ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/octet-stream'],
+    limit: MAX_PRODUCT_IMAGE_UPLOAD_BYTES + 1024 * 64,
+  }),
+  async (req: Request, res: Response) => {
+    const auth = await requireSellerAuth(req, res);
+    if (!auth) return;
+    if (!auth.seller.permissions.canAddProducts && !auth.seller.permissions.canEditProducts) {
+      return res.status(403).json({ success: false, error: 'صلاحية رفع صور المنتجات غير مفعلة لهذا الحساب.' });
+    }
+    const ip = getClientIp(req);
+    const rate = checkSlidingWindowLimit('sellerMediaUpload', auth.vendorId, 25, 60 * 1000);
+    if (!rate.allowed) {
+      return res.status(429).json({ success: false, error: `يرجى الانتظار ${rate.retryAfterSeconds} ثانية قبل رفع المزيد من الصور.` });
+    }
+    if (!Buffer.isBuffer(req.body)) {
+      return res.status(415).json({ success: false, error: 'يرجى إرسال ملف صورة فعلي (JPEG / PNG / WebP).' });
+    }
+    const rawFileNameHeader = String(req.headers['x-file-name'] || '');
+    let decodedFileName = rawFileNameHeader;
+    try {
+      decodedFileName = decodeURIComponent(rawFileNameHeader);
+    } catch {
+      decodedFileName = rawFileNameHeader;
+    }
+    const result = await uploadVerifiedProductImage({
+      buffer: req.body,
+      declaredMime: String(req.headers['content-type'] || ''),
+      originalName: decodedFileName,
+      actorIp: ip,
+      actorEmail: auth.seller.email,
+    });
+    if (!result.ok || !result.url) {
+      return res.status(result.statusCode || 400).json({ success: false, error: result.error || 'فشل رفع الصورة.' });
+    }
+    return res.status(201).json({
+      success: true,
+      url: result.url,
+      fileName: result.fileName,
+      sizeBytes: result.sizeBytes,
+    });
+  }
+);
+
+app.get('/api/seller/reports', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const auth = await requireSellerAuth(req, res);
+  if (!auth) return;
+  await Promise.all([
+    syncPaymentDbIfStale(false).catch(() => {}),
+    syncStoreStateIfStale(false).catch(() => {}),
+  ]);
+  const fromParam = typeof req.query.from === 'string' && req.query.from ? new Date(req.query.from).getTime() : 0;
+  const toParam =
+    typeof req.query.to === 'string' && req.query.to ? new Date(req.query.to).getTime() + 24 * 3600 * 1000 - 1 : Infinity;
+
+  const allOrders = getSellerScopedOrders(auth.vendorId);
+  const orders = allOrders.filter((o) => {
+    const t = new Date(o.createdAt).getTime();
+    return t >= (Number.isFinite(fromParam) ? fromParam : 0) && t <= (Number.isFinite(toParam) ? toParam : Infinity);
+  });
+  const financials = getScopedVendorFinancials(auth.vendorId);
+  const sellerProducts = getSellerScopedProducts(auth.vendorId);
+  const company = getStoreCompanyById(auth.vendorId);
+  const dashboard = getSellerDashboardData(auth.vendorId, sellerProducts, company);
+
+  return res.json({
+    success: true,
+    seller: auth.seller,
+    currency: financials.currency,
+    orders,
+    settlements: financials.settlements,
+    ledgerEntries: financials.ledgerEntries,
+    topProducts: dashboard?.topProducts || [],
+    summary: {
+      totalOrders: orders.length,
+      completedOrders: orders.filter((o) => o.status === 'delivered' || o.status === 'completed').length,
+      cancelledOrReturnedOrders: orders.filter((o) => o.status === 'cancelled' || o.status === 'returned').length,
+      grossSales: orders
+        .filter((o) => o.status !== 'cancelled' && o.status !== 'returned')
+        .reduce((s, o) => s + o.sellerGrossTotal, 0),
+      commissionDeducted: orders
+        .filter((o) => o.status !== 'cancelled' && o.status !== 'returned')
+        .reduce((s, o) => s + o.commissionAmount, 0),
+      netEarnings: orders
+        .filter((o) => o.status !== 'cancelled' && o.status !== 'returned')
+        .reduce((s, o) => s + o.netVendorAmount, 0),
+      settledTotal: financials.netSettled,
+      eligibleTotal: financials.netEligible,
+      pendingTotal: financials.netPending,
+    },
+  });
+});
+
+// Owner Admin Seller Accounts & Multi-Vendor Management Routes
+app.get('/api/admin/sellers', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  await Promise.all([
+    syncSellerAccountsIfStale(true).catch(() => {}),
+    syncPaymentDbIfStale(false).catch(() => {}),
+    syncStoreStateIfStale(false).catch(() => {}),
+  ]);
+  const sellers = listSellerAccountsAdmin();
+  const companies = getAdminCompaniesSnapshot();
+  const adminStore = getAdminStoreState();
+  const paymentOverview = getAdminPaymentOverview();
+
+  const enriched = sellers.map((seller) => {
+    const fin = getScopedVendorFinancials(seller.vendorId);
+    const prodCount = adminStore.products.filter((p) => p.companyId === seller.vendorId).length;
+    const pendingProductsCount = adminStore.products.filter(
+      (p) => p.companyId === seller.vendorId && p.sellerApprovalStatus === 'pending_review'
+    ).length;
+    const deletionRequestsCount = adminStore.products.filter(
+      (p) => p.companyId === seller.vendorId && p.sellerDeletionRequested === true
+    ).length;
+    const scopedOrders = getSellerScopedOrders(seller.vendorId);
+    return {
+      ...seller,
+      productsCount: prodCount,
+      pendingProductsCount,
+      deletionRequestsCount,
+      ordersCount: scopedOrders.length,
+      grossTotal: fin.grossTotal,
+      commissionTotal: fin.commissionTotal,
+      netPending: fin.netPending,
+      netEligible: fin.netEligible,
+      netSettled: fin.netSettled,
+      settlements: fin.settlements,
+    };
+  });
+
+  const pendingProducts = adminStore.products.filter(
+    (p) => p.sellerApprovalStatus === 'pending_review' || p.sellerDeletionRequested === true
+  );
+
+  return res.json({
+    success: true,
+    sellers: enriched,
+    companies,
+    pendingProducts,
+    vendorSummaries: paymentOverview.vendorSummaries,
+    vendorSettlements: paymentOverview.vendorSettlements || [],
+    currency: paymentOverview.config.currency,
+  });
+});
+
+app.post('/api/admin/sellers', async (req: Request, res: Response) => {
+  const admin = requireAdminAuth(req, res);
+  if (!admin) return;
+  res.setHeader('Cache-Control', 'no-store');
+  await syncStoreStateIfStale(true).catch(() => {});
+
+  const body = req.body || {};
+  let vendorId = String(body.vendorId || '').trim();
+  const storeName = String(body.storeName || '').trim();
+  const companies = getAdminCompaniesSnapshot();
+  const linkedCompany = vendorId ? companies.find((c) => c.id === vendorId) : undefined;
+
+  if (!linkedCompany) {
+    // Allow creating a paired partner/company automatically if not already created
+    const adminStore = getAdminStoreState();
+    const newCompId = vendorId || `comp_${Date.now()}_${crypto.randomBytes(2).toString('hex')}`;
+    vendorId = newCompId;
+    const newComp = {
+      id: newCompId,
+      name: storeName || 'متجر شريك جديد',
+      logo: typeof body.logo === 'string' && body.logo.trim() ? body.logo.trim() : '/assets/images/niapolor-badge.webp',
+      phone: String(body.phone || '').trim(),
+      email: String(body.email || '').trim().toLowerCase(),
+      address: String(body.address || '').trim() || 'تونس',
+      governorate: String(body.governorate || 'tunis').trim() || 'tunis',
+      description: {
+        ar: `${storeName || 'شريك NIAPOLOR'} — بائع معتمد على المنصة`,
+        fr: `${storeName || 'Partenaire NIAPOLOR'} — Vendeur certifié`,
+        en: `${storeName || 'NIAPOLOR Partner'} — Verified Marketplace Seller`,
+      },
+      sellerType: 'company' as const,
+      isPhonePublic: false,
+      deliveryBy: 'niapolor' as const,
+    };
+    await updateAdminStoreState({ companies: [...adminStore.companies, newComp] }, getClientIp(req));
+  }
+
+  const created = await adminCreateSellerAccount({
+    vendorId,
+    storeName: storeName || linkedCompany?.name || vendorId,
+    ownerName: String(body.ownerName || storeName || linkedCompany?.name || ''),
+    email: String(body.email || linkedCompany?.email || ''),
+    phone: String(body.phone || linkedCompany?.phone || ''),
+    governorate: String(body.governorate || linkedCompany?.governorate || 'tunis'),
+    address: typeof body.address === 'string' ? body.address : linkedCompany?.address,
+    logo: typeof body.logo === 'string' ? body.logo : linkedCompany?.logo,
+    password: typeof body.password === 'string' ? body.password : undefined,
+    status: body.status,
+    permissions: body.permissions,
+    commissionRateOverride:
+      body.commissionRateOverride === null || body.commissionRateOverride === ''
+        ? null
+        : body.commissionRateOverride !== undefined
+        ? Number(body.commissionRateOverride)
+        : undefined,
+  });
+
+  if (!created.ok) {
+    return res.status(created.statusCode || 400).json({ success: false, error: created.error });
+  }
+
+  appendSecurityAuditEvent({
+    event: 'SELLER_ACCOUNT_CREATED',
+    severity: 'info',
+    actor: admin.email,
+    ip: getClientIp(req),
+    summary: `إنشاء حساب بائع (${created.seller?.storeName}) مرتبط بالشريك ${vendorId}.`,
+  });
+
+  return res.status(201).json({
+    success: true,
+    seller: created.seller,
+    ...(created.initialPassword ? { initialPassword: created.initialPassword } : {}),
+  });
+});
+
+app.put('/api/admin/sellers/:sellerId', async (req: Request, res: Response) => {
+  const admin = requireAdminAuth(req, res);
+  if (!admin) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const updated = await adminUpdateSellerAccount(req.params.sellerId || '', req.body || {});
+  if (!updated.ok) {
+    return res.status(updated.statusCode || 400).json({ success: false, error: updated.error });
+  }
+  appendSecurityAuditEvent({
+    event: 'SELLER_ACCOUNT_UPDATED',
+    severity: 'info',
+    actor: admin.email,
+    ip: getClientIp(req),
+    summary: `تحديث بيانات/صلاحيات البائع (${updated.seller?.storeName || req.params.sellerId}) — الحالة: ${updated.seller?.status}.`,
+  });
+  return res.json({ success: true, seller: updated.seller });
+});
+
+app.post('/api/admin/sellers/:sellerId/reset-password', async (req: Request, res: Response) => {
+  const admin = requireAdminAuth(req, res);
+  if (!admin) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const customPwd = typeof req.body?.newPassword === 'string' ? req.body.newPassword : undefined;
+  const reset = await adminResetSellerPassword(req.params.sellerId || '', customPwd);
+  if (!reset.ok) {
+    return res.status(reset.statusCode || 400).json({ success: false, error: reset.error });
+  }
+  appendSecurityAuditEvent({
+    event: 'SELLER_PASSWORD_RESET',
+    severity: 'warning',
+    actor: admin.email,
+    ip: getClientIp(req),
+    summary: `إعادة تعيين كلمة مرور حساب البائع (${reset.seller?.storeName || req.params.sellerId}).`,
+  });
+  return res.json({
+    success: true,
+    temporaryPassword: reset.temporaryPassword,
+    seller: reset.seller,
+  });
+});
+
+app.delete('/api/admin/sellers/:sellerId', async (req: Request, res: Response) => {
+  const admin = requireAdminAuth(req, res);
+  if (!admin) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const removed = await adminDeleteSellerAccount(req.params.sellerId || '');
+  if (!removed.ok) {
+    return res.status(removed.statusCode || 404).json({ success: false, error: removed.error });
+  }
+  appendSecurityAuditEvent({
+    event: 'SELLER_ACCOUNT_DELETED',
+    severity: 'warning',
+    actor: admin.email,
+    ip: getClientIp(req),
+    summary: `إزالة حساب دخول البائع (${req.params.sellerId}) مع الإبقاء على السجلات القانونية للطلبات.`,
+  });
+  return res.json({ success: true });
+});
+
+app.post('/api/admin/sellers/products/:productId/review', async (req: Request, res: Response) => {
+  const admin = requireAdminAuth(req, res);
+  if (!admin) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const decision = req.body?.decision;
+  if (decision !== 'approve' && decision !== 'reject' && decision !== 'clear_delete_request') {
+    return res.status(400).json({ success: false, error: 'قرار المراجعة غير صالح.' });
+  }
+  const reviewed = await adminReviewSellerProduct(req.params.productId || '', decision);
+  if (!reviewed.ok) {
+    return res.status(reviewed.statusCode || 400).json({ success: false, error: reviewed.error });
+  }
+  await syncCatalogSnapshot(getPublicStoreState().products, { replaceAll: false }).catch(() => {});
+  appendSecurityAuditEvent({
+    event: 'SELLER_PRODUCT_REVIEWED',
+    severity: 'info',
+    actor: admin.email,
+    ip: getClientIp(req),
+    summary: `مراجعة منتج البائع (${req.params.productId}): ${decision}.`,
+  });
+  return res.json({ success: true, product: reviewed.product });
+});
+
 app.post('/api/store/products/:productId/reviews', async (req: Request, res: Response) => {
   const ip = getClientIp(req);
   const rate = checkSlidingWindowLimit('productReview', ip, 15, 60 * 1000);
@@ -7033,10 +7912,26 @@ async function ensureServerInitialized(): Promise<void> {
         hydrateStoreStateFromCloud().catch((err) => console.error('[StoreEngine] Cloud hydrate notice:', err)),
         hydrateNotificationsFromCloud().catch((err) => console.error('[Notifications] Cloud hydrate notice:', err)),
         hydrateCustomerAccountsFromCloud().catch((err) => console.error('[CustomerEngine] Cloud hydrate notice:', err)),
+        hydrateSellerAccountsFromCloud().catch((err) => console.error('[SellerEngine] Cloud hydrate notice:', err)),
         hydrateLegalConsentsFromCloud().catch((err) => console.error('[LegalEngine] Cloud hydrate notice:', err)),
+        hydrateInvoiceRegistryFromCloud().catch((err) => console.error('[InvoiceEngine] Cloud hydrate notice:', err)),
       ]);
 
       initStorePaymentBridge();
+      registerInvoiceOrderParityProvider({
+        getOrderByIdOrTracking: getAuthoritativeOrderForInvoice,
+        getSiteLegalIdentity: () => {
+          const pub = getPublicStoreState();
+          const meta = getStoreLegalPolicyMeta();
+          return {
+            domain: (process.env.VITE_SITE_URL || process.env.SITE_URL || 'https://niapolor.pages.dev').trim(),
+            legalEntity: pub.siteSettings.legalEntityName || 'NIAPOLOR Distribution Tunisie',
+            rneNumber: pub.siteSettings.legalProfile?.rneNumber || pub.siteSettings.commercialRegisterId || undefined,
+            taxId: pub.siteSettings.legalProfile?.taxId || undefined,
+            ...(meta.policyVersion ? {} : {}),
+          };
+        },
+      });
       ensureInitialBankSealAfterHydrate();
       await syncCatalogSnapshot(getPublicStoreState().products, { replaceAll: true, allowEphemeral: true }).catch(() => {});
     })();

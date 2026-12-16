@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext';
 import { Heart, ShoppingBag, Star, Check } from 'lucide-react';
 import { getGovernorateName } from '../data/governorates';
 import { handleStoreImageError, handleStoreImageLoad } from '../lib/imageFallback';
+import { formatAmount } from '../lib/currency';
 
 interface ProductCardProps {
   product: Product;
@@ -131,14 +132,14 @@ export const ProductCard: React.FC<ProductCardProps> = ({ product }) => {
           <div className="flex items-center justify-between pt-0.5 gap-2">
             <div className="flex items-baseline gap-1.5 flex-wrap">
               <span className="text-sm sm:text-base font-black text-[#111113] dark:text-[#F7F6F3] tabular-nums">
-                {product.price.toFixed(3)}
+                {formatAmount(product.price)}
               </span>
               <span className="text-[10px] font-bold text-[#FF6B00]">
                 {t.cart.currency}
               </span>
               {product.originalPrice && product.originalPrice > product.price && (
                 <span className="text-[10px] sm:text-xs text-[#8A857C] dark:text-[#6E6A63] line-through tabular-nums">
-                  {product.originalPrice.toFixed(3)}
+                  {formatAmount(product.originalPrice)}
                 </span>
               )}
             </div>

@@ -2354,7 +2354,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     reason?: string
   ): Promise<{ ok: boolean; order?: Order; error?: string }> => {
     const targetOrder = orders.find(o => o.id === orderId);
-    const shippingSteps: OrderStatus[] = ['preparing', 'out_for_delivery', 'delivered'];
+    const shippingSteps: OrderStatus[] = ['preparing', 'ready_to_ship', 'shipped', 'out_for_delivery', 'delivered', 'completed'];
     if (targetOrder && shippingSteps.includes(status) && !canOrderShipClient(targetOrder)) {
       return { ok: false, error: t.payments.shippingBlockedUnpaid };
     }
@@ -2379,7 +2379,7 @@ export const StoreProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
       if (data.order) {
         updateOrderInState(data.order);
-        if (status === 'cancelled') {
+        if (status === 'cancelled' || status === 'returned') {
           void refreshStoreState();
         }
         return { ok: true, order: data.order };

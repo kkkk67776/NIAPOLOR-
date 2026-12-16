@@ -553,7 +553,9 @@ export function sanitizeCompanyForPublic(company: Company): Company {
 export function getPublicStoreState() {
   const { configHistory: _omitHistory, ...publicSiteSettings } = storeDb.siteSettings || ({} as SiteSettings);
   return {
-    products: storeDb.products.map(sanitizeProductForPublic),
+    products: storeDb.products
+      .filter((p) => p.sellerApprovalStatus !== 'pending_review' && p.sellerApprovalStatus !== 'rejected')
+      .map(sanitizeProductForPublic),
     companies: storeDb.companies.map(sanitizeCompanyForPublic),
     categories: storeDb.categories,
     banners: storeDb.banners,
@@ -2151,5 +2153,344 @@ export async function hardDeleteBanner(bannerId: string): Promise<HardDeleteEnti
     state: getAdminStoreState(),
   };
 }
+
+// ==========================================
+// Multi-Vendor Seller Catalog Helpers
+// ==========================================
+
+export function getStoreCompanyById(vendorId: string): Company | null {
+  const found = storeDb.companies.find((c) => c.id === vendorId);
+  return found ? { ...found } : null;
+}
+
+export function getAdminCompaniesSnapshot(): Company[] {
+  return storeDb.companies.map((c) => ({ ...c }));
+}
+
+export function getSellerScopedProducts(vendorId: string): Product[] {
+  const cleanId = String(vendorId || '').trim();
+  if (!cleanId) return [];
+  return storeDb.products
+    .filter((p) => p.companyId === cleanId)
+    .map((p) => ({ ...p }));
+}
+
+export async function sellerUpsertScopedProduct(input: {
+  vendorId: string;
+  sellerId: string;
+  canAddProducts: boolean;
+  canEditProducts: boolean;
+  requiresProductApproval: boolean;
+  productId?: string;
+  payload: Record<string, any>;
+  actorIp?: string;
+}): Promise<{
+  ok: boolean;
+  statusCode?: number;
+  error?: string;
+  product?: Product;
+}> {
+  return withStoreMutationLock(async () => {
+    const hydrated = await ensureCloudHydratedForMutation();
+    if (!hydrated.ok) {
+      return { ok: false, statusCode: 503, error: hydrated.error };
+    }
+
+    const cleanId = typeof input.productId === 'string' ? input.productId.trim() : '';
+    const existingIdx = cleanId
+      ? storeDb.products.findIndex((p) => p.id === cleanId)
+      : -1;
+
+    if (cleanId && existingIdx < 0) {
+      return { ok: false, statusCode: 404, error: 'المنتج غير موجود.' };
+    }
+
+    if (existingIdx >= 0) {
+      const existing = storeDb.products[existingIdx];
+      if (existing.companyId !== input.vendorId) {
+        return {
+          ok: false,
+          statusCode: 403,
+          error: 'وصول مرفوض: لا يمكنك تعديل منتج لا يعود لحسابك.',
+        };
+      }
+      if (!input.canEditProducts) {
+        return {
+          ok: false,
+          statusCode: 403,
+          error: 'تم تقييد صلاحية تعديل المنتجات لهذا الحساب من طرف إدارة NIAPOLOR.',
+        };
+      }
+    } else if (!input.canAddProducts) {
+      return {
+        ok: false,
+        statusCode: 403,
+        error: 'تم تقييد صلاحية إضافة منتجات جديدة لهذا الحساب من طرف إدارة NIAPOLOR.',
+      };
+    }
+
+    const p = input.payload || {};
+    const existing = existingIdx >= 0 ? storeDb.products[existingIdx] : null;
+    const company = storeDb.companies.find((c) => c.id === input.vendorId) || null;
+
+    const nameAr =
+      typeof p.name === 'object' && p.name
+        ? String(p.name.ar || p.name.fr || p.name.en || '').trim()
+        : String(p.nameAr || existing?.name?.ar || '').trim();
+    const nameFr =
+      typeof p.name === 'object' && p.name
+        ? String(p.name.fr || nameAr).trim()
+        : String(p.nameFr || existing?.name?.fr || nameAr).trim();
+    const nameEn =
+      typeof p.name === 'object' && p.name
+        ? String(p.name.en || nameAr).trim()
+        : String(p.nameEn || existing?.name?.en || nameAr).trim();
+
+    if (!nameAr || nameAr.length < 2) {
+      return { ok: false, statusCode: 400, error: 'اسم المنتج مطلوب.' };
+    }
+
+    const descAr =
+      typeof p.description === 'object' && p.description
+        ? String(p.description.ar || '').trim()
+        : String(p.descAr || existing?.description?.ar || '').trim();
+    const descFr =
+      typeof p.description === 'object' && p.description
+        ? String(p.description.fr || descAr).trim()
+        : String(p.descFr || existing?.description?.fr || descAr).trim();
+    const descEn =
+      typeof p.description === 'object' && p.description
+        ? String(p.description.en || descAr).trim()
+        : String(p.descEn || existing?.description?.en || descAr).trim();
+
+    const price = Number(p.price ?? existing?.price ?? 0);
+    if (!Number.isFinite(price) || price <= 0) {
+      return { ok: false, statusCode: 400, error: 'سعر المنتج يجب أن يكون أكبر من 0.' };
+    }
+
+    const originalPriceRaw = p.originalPrice !== undefined ? Number(p.originalPrice) : existing?.originalPrice;
+    const originalPrice =
+      originalPriceRaw !== undefined && Number.isFinite(originalPriceRaw) && originalPriceRaw > price
+        ? Math.round(originalPriceRaw * 1000) / 1000
+        : undefined;
+
+    const stock = Math.max(0, Math.floor(Number(p.stock ?? existing?.stock ?? 0) || 0));
+    const category = String(p.category || existing?.category || 'other').trim().slice(0, 80);
+
+    const rawImages = Array.isArray(p.images)
+      ? p.images
+      : existing?.images || ['/assets/images/niapolor-badge.webp'];
+    const cleanImages: string[] = [];
+    for (const rawImg of rawImages) {
+      const trimmed = typeof rawImg === 'string' ? rawImg.trim() : '';
+      if (!trimmed) continue;
+      const norm = normalizeProductImageUrl(trimmed);
+      const candidate = norm && norm.url && (!norm.issue || norm.issue === 'http_insecure') ? norm.url : trimmed;
+      if (!isMediaSafeUrl(candidate)) {
+        quarantineSuspiciousItem({
+          source: 'seller_product_media',
+          reason: `Blocked unsafe media URI by seller ${input.vendorId}`,
+          severity: 'critical',
+          actorIp: input.actorIp || '127.0.0.1',
+          mimeDeclared: trimmed.slice(0, 40),
+          payloadPreview: trimmed.slice(0, 100),
+        });
+        return { ok: false, statusCode: 400, error: 'رابط صورة غير آمن أو غير صالح.' };
+      }
+      cleanImages.push(candidate);
+    }
+
+    const deliveryTimeDays = Math.max(
+      1,
+      Math.min(30, Math.floor(Number(p.deliveryTimeDays ?? existing?.deliveryTimeDays ?? 2) || 2))
+    );
+
+    const nextActive =
+      typeof p.active === 'boolean' ? p.active : existing ? existing.active !== false : true;
+
+    const approvalStatus: Product['sellerApprovalStatus'] = input.requiresProductApproval
+      ? existing?.sellerApprovalStatus === 'approved' && existing.price === Math.round(price * 1000) / 1000 && existing.name.ar === nameAr
+        ? 'approved'
+        : 'pending_review'
+      : 'approved';
+
+    const syncedGov = company?.governorate || existing?.governorate || 'tunis';
+    const nextProduct: Product = {
+      ...(existing || {}),
+      id: existing ? existing.id : `prod_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      sku: String(p.sku || existing?.sku || '').trim().slice(0, 48) || existing?.sku,
+      name: { ar: nameAr.slice(0, 160), fr: nameFr.slice(0, 160), en: nameEn.slice(0, 160) },
+      description: { ar: descAr.slice(0, 1500), fr: descFr.slice(0, 1500), en: descEn.slice(0, 1500) },
+      category,
+      price: Math.round(price * 1000) / 1000,
+      ...(originalPrice !== undefined ? { originalPrice } : {}),
+      stock,
+      companyId: input.vendorId,
+      companyName: company?.name || existing?.companyName || input.vendorId,
+      governorate: syncedGov,
+      ...(company?.delegation ? { delegation: company.delegation } : {}),
+      sellerGovernorate: syncedGov,
+      sellerName: company?.name || existing?.sellerName,
+      sellerType: company?.sellerType || existing?.sellerType || 'company',
+      sellerPhone: company?.phone || existing?.sellerPhone || null,
+      isPhonePublic: typeof company?.isPhonePublic === 'boolean' ? company.isPhonePublic : false,
+      images: cleanImages.length > 0 ? cleanImages : ['/assets/images/niapolor-badge.webp'],
+      active: nextActive,
+      deliveryTimeDays,
+      reviews: existing?.reviews || [],
+      rating: existing?.rating ?? 5,
+      reviewCount: existing?.reviewCount ?? 0,
+      sellerApprovalStatus: approvalStatus,
+      isApprovedBySeller: approvalStatus === 'approved',
+      createdBySellerId: existing?.createdBySellerId || input.sellerId,
+      ...(p.productCondition === 'new' || p.productCondition === 'used'
+        ? { productCondition: p.productCondition }
+        : existing?.productCondition
+        ? { productCondition: existing.productCondition }
+        : {}),
+      ...(typeof p.isNegotiable === 'boolean'
+        ? { isNegotiable: p.isNegotiable }
+        : typeof existing?.isNegotiable === 'boolean'
+        ? { isNegotiable: existing.isNegotiable }
+        : {}),
+      availabilityStatus:
+        stock === 0
+          ? 'out_of_stock'
+          : p.availabilityStatus === 'needs_confirmation'
+          ? 'needs_confirmation'
+          : 'available',
+    };
+
+    const prev = storeDb;
+    const nextProducts =
+      existingIdx >= 0
+        ? storeDb.products.map((item, idx) => (idx === existingIdx ? nextProduct : item))
+        : [nextProduct, ...storeDb.products];
+
+    const nextDb: StorefrontDatabase = {
+      ...storeDb,
+      products: nextProducts,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const persisted = await persistStoreState(nextDb);
+    if (!persisted.ok) {
+      storeDb = prev;
+      return { ok: false, statusCode: 503, error: persisted.error || 'تعذر حفظ المنتج في قاعدة البيانات.' };
+    }
+    storeDb = nextDb;
+    lastStoreCloudSyncAt = Date.now();
+
+    return { ok: true, product: { ...nextProduct } };
+  });
+}
+
+export async function sellerProductAction(input: {
+  vendorId: string;
+  productId: string;
+  action: 'toggle_active' | 'request_delete';
+  canEditProducts: boolean;
+  canDeleteProducts: boolean;
+  reason?: string;
+}): Promise<{ ok: boolean; statusCode?: number; error?: string; product?: Product }> {
+  return withStoreMutationLock(async () => {
+    const hydrated = await ensureCloudHydratedForMutation();
+    if (!hydrated.ok) {
+      return { ok: false, statusCode: 503, error: hydrated.error };
+    }
+    const idx = storeDb.products.findIndex((p) => p.id === input.productId);
+    if (idx < 0) {
+      return { ok: false, statusCode: 404, error: 'المنتج غير موجود.' };
+    }
+    const existing = storeDb.products[idx];
+    if (existing.companyId !== input.vendorId) {
+      return { ok: false, statusCode: 403, error: 'وصول مرفوض: هذا المنتج لا يتبع متجرك.' };
+    }
+    if (input.action === 'toggle_active' && !input.canEditProducts) {
+      return { ok: false, statusCode: 403, error: 'صلاحية تعديل حالة ظهور المنتجات غير مفعلة لهذا الحساب.' };
+    }
+    if (input.action === 'request_delete' && !input.canDeleteProducts) {
+      return { ok: false, statusCode: 403, error: 'صلاحية طلب حذف المنتجات غير مفعلة لهذا الحساب.' };
+    }
+
+    const updated: Product =
+      input.action === 'toggle_active'
+        ? { ...existing, active: existing.active === false }
+        : {
+            ...existing,
+            active: false,
+            sellerDeletionRequested: true,
+            ...(input.reason?.trim() ? { sellerDeletionReason: input.reason.trim().slice(0, 240) } : {}),
+          };
+
+    const prev = storeDb;
+    const nextDb: StorefrontDatabase = {
+      ...storeDb,
+      products: storeDb.products.map((p, i) => (i === idx ? updated : p)),
+      updatedAt: new Date().toISOString(),
+    };
+    const persisted = await persistStoreState(nextDb);
+    if (!persisted.ok) {
+      storeDb = prev;
+      return { ok: false, statusCode: 503, error: persisted.error || 'تعذر حفظ التحديث.' };
+    }
+    storeDb = nextDb;
+    lastStoreCloudSyncAt = Date.now();
+    return { ok: true, product: { ...updated } };
+  });
+}
+
+export async function adminReviewSellerProduct(
+  productId: string,
+  decision: 'approve' | 'reject' | 'clear_delete_request'
+): Promise<{ ok: boolean; statusCode?: number; error?: string; product?: Product }> {
+  return withStoreMutationLock(async () => {
+    const hydrated = await ensureCloudHydratedForMutation();
+    if (!hydrated.ok) {
+      return { ok: false, statusCode: 503, error: hydrated.error };
+    }
+    const idx = storeDb.products.findIndex((p) => p.id === productId);
+    if (idx < 0) {
+      return { ok: false, statusCode: 404, error: 'المنتج غير موجود.' };
+    }
+    const existing = storeDb.products[idx];
+    const updated: Product =
+      decision === 'approve'
+        ? {
+            ...existing,
+            sellerApprovalStatus: 'approved',
+            isApprovedBySeller: true,
+            active: true,
+          }
+        : decision === 'reject'
+        ? {
+            ...existing,
+            sellerApprovalStatus: 'rejected',
+            isApprovedBySeller: false,
+            active: false,
+          }
+        : {
+            ...existing,
+            sellerDeletionRequested: false,
+            sellerDeletionReason: undefined,
+          };
+
+    const prev = storeDb;
+    const nextDb: StorefrontDatabase = {
+      ...storeDb,
+      products: storeDb.products.map((p, i) => (i === idx ? updated : p)),
+      updatedAt: new Date().toISOString(),
+    };
+    const persisted = await persistStoreState(nextDb);
+    if (!persisted.ok) {
+      storeDb = prev;
+      return { ok: false, statusCode: 503, error: persisted.error || 'تعذر حفظ قرار المراجعة.' };
+    }
+    storeDb = nextDb;
+    lastStoreCloudSyncAt = Date.now();
+    return { ok: true, product: { ...updated } };
+  });
+}
+
 
 

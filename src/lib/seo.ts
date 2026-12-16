@@ -389,6 +389,42 @@ const PAGES: Record<string, PageMeta> = {
       },
     },
   },
+  seller: {
+    path: '/seller',
+    index: false,
+    meta: {
+      ar: {
+        title: 'بوابة البائع المستقلة | NIAPOLOR',
+        description: 'لوحة تحكم البائعين والشركاء في NIAPOLOR لإدارة الطلبات، الفواتير، والمستحقات المالية.',
+      },
+      fr: {
+        title: 'Portail Vendeur Indépendant | NIAPOLOR',
+        description: 'Espace vendeur NIAPOLOR pour suivre les commandes, factures et versements.',
+      },
+      en: {
+        title: 'Independent Seller Portal | NIAPOLOR',
+        description: 'NIAPOLOR seller workspace to manage orders, invoices, products, and payouts.',
+      },
+    },
+  },
+  verify_invoice: {
+    path: '/verify-invoice',
+    index: false,
+    meta: {
+      ar: {
+        title: 'التحقق من أصالة الفاتورة الرقمية | NIAPOLOR',
+        description: 'بوابة التحقق التشفيرية المستقلة لفواتير NIAPOLOR المحمية بتوقيع Ed25519.',
+      },
+      fr: {
+        title: 'Vérification d’Authenticité Facture | NIAPOLOR',
+        description: 'Portail officiel de vérification cryptographique Ed25519 des factures NIAPOLOR.',
+      },
+      en: {
+        title: 'Verify Cryptographic Invoice | NIAPOLOR',
+        description: 'Official Ed25519 digital signature verification portal for NIAPOLOR invoices.',
+      },
+    },
+  },
 };
 
 function setMeta(attr: 'name' | 'property', key: string, content: string) {

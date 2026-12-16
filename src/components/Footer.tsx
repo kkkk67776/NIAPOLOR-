@@ -178,6 +178,15 @@ export const Footer: React.FC = () => {
                 </button>
               </li>
               <li>
+                <button 
+                  type="button"
+                  onClick={() => handleLinkClick('seller')} 
+                  className="min-h-[40px] sm:min-h-[32px] py-1.5 sm:py-1 inline-flex items-center hover:text-[#FF6B00] transition-colors cursor-pointer text-start"
+                >
+                  {language === 'ar' ? 'بوابة البائعين' : language === 'fr' ? 'Portail Vendeur' : 'Seller Portal'}
+                </button>
+              </li>
+              <li>
                 <button
                   type="button"
                   onClick={() => setIsSupportModalOpen(true)}
@@ -265,6 +274,22 @@ export const Footer: React.FC = () => {
                   className="min-h-[40px] sm:min-h-[32px] py-1.5 sm:py-1 inline-flex items-center hover:text-[#FF6B00] transition-colors cursor-pointer text-start"
                 >
                   {(t.footer as any).sellerTerms}
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.history.pushState({}, '', '/verify-invoice');
+                    handleLinkClick('verify_invoice');
+                  }}
+                  className="min-h-[40px] sm:min-h-[32px] py-1.5 sm:py-1 inline-flex items-center hover:text-[#FF6B00] transition-colors cursor-pointer text-start font-semibold"
+                >
+                  {language === 'ar'
+                    ? 'التحقق من أصالة الفواتير'
+                    : language === 'fr'
+                    ? 'Vérifier une facture'
+                    : 'Verify Invoice Authenticity'}
                 </button>
               </li>
               <li>

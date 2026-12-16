@@ -4,6 +4,7 @@ import { useStore } from '../context/StoreContext';
 import { Product } from '../types';
 import { verifyAccessCodeServer } from '../lib/security';
 import { handleStoreImageError } from '../lib/imageFallback';
+import { formatAmount } from '../lib/currency';
 
 interface BottomNavigationProps {
   onOpenVault?: () => void;
@@ -488,7 +489,7 @@ export const BottomNavigation: React.FC<BottomNavigationProps> = ({ onOpenVault 
 
                       <div className="text-end shrink-0">
                         <span className="text-xs sm:text-sm font-black text-[#FF6B00] tabular-nums font-mono block">
-                          {product.price.toFixed(3)}
+                          {formatAmount(product.price)}
                         </span>
                         <span className="text-[9px] text-[#6B665F] dark:text-[#A19E97] font-bold">{t.cart.currency}</span>
                       </div>

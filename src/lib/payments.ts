@@ -17,6 +17,7 @@ import type {
   SupportTransaction,
   TransferProof,
   VendorLedgerEntry,
+  VendorSettlementRecord,
   VendorSubOrder,
 } from '../types';
 import { getAdminAuthHeaders, notifySessionExpired } from './security';
@@ -59,6 +60,7 @@ export interface AdminPaymentOverviewResponse {
   supportTotalPaid: number;
   activityLogs: FinancialActivityLog[];
   inventoryLogs?: InventoryAuditEntry[];
+  vendorSettlements?: VendorSettlementRecord[];
 }
 
 export interface ScopedVendorFinancialsResponse {
