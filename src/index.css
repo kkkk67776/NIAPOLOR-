@@ -237,8 +237,8 @@ html:not(.dark) .niapolor-hero-glow {
 
 @media print {
   @page {
-    size: A4 portrait;
-    margin: 9mm;
+    size: auto;
+    margin: 8mm;
   }
 
   html,
@@ -276,19 +276,43 @@ html:not(.dark) .niapolor-hero-glow {
     width: 100% !important;
     max-width: 100% !important;
     margin: 0 !important;
-    background: #fdfcf8 !important;
+    padding: 0 !important;
+    background: transparent !important;
     color: #111113 !important;
     box-shadow: none !important;
     border-radius: 0 !important;
+    gap: 0 !important;
+  }
+
+  body.niapolor-printing-invoice .niapolor-invoice-page {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    background: #ffffff !important;
+  }
+
+  body.niapolor-printing-invoice .niapolor-invoice-page-break {
+    break-after: page !important;
+    page-break-after: always !important;
   }
 
   body.niapolor-printing-invoice .niapolor-print-watermark-layer {
-    position: fixed !important;
+    position: absolute !important;
     inset: 0 !important;
-    width: 100vw !important;
-    height: 100vh !important;
+    width: 100% !important;
+    height: 100% !important;
     pointer-events: none !important;
     z-index: 1 !important;
+  }
+
+  body.niapolor-printing-invoice .niapolor-screen-fit-stage {
+    height: auto !important;
+    width: 100% !important;
+    overflow: visible !important;
+  }
+
+  body.niapolor-printing-invoice .niapolor-screen-fit-inner {
+    transform: none !important;
+    width: 100% !important;
   }
 
   body.niapolor-printing-invoice .niapolor-print-avoid-break {

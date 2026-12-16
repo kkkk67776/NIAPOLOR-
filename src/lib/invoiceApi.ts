@@ -176,11 +176,11 @@ export async function buildInvoiceQrDataUrl(verifyUrl: string): Promise<string> 
   try {
     return await QRCode.toDataURL(verifyUrl, {
       errorCorrectionLevel: 'M',
-      margin: 1,
-      width: 220,
+      margin: 2,
+      width: 340,
       color: {
         dark: '#111113',
-        light: '#FDFCF8',
+        light: '#FFFFFF',
       },
     });
   } catch {

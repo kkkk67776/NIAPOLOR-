@@ -15,6 +15,10 @@ import {
   BanknoteInvoiceDocument,
   type SellerSettlementSection,
 } from '../invoices/BanknoteInvoiceDocument';
+import {
+  PaperLayoutControls,
+  useAdaptiveInvoiceLayout,
+} from '../invoices/PaperLayoutControls';
 import type {
   AuthorizedInvoiceBundle,
   Language,
@@ -73,6 +77,34 @@ export const SellerInvoiceModal: React.FC<SellerInvoiceModalProps> = ({
       ? bundle.versions.find((v) => v.version === selectedVersion) || bundle.activeInvoice
       : bundle?.activeInvoice;
 
+  const isVoid = Boolean(
+    activeRecord &&
+      (activeRecord.payload.documentKind === 'cancellation_notice' ||
+        activeRecord.payload.orderStatus === 'cancelled' ||
+        activeRecord.payload.orderStatus === 'returned' ||
+        activeRecord.payload.paymentStatus === 'Cancelled' ||
+        activeRecord.payload.paymentStatus === 'Refunded')
+  );
+
+  const {
+    prefs,
+    setPrefs,
+    plan,
+    pageCount,
+    stageRef,
+    innerRef,
+    activeScale,
+    rawFitScale,
+    innerHeightPx,
+    fitToScreen,
+    setFitToScreen,
+    triggerAdaptivePrint,
+  } = useAdaptiveInvoiceLayout({
+    items: activeRecord?.payload.items,
+    hasSellerSettlement: mode === 'seller_settlement',
+    hasAlertBanner: Boolean(activeRecord && (!activeRecord.isActive || isVoid)),
+  });
+
   const sellerSettlement: SellerSettlementSection = {
     vendorId: seller.vendorId,
     storeName: seller.storeName,
@@ -93,7 +125,7 @@ export const SellerInvoiceModal: React.FC<SellerInvoiceModalProps> = ({
     ar: {
       customerTab: 'فاتورة العميل المختومة (QR)',
       settlementTab: 'كشف مستحقات البائع (غير ضريبي)',
-      printBtn: 'طباعة / حفظ كـ PDF (A4)',
+      printBtn: `طباعة / PDF (${plan.shortLabel})`,
       verifyBtn: 'فتح صفحة التحقق',
       versionsLabel: 'سجل الإصدارات',
       loading: 'جارٍ جلب الوثيقة المختومة وتوليد رمز QR...',
@@ -103,35 +135,24 @@ export const SellerInvoiceModal: React.FC<SellerInvoiceModalProps> = ({
     fr: {
       customerTab: 'Facture Client Certifiée (QR)',
       settlementTab: 'Relevé Vendeur (Non fiscal)',
-      printBtn: 'Imprimer / Enregistrer PDF (A4)',
+      printBtn: `Imprimer / PDF (${plan.shortLabel})`,
       verifyBtn: 'Vérifier l’authenticité',
       versionsLabel: 'Historique versions',
-      loading: 'Chargement du document signé Ed25519...',
+      loading: 'Chargement du document officiel...',
       retry: 'Réessayer',
       close: 'Fermer',
     },
     en: {
       customerTab: 'Certified Customer Invoice (QR)',
       settlementTab: 'Seller Settlement Statement (Non-Tax)',
-      printBtn: 'Print / Save PDF (A4)',
+      printBtn: `Print / PDF (${plan.shortLabel})`,
       verifyBtn: 'Verify Authenticity',
       versionsLabel: 'Version Chain',
-      loading: 'Loading signed Ed25519 document...',
+      loading: 'Loading official verifiable document...',
       retry: 'Retry',
       close: 'Close',
     },
   }[docLang];
-
-  const triggerPrint = () => {
-    document.body.classList.add('niapolor-printing-invoice');
-    const cleanup = () => {
-      document.body.classList.remove('niapolor-printing-invoice');
-      window.removeEventListener('afterprint', cleanup);
-    };
-    window.addEventListener('afterprint', cleanup);
-    window.print();
-    window.setTimeout(cleanup, 1600);
-  };
 
   return (
     <div
@@ -140,7 +161,9 @@ export const SellerInvoiceModal: React.FC<SellerInvoiceModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-4xl bg-white dark:bg-[#131317] rounded-3xl border border-[#E6E2D8] dark:border-[#262630] shadow-2xl overflow-hidden my-4"
+        className={`w-full ${
+          plan.widthMm > 240 ? 'max-w-6xl' : 'max-w-4xl'
+        } bg-white dark:bg-[#131317] rounded-3xl border border-[#E6E2D8] dark:border-[#262630] shadow-2xl overflow-hidden my-4 transition-[max-width] duration-200`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Action Bar (Hidden in Print) */}
@@ -209,7 +232,7 @@ export const SellerInvoiceModal: React.FC<SellerInvoiceModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={triggerPrint}
+                  onClick={triggerAdaptivePrint}
                   className="px-4 py-2 rounded-xl bg-[#FF6B00] hover:bg-[#E05E00] text-white text-xs font-extrabold flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <Printer className="w-4 h-4" />
@@ -227,6 +250,18 @@ export const SellerInvoiceModal: React.FC<SellerInvoiceModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* Adaptive Paper Selector Bar */}
+        <PaperLayoutControls
+          language={docLang}
+          prefs={prefs}
+          plan={plan}
+          pageCount={pageCount}
+          rawFitScale={rawFitScale}
+          fitToScreen={fitToScreen}
+          onChangePrefs={setPrefs}
+          onToggleFit={() => setFitToScreen((prev) => !prev)}
+        />
 
         {/* Version History Bar */}
         {bundle && bundle.versions.length > 1 && (
@@ -252,8 +287,8 @@ export const SellerInvoiceModal: React.FC<SellerInvoiceModalProps> = ({
           </div>
         )}
 
-        {/* Body */}
-        <div className="p-3 sm:p-6 bg-[#EFECE3] dark:bg-[#0B0B0D]">
+        {/* Preview Stage Body */}
+        <div ref={stageRef} className="p-3 sm:p-6 bg-[#F1F3F5] dark:bg-[#0B0B0D]">
           {loading && (
             <div className="py-16 flex flex-col items-center justify-center gap-3 text-xs font-bold text-[#5A5854] dark:text-[#B5B0A8]">
               <RefreshCw className="w-6 h-6 animate-spin text-[#FF6B00]" />
@@ -283,13 +318,42 @@ export const SellerInvoiceModal: React.FC<SellerInvoiceModalProps> = ({
                   {activeRecord.invoiceNumber} · {activeRecord.serialNumber}
                 </span>
               </div>
-              <BanknoteInvoiceDocument
-                bundle={bundle}
-                record={activeRecord}
-                language={docLang}
-                siteSettings={siteSettings}
-                sellerSettlement={sellerSettlement}
-              />
+
+              <div
+                className={`niapolor-screen-fit-stage ${
+                  fitToScreen && rawFitScale < 0.999
+                    ? 'overflow-hidden flex justify-center'
+                    : 'overflow-x-auto w-full'
+                }`}
+                style={
+                  fitToScreen && rawFitScale < 0.999 && innerHeightPx > 0
+                    ? { height: `${Math.ceil(innerHeightPx * activeScale) + 6}px` }
+                    : undefined
+                }
+              >
+                <div
+                  ref={innerRef}
+                  className="niapolor-screen-fit-inner mx-auto shrink-0"
+                  style={{
+                    width: `${plan.previewWidthPx}px`,
+                    maxWidth: fitToScreen && rawFitScale >= 0.999 ? '100%' : undefined,
+                    transform:
+                      fitToScreen && activeScale < 0.999
+                        ? `scale(${activeScale})`
+                        : undefined,
+                    transformOrigin: 'top center',
+                  }}
+                >
+                  <BanknoteInvoiceDocument
+                    bundle={bundle}
+                    record={activeRecord}
+                    language={docLang}
+                    siteSettings={siteSettings}
+                    sellerSettlement={sellerSettlement}
+                    layoutPlan={plan}
+                  />
+                </div>
+              </div>
             </div>
           )}
         </div>
