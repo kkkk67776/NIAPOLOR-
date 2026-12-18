@@ -271,7 +271,10 @@ function runTests() {
     assert.ok(html.includes('/assets/images/niapolor-emblem.png'), 'Must use transparent PNG NIAPOLOR logo');
     assert.ok(html.includes('bg-transparent'), 'Logo & watermark must remain transparent on paper');
     assert.ok(html.includes('NP-2026-000123'), 'Official serial number must appear');
-    assert.ok(html.includes('/verify-invoice/INV-2026-000123'), 'Official verify URL must appear');
+    assert.ok(html.includes('/verify-invoice/INV-2026-000123'), 'Official verify URL href must appear on QR');
+    assert.ok(!html.includes('Lien officiel de vérification'), 'Verbose QR side text must be removed');
+    assert.ok(!html.includes('Scannez le code QR'), 'Verbose QR side hint must be removed');
+    assert.ok(!html.includes('امسح رمز QR'), 'Verbose Arabic QR side hint must be removed');
     assert.ok(html.includes('SKU-1001'), 'Product SKU must appear');
     assert.ok(!html.includes('SHA-256'), 'Must NOT display SHA-256 technical label on PDF');
     assert.ok(!html.includes('key-prod-v1'), 'Must NOT display internal keyId on PDF');

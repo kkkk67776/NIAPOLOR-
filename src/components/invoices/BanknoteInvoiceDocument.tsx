@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ShieldCheck, AlertTriangle, Lock } from 'lucide-react';
+import { ShieldCheck, AlertTriangle } from 'lucide-react';
 import { getGovernorateName } from '../../data/governorates';
 import { formatCurrency } from '../../lib/currency';
 import { buildInvoiceQrDataUrl, buildPublicVerifyUrl } from '../../lib/invoiceApi';
@@ -141,9 +141,6 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
       : '/assets/images/niapolor-emblem.png';
 
   const verifyUrl = buildPublicVerifyUrl(active.invoiceNumber, active.payloadHash);
-  const displayVerifyUrl = `${
-    typeof window !== 'undefined' ? window.location.origin : 'https://niapolor.pages.dev'
-  }/verify-invoice/${encodeURIComponent(active.invoiceNumber)}`;
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
 
   const plan = useMemo(
@@ -193,10 +190,6 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
       sealTitle: 'ختم الأصالة',
       voidTitle: 'فاتورة ملغاة — VOID',
       verifiableBadge: 'وثيقة أصلية قابلة للتحقق',
-      officialSerialLabel: 'الرقم التسلسلي',
-      verifyPortalLabel: 'رابط التحقق الرسمي',
-      verifyHint:
-        'امسح رمز QR أو افتح رابط التحقق الرسمي لـ NIAPOLOR للتأكد من أصالة الفاتورة وسلامة بياناتها.',
       supersededBanner: `ملاحظة: الإصدار (v${active.version}) مستبدل بنسخة أحدث (${active.supersededByInvoiceNumber || ''}).`,
       voidBanner:
         'إشعار رسمي: تم إلغاء هذه الفاتورة أو إرجاع الطلب المرتبط بها — تبقى التفاصيل محفوظة للسجل المحاسبي.',
@@ -248,10 +241,6 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
       sealTitle: 'Sceau d’authenticité',
       voidTitle: 'ANNULÉE — VOID',
       verifiableBadge: 'وثيقة أصلية قابلة للتحقق · Document original vérifiable',
-      officialSerialLabel: 'N° de Série',
-      verifyPortalLabel: 'Lien officiel de vérification',
-      verifyHint:
-        'Scannez le code QR ou ouvrez le portail officiel NIAPOLOR pour vérifier l’authenticité de ce document.',
       supersededBanner: `Note : la version v${active.version} a été remplacée par (${active.supersededByInvoiceNumber || ''}).`,
       voidBanner:
         'Avis officiel : facture annulée ou commande retournée — montants conservés pour archive.',
@@ -303,10 +292,6 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
       sealTitle: 'Authenticity Seal',
       voidTitle: 'VOID — CANCELLED',
       verifiableBadge: 'Verifiable Authentic Document · وثيقة أصلية قابلة للتحقق',
-      officialSerialLabel: 'Serial No.',
-      verifyPortalLabel: 'Official Verification Link',
-      verifyHint:
-        'Scan the QR code or open the official NIAPOLOR verification link to confirm authenticity.',
       supersededBanner: `Note: Version v${active.version} has been superseded by ${active.supersededByInvoiceNumber || ''}.`,
       voidBanner:
         'Official Notice: Invoice/order cancelled or returned — totals are retained for accounting records.',
@@ -541,100 +526,49 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
     );
   };
 
-  const renderQrProofBlock = (stackedMode: boolean) => (
+  const renderQrProofBlock = (_stackedMode: boolean) => (
     <div
-      className="border border-[#E5E7EB] bg-[#F9FAFB]"
+      className="h-full flex items-center justify-center border border-[#E5E7EB] bg-[#F9FAFB]"
       style={{
         padding: isThermalNarrow ? '8px' : '10px 13px',
         borderRadius: `${Math.max(6, plan.metrics.borderRadiusPx - 2)}px`,
       }}
     >
-      <div
-        className={
-          stackedMode
-            ? 'flex flex-col items-center text-center gap-2.5'
-            : 'flex items-center gap-3.5'
-        }
+      <a
+        href={verifyUrl}
+        aria-label={`QR ${active.invoiceNumber}`}
+        className="shrink-0 flex flex-col items-center justify-center bg-white p-2 rounded-lg border border-[#E5E7EB]"
       >
-        <div className="shrink-0 flex flex-col items-center justify-center bg-white p-2 rounded-lg border border-[#E5E7EB]">
-          {qrDataUrl ? (
-            <img
-              src={qrDataUrl}
-              alt={`QR ${active.invoiceNumber}`}
-              className="object-contain block"
-              style={{
-                width: `${plan.metrics.qrSizePx}px`,
-                height: `${plan.metrics.qrSizePx}px`,
-              }}
-            />
-          ) : (
-            <div
-              className="flex items-center justify-center font-mono text-[#6B7280]"
-              style={{
-                width: `${plan.metrics.qrSizePx}px`,
-                height: `${plan.metrics.qrSizePx}px`,
-                fontSize: `${plan.metrics.smallFontPx}px`,
-              }}
-            >
-              QR...
-            </div>
-          )}
-          <span
-            className="mt-1 font-mono font-bold text-[#111113]"
-            style={{ fontSize: `${Math.max(7.5, plan.metrics.smallFontPx - 0.5)}px` }}
-            dir="ltr"
+        {qrDataUrl ? (
+          <img
+            src={qrDataUrl}
+            alt={`QR ${active.invoiceNumber}`}
+            className="object-contain block"
+            style={{
+              width: `${plan.metrics.qrSizePx}px`,
+              height: `${plan.metrics.qrSizePx}px`,
+            }}
+          />
+        ) : (
+          <div
+            className="flex items-center justify-center font-mono text-[#6B7280]"
+            style={{
+              width: `${plan.metrics.qrSizePx}px`,
+              height: `${plan.metrics.qrSizePx}px`,
+              fontSize: `${plan.metrics.smallFontPx}px`,
+            }}
           >
-            {active.invoiceNumber}
-          </span>
-        </div>
-
-        <div
-          className={`${stackedMode ? 'w-full text-center' : 'flex-1 text-start'} space-y-2 min-w-0`}
-          style={{ fontSize: `${plan.metrics.smallFontPx}px` }}
+            QR...
+          </div>
+        )}
+        <span
+          className="mt-1 font-mono font-bold text-[#111113]"
+          style={{ fontSize: `${Math.max(7.5, plan.metrics.smallFontPx - 0.5)}px` }}
+          dir="ltr"
         >
-          <div
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-white border border-[#E5E7EB] text-[#111113] font-bold ${
-              stackedMode ? 'mx-auto' : ''
-            }`}
-            style={{ fontSize: `${Math.max(8, plan.metrics.smallFontPx - 0.25)}px` }}
-          >
-            <img
-              src={emblemSrc}
-              alt=""
-              className="w-4 h-4 object-contain bg-transparent shrink-0"
-            />
-            <Lock className="w-3 h-3 text-[#FF6B00] shrink-0" />
-            <span>{copy.verifiableBadge}</span>
-          </div>
-
-          <div
-            className={`pt-1.5 border-t border-[#E5E7EB] space-y-1 ${
-              stackedMode ? 'text-center' : 'text-start'
-            }`}
-          >
-            <div>
-              <span className="text-[#6B7280] font-medium">{copy.officialSerialLabel}: </span>
-              <strong className="font-mono font-bold text-[#111113] tracking-wide" dir="ltr">
-                {active.serialNumber}
-              </strong>
-            </div>
-
-            <p className="text-[#4B5563] leading-snug">{copy.verifyHint}</p>
-
-            <div className="pt-0.5">
-              <span className="text-[#6B7280] font-medium">{copy.verifyPortalLabel}: </span>
-              <a
-                href={verifyUrl}
-                className="font-mono font-semibold text-[#FF6B00] underline decoration-[#FF6B00]/60 underline-offset-2 break-all"
-                style={{ fontSize: `${Math.max(7.5, plan.metrics.smallFontPx - 0.5)}px` }}
-                dir="ltr"
-              >
-                {displayVerifyUrl}
-              </a>
-            </div>
-          </div>
-        </div>
-      </div>
+          {active.invoiceNumber}
+        </span>
+      </a>
     </div>
   );
 
