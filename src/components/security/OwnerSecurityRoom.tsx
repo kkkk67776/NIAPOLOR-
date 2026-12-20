@@ -12,6 +12,7 @@ import {
   Loader2,
   Check,
   X,
+  ExternalLink,
 } from 'lucide-react';
 import emailjs from '@emailjs/browser';
 import {
@@ -902,7 +903,7 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
     return (
       <aside
         aria-label="شريط أمان مركز التحكم"
-        className="fixed bottom-20 sm:bottom-6 start-3 sm:start-6 z-30 bg-[#0A0A0F]/95 border border-[#F59E0B]/40 backdrop-blur-md px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl shadow-2xl flex items-center gap-2.5 sm:gap-3 text-xs text-gray-300 animate-fadeIn max-w-[calc(100vw-1.5rem)]"
+        className="fixed bottom-20 sm:bottom-6 start-3 sm:start-6 z-30 bg-[#0A0A0F]/95 border border-[#F59E0B]/40 backdrop-blur-md px-3.5 sm:px-4 py-2 sm:py-2.5 rounded-2xl shadow-2xl flex flex-wrap items-center gap-2 sm:gap-3 text-xs text-gray-300 animate-fadeIn max-w-[calc(100vw-1.5rem)]"
       >
         <span className="flex h-2.5 w-2.5 relative">
           <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
@@ -918,6 +919,18 @@ export default function OwnerSecurityRoom({ onUnlockSuccess, onNavigate, vaultOp
           <LayoutDashboard className="w-3.5 h-3.5" />
           <span>مركز التحكم</span>
         </button>
+
+        <a
+          href="https://niapolor-qait.vercel.app/owner/dashboard"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="لوحة الإدارة (Owner Dashboard)"
+          title="Owner Dashboard"
+          className="bg-[#F59E0B]/15 hover:bg-[#F59E0B]/25 text-[#F59E0B] px-3 py-1.5 rounded-xl transition border border-[#F59E0B]/35 flex items-center gap-1.5 font-bold whitespace-nowrap"
+        >
+          <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+          <span>لوحة الإدارة</span>
+        </a>
 
         <button
           type="button"
