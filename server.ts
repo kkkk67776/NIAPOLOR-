@@ -983,6 +983,7 @@ app.get('/api/health', async (req: Request, res: Response) => {
       securityReady,
       durablePersistence,
       persistenceProvider: persistence.provider,
+      persistenceDiagnosticCode: persistence.diagnosticCode,
       hostingPlatform: hosting.platform,
       hostingRole: hosting.role,
       concurrencyGuard: 'firestore-optimistic-precondition',

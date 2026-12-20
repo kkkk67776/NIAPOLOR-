@@ -455,6 +455,22 @@ async function run(): Promise<void> {
     delete process.env.GOOGLE_CLIENT_EMAIL;
     delete process.env.GOOGLE_PRIVATE_KEY;
 
+    // Trimmed/case-insensitive allowlisted key name (e.g., pasted with accidental space or lowercase)
+    const paddedKey = ' firebase_service_account_json ';
+    process.env[paddedKey] = JSON.stringify(testSa);
+    const paddedStatus = getPersistenceStatus();
+    assert.equal(paddedStatus.cloudEnabled, true);
+    assert.equal(paddedStatus.matchedEnvName, 'FIREBASE_SERVICE_ACCOUNT_JSON');
+    delete process.env[paddedKey];
+
+    // Inline JSON pasted directly into GOOGLE_APPLICATION_CREDENTIALS
+    process.env.GOOGLE_APPLICATION_CREDENTIALS = JSON.stringify(testSa);
+    const inlineGacStatus = getPersistenceStatus();
+    assert.equal(inlineGacStatus.cloudEnabled, true);
+    assert.equal(inlineGacStatus.matchedEnvName, 'GOOGLE_APPLICATION_CREDENTIALS');
+    assert.equal(inlineGacStatus.credentialSource, 'env-json');
+    delete process.env.GOOGLE_APPLICATION_CREDENTIALS;
+
     // 10. Non-destructive Firestore write -> read-back -> delete roundtrip verification
     let probeMode: 'ok' | 'deny_write' = 'ok';
     const probeDocs = new Map<string, string>();

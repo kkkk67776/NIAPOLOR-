@@ -52,9 +52,23 @@ export interface ServerPersistenceStatus {
   cloudEnabled: boolean;
   durable: boolean;
   isRender: boolean;
+  isVercel?: boolean;
+  isRailway?: boolean;
+  isEphemeral?: boolean;
   dataDir: string;
   firestoreProjectId?: string;
   firestoreDatabaseId?: string;
+  diagnosticCode?: string;
+  matchedEnvName?: string | null;
+  envFlags?: {
+    saJsonSet?: boolean;
+    saBase64Set?: boolean;
+    clientEmailSet?: boolean;
+    privateKeySet?: boolean;
+    gacSet?: boolean;
+    detectedCredentialAliases?: string[];
+    vitePrefixedSecretDetected?: boolean;
+  };
   lastCloudWriteAt: string | null;
   lastCloudError: string | null;
 }

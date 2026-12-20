@@ -210,14 +210,27 @@ const FORBIDDEN_PUBLIC_SECRET_ENV_NAMES = [
   'NEXT_PUBLIC_FIREBASE_PRIVATE_KEY',
 ] as const;
 
+function findEnvKeyMatch(targetName: string): { key: string | null; value: string | undefined } {
+  if (Object.prototype.hasOwnProperty.call(process.env, targetName)) {
+    return { key: targetName, value: process.env[targetName] };
+  }
+  const targetUpper = targetName.toUpperCase();
+  for (const actualKey of Object.keys(process.env)) {
+    if (actualKey.trim().toUpperCase() === targetUpper) {
+      return { key: actualKey, value: process.env[actualKey] };
+    }
+  }
+  return { key: null, value: undefined };
+}
+
 function pickFirstEnvValue(names: readonly string[]): { name: string | null; value: string; anyDefined: boolean } {
   let anyDefined = false;
   for (const name of names) {
-    const raw = process.env[name];
-    if (raw !== undefined) {
+    const match = findEnvKeyMatch(name);
+    if (match.key !== null && match.value !== undefined) {
       anyDefined = true;
-      if (raw.trim().length > 0) {
-        return { name, value: raw, anyDefined: true };
+      if (match.value.trim().length > 0) {
+        return { name, value: match.value, anyDefined: true };
       }
     }
   }
@@ -233,7 +246,8 @@ function getPresentCredentialAliasNames(): string[] {
     ...SA_PRIVATE_KEY_ENV_NAMES,
     'GOOGLE_APPLICATION_CREDENTIALS',
   ]) {
-    if (typeof process.env[name] === 'string' && process.env[name]!.trim().length > 0) {
+    const match = findEnvKeyMatch(name);
+    if (typeof match.value === 'string' && match.value.trim().length > 0) {
       present.push(name);
     }
   }
@@ -241,9 +255,10 @@ function getPresentCredentialAliasNames(): string[] {
 }
 
 function hasForbiddenPublicSecretEnv(): boolean {
-  return FORBIDDEN_PUBLIC_SECRET_ENV_NAMES.some(
-    (name) => typeof process.env[name] === 'string' && process.env[name]!.trim().length > 0
-  );
+  return FORBIDDEN_PUBLIC_SECRET_ENV_NAMES.some((name) => {
+    const match = findEnvKeyMatch(name);
+    return typeof match.value === 'string' && match.value.trim().length > 0;
+  });
 }
 
 function stripBomAndZeroWidth(input: string): string {
@@ -502,7 +517,7 @@ function readEnvFlags(): PersistenceEnvFlags {
     saBase64Set: Boolean(b64Hit.name),
     clientEmailSet: Boolean(emailHit.name),
     privateKeySet: Boolean(keyHit.name),
-    gacSet: hasRaw(process.env.GOOGLE_APPLICATION_CREDENTIALS),
+    gacSet: Boolean((findEnvKeyMatch('GOOGLE_APPLICATION_CREDENTIALS').value ?? '').trim()),
     projectIdSet: hasRaw(
       process.env.FIREBASE_PROJECT_ID ||
         process.env.GOOGLE_CLOUD_PROJECT ||
@@ -591,7 +606,7 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
   const rawB64EnvInput = b64Hit.value;
   const rawEmailInput = emailHit.value;
   const rawKeyInput = keyHit.value;
-  const rawCredPath = process.env.GOOGLE_APPLICATION_CREDENTIALS ?? '';
+  const rawCredPath = findEnvKeyMatch('GOOGLE_APPLICATION_CREDENTIALS').value ?? '';
   const hasAnyJsonVarDefined = jsonHit.anyDefined || b64Hit.anyDefined;
 
   const signature = `${fallbackProject}|${explicitProjectId}|${databaseId}|${jsonHit.name ?? ''}:${rawJsonEnvInput}|${b64Hit.name ?? ''}:${rawB64EnvInput}|${emailHit.name ?? ''}:${rawEmailInput}|${keyHit.name ?? ''}:${rawKeyInput}|${rawCredPath}|${hasAnyJsonVarDefined}|${process.env.ECHOX_SECRETS_DIR ?? ''}`;
@@ -761,14 +776,41 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     );
   }
 
-  // 4. Credentials file path: GOOGLE_APPLICATION_CREDENTIALS (supports Render /etc/secrets/<filename>)
-  const credPathRaw = unwrapOuterQuotes(stripBomAndZeroWidth(rawCredPath)).trim();
+  // 4. Credentials file path OR inline JSON/Base64: GOOGLE_APPLICATION_CREDENTIALS
+  const gacMatch = findEnvKeyMatch('GOOGLE_APPLICATION_CREDENTIALS');
+  const credPathRaw = unwrapOuterQuotes(stripBomAndZeroWidth(gacMatch.value ?? '')).trim();
   if (credPathRaw) {
     const resolvedPath = resolveCandidateCredentialFile(credPathRaw);
-    if (!resolvedPath) {
+    const inlineParsed = !resolvedPath
+      ? (credPathRaw.startsWith('{') || credPathRaw.startsWith('"{\\"') || credPathRaw.startsWith('```')
+          ? tryParseJsonObject(credPathRaw)
+          : !/\.json$/i.test(credPathRaw) && !credPathRaw.includes('/')
+          ? tryDecodeBase64JsonObject(credPathRaw)
+          : null)
+      : null;
+
+    if (inlineParsed) {
+      const validated = validateParsedServiceAccountObject(
+        inlineParsed,
+        fallbackProject,
+        explicitProjectId,
+        'GOOGLE_APPLICATION_CREDENTIALS'
+      );
+      if (!validated.ok) {
+        setParseFailure(validated.code, validated.message);
+      } else {
+        cachedEnvCredsResult = validated.creds;
+        cachedEnvDiagnosticCode = 'OK';
+        cachedEnvCredentialSource = credPathRaw.startsWith('{') ? 'env-json' : 'env-base64';
+        cachedEnvMatchedName = 'GOOGLE_APPLICATION_CREDENTIALS';
+        cachedEnvProjectIdMismatch = validated.projectMismatch;
+        lastCloudError = null;
+        return validated.creds;
+      }
+    } else if (!resolvedPath) {
       setParseFailure(
         'CREDENTIALS_FILE_NOT_FOUND',
-        'ملف GOOGLE_APPLICATION_CREDENTIALS غير موجود على الخادم. في Render استخدم المسار /etc/secrets/<filename> أو اضبط FIREBASE_SERVICE_ACCOUNT_JSON.'
+        'ملف GOOGLE_APPLICATION_CREDENTIALS غير موجود على الخادم. في Vercel الصق محتوى ملف Service Account JSON كاملاً داخل FIREBASE_SERVICE_ACCOUNT_JSON أو استخدم FIREBASE_SERVICE_ACCOUNT_BASE64.'
       );
     } else {
       try {
@@ -1838,12 +1880,17 @@ export async function savePersistentJson(
   const status = getPersistenceStatus();
 
   if (!status.cloudEnabled && !status.durable && !options.allowEphemeral) {
+    const errorMsg =
+      status.provider === 'ephemeral-vercel-disk'
+        ? 'تعذر تأكيد الحفظ الدائم: خادم Vercel يعمل حالياً بدون قاعدة بيانات سحابية مربوطة (ولا يدعم Volume محلي). أضف FIREBASE_SERVICE_ACCOUNT_JSON (أو FIREBASE_SERVICE_ACCOUNT_BASE64) أو UPSTASH_REDIS_REST_URL في إعدادات Vercel ضمن نطاق Production ثم نفّذ Redeploy.'
+        : status.provider === 'ephemeral-railway-disk'
+        ? 'تعذر تأكيد الحفظ الدائم: خادم Railway يعمل حالياً بقرص مؤقت بدون قاعدة بيانات سحابية مربوطة. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو DATA_DIR (مع Railway Volume) في إعدادات Railway.'
+        : 'تعذر تأكيد الحفظ الدائم: الخادم السحابي يعمل حالياً بقرص مؤقت بدون قاعدة بيانات سحابية مربوطة. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو قرصاً دائماً (DATA_DIR) في إعدادات الخادم.';
     return {
       ok: false,
       durable: false,
       provider: status.provider,
-      error:
-        'تعذر تأكيد الحفظ الدائم: الخادم السحابي (Railway/Render) يعمل حالياً بقرص مؤقت بدون قاعدة بيانات سحابية مربوطة. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو قرصاً دائماً (DATA_DIR) في إعدادات الخادم.',
+      error: errorMsg,
     };
   }
 
@@ -1903,12 +1950,17 @@ export async function deletePersistentJson(
 ): Promise<PersistResult> {
   const status = getPersistenceStatus();
   if (!status.cloudEnabled && !status.durable) {
+    const platformLabel =
+      status.provider === 'ephemeral-vercel-disk'
+        ? 'Vercel'
+        : status.provider === 'ephemeral-railway-disk'
+        ? 'Railway'
+        : 'الخادم السحابي';
     return {
       ok: false,
       durable: false,
       provider: status.provider,
-      error:
-        'تعذر تأكيد الحذف الدائم لأن الخادم السحابي (Railway) يعمل حالياً على قرص مؤقت بدون قاعدة بيانات مربوطة.',
+      error: `تعذر تأكيد الحذف الدائم لأن ${platformLabel} يعمل حالياً بدون قاعدة بيانات سحابية مربوطة.`,
     };
   }
 

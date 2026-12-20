@@ -350,9 +350,23 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
       cloudEnabled: boolean;
       durable: boolean;
       isRender: boolean;
+      isVercel?: boolean;
+      isRailway?: boolean;
+      isEphemeral?: boolean;
       dataDir?: string;
       firestoreProjectId?: string;
       firestoreDatabaseId?: string;
+      diagnosticCode?: string;
+      matchedEnvName?: string | null;
+      envFlags?: {
+        saJsonSet?: boolean;
+        saBase64Set?: boolean;
+        clientEmailSet?: boolean;
+        privateKeySet?: boolean;
+        gacSet?: boolean;
+        detectedCredentialAliases?: string[];
+        vitePrefixedSecretDetected?: boolean;
+      };
       lastCloudWriteAt: string | null;
       lastCloudError: string | null;
     };
@@ -2333,8 +2347,28 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
                   <p className="text-[11px] opacity-90 leading-relaxed">
                     {effPersist.durable
                       ? 'جميع التعديلات (كلمات المرور، الشيفرات، الهاتف، المنتجات والطلبات) تُكتب وتُقرأ من مصدر دائم ولا تضيع عند إعادة تشغيل الخادم.'
-                      : 'خادم Railway يعمل حالياً على قرص مؤقت بدون قاعدة سحابية أو Volume دائم، ولذلك يرفض الخادم أي تعديلات وهمية. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN أو DATA_DIR (مع Railway Volume) في إعدادات Railway.'}
+                      : effPersist.provider === 'ephemeral-vercel-disk'
+                      ? 'خادم Vercel يعمل حالياً بدون قاعدة تخزين دائمة (ولا يدعم قرصاً دائماً أو Volume)، ولذلك يرفض الخادم أي تعديلات وهمية. أضف FIREBASE_SERVICE_ACCOUNT_JSON (أو FIREBASE_SERVICE_ACCOUNT_BASE64) أو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN داخل إعدادات Vercel → Settings → Environment Variables مع تفعيل نطاق Production ثم نفّذ Redeploy.'
+                      : effPersist.provider === 'ephemeral-railway-disk'
+                      ? 'خادم Railway يعمل حالياً على قرص مؤقت بدون قاعدة سحابية أو Volume دائم، ولذلك يرفض الخادم أي تعديلات وهمية. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN أو DATA_DIR (مع Railway Volume) في إعدادات Railway.'
+                      : 'الخادم السحابي يعمل حالياً على قرص مؤقت بدون قاعدة تخزين دائمة، ولذلك يرفض الخادم أي تعديلات وهمية. أضف FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL و UPSTASH_REDIS_REST_TOKEN أو قرصاً دائماً (DATA_DIR) في إعدادات الخادم.'}
                   </p>
+                  {!effPersist.durable && effPersist.diagnosticCode && (
+                    <p className="text-[11px] font-mono opacity-85" dir="ltr">
+                      diagnosticCode: {effPersist.diagnosticCode}
+                      {effPersist.matchedEnvName ? ` | source: ${effPersist.matchedEnvName}` : ''}
+                    </p>
+                  )}
+                  {!effPersist.durable && effPersist.envFlags && (
+                    <p className="text-[10px] font-mono opacity-75" dir="ltr">
+                      saJson:{String(Boolean(effPersist.envFlags.saJsonSet))} | saBase64:{String(Boolean(effPersist.envFlags.saBase64Set))} | clientEmail:{String(Boolean(effPersist.envFlags.clientEmailSet))} | privateKey:{String(Boolean(effPersist.envFlags.privateKeySet))} | gac:{String(Boolean(effPersist.envFlags.gacSet))}
+                    </p>
+                  )}
+                  {!effPersist.durable && effPersist.envFlags?.vitePrefixedSecretDetected && (
+                    <p className="text-[11px] font-bold text-amber-700 dark:text-amber-300">
+                      تنبيه: تم رصد متغير سري ببادئة عامة (VITE_ أو NEXT_PUBLIC_)، ولا يُسمح بقراءته أمنياً. احذف البادئة وأعد إضافته كمتغير خادم فقط ثم نفّذ Redeploy.
+                    </p>
+                  )}
                   {effPersist.lastCloudError && (
                     <p className="text-[11px] font-bold text-red-600 dark:text-red-400">
                       آخر خطأ سحابي: {effPersist.lastCloudError}
@@ -2516,8 +2550,18 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
               <p className="text-[11px] opacity-90 leading-relaxed">
                 {effPersist.durable
                   ? 'أي تعديل على البريد أو الهاتف أو رمز الوصول أو PIN يُكتب مباشرة إلى القاعدة الدائمة ويُحفظ بـ Argon2id قبل تأكيد النجاح.'
-                  : 'تنبيه هام: خادم Railway لا يملك حالياً متغيرات قاعدة دائمة (FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو DATA_DIR مع Volume)، لذا سترفض عمليات الحفظ برمز 503 بدلاً من إظهار حفظ مؤقت يزول عند إعادة التشغيل.'}
+                  : effPersist.provider === 'ephemeral-vercel-disk'
+                  ? 'تنبيه هام: خادم Vercel لا يملك حالياً متغيرات قاعدة دائمة (FIREBASE_SERVICE_ACCOUNT_JSON أو FIREBASE_SERVICE_ACCOUNT_BASE64 أو UPSTASH_REDIS_REST_URL)، لذا سترفض عمليات الحفظ برمز 503 بدلاً من إظهار حفظ مؤقت. أضف المتغيرات في Vercel ضمن نطاق Production ثم نفّذ Redeploy.'
+                  : effPersist.provider === 'ephemeral-railway-disk'
+                  ? 'تنبيه هام: خادم Railway لا يملك حالياً متغيرات قاعدة دائمة (FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو DATA_DIR مع Volume)، لذا سترفض عمليات الحفظ برمز 503 بدلاً من إظهار حفظ مؤقت يزول عند إعادة التشغيل.'
+                  : 'تنبيه هام: الخادم لا يملك حالياً متغيرات قاعدة دائمة (FIREBASE_SERVICE_ACCOUNT_JSON أو UPSTASH_REDIS_REST_URL أو DATA_DIR)، لذا سترفض عمليات الحفظ برمز 503 بدلاً من إظهار حفظ مؤقت يزول عند إعادة التشغيل.'}
               </p>
+              {!effPersist.durable && effPersist.diagnosticCode && (
+                <p className="text-[11px] font-mono opacity-85" dir="ltr">
+                  diagnosticCode: {effPersist.diagnosticCode}
+                  {effPersist.matchedEnvName ? ` | source: ${effPersist.matchedEnvName}` : ''}
+                </p>
+              )}
               {effPersist.lastCloudError && (
                 <p className="text-[11px] font-bold text-red-600 dark:text-red-400">
                   تفاصيل آخر خطأ تخزين: {effPersist.lastCloudError}
