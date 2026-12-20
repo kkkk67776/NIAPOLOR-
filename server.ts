@@ -883,7 +883,8 @@ app.use((req: Request, res: Response, next) => {
   next();
 });
 
-app.use('/api', async (_req, _res, next) => {
+app.use('/api', async (req, _res, next) => {
+  if (req.path === '/persistence/verify-reads') return next();
   try {
     await ensureServerInitialized();
   } catch (err) {
@@ -942,6 +943,37 @@ app.use('/api', (req: Request, res: Response, next) => {
 app.use('/api/admin', async (_req, _res, next) => {
   await syncCentralSecurityIfStale(true).catch(() => null);
   next();
+});
+
+// Read-only diagnostic: fetch the two durable documents without returning their contents.
+app.get('/api/persistence/verify-reads', async (_req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const [securityConfig, storefrontState] = await Promise.all([
+      loadCloudJsonWithMeta<unknown>('echox:central_security_config'),
+      loadCloudJsonWithMeta<unknown>('echox:storefront_state'),
+    ]);
+    const summarize = (result: { docStatus?: string }) => ({
+      status: result.docStatus || 'uncheckable',
+      readable: result.docStatus === 'readable',
+    });
+    const documents = {
+      echox_central_security_config: summarize(securityConfig),
+      echox_storefront_state: summarize(storefrontState),
+    };
+    const persistence = getPersistenceStatus();
+    const connected = persistence.provider === 'firestore' && Object.values(documents).every((document) => document.readable);
+    return res.status(connected ? 200 : 503).json({
+      success: connected,
+      provider: persistence.provider,
+      projectId: persistence.firestoreProjectId,
+      databaseId: persistence.firestoreDatabaseId,
+      readOnly: true,
+      documents,
+    });
+  } catch {
+    return res.status(503).json({ success: false, readOnly: true, code: 'READ_CHECK_FAILED' });
+  }
 });
 
 // Infrastructure health check endpoint (minimized for anonymous callers, full details for owner)

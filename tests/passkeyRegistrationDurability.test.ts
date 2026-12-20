@@ -721,6 +721,9 @@ async function run(): Promise<void> {
     // Quoted "FIREBASE_SERVICE_ACCOUNT_JSON={...}" wrapper, escaped structural \n, base64 var, file path, partial pair, missing file & diagnosticCode
     const { getPersistenceStatus, probeCloudPersistenceConnection, savePersistentJson, deletePersistentJson } = await import('../server/cloudPersistence');
     const prevSaJson = process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+    const prevFirebaseAdminSdk = process.env.Firebase_Admin_SDK;
+    const prevLowerClientEmail = process.env.client_email;
+    const prevLowerPrivateKey = process.env.private_key;
     const prevSaB64 = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
     const prevDbId = process.env.FIREBASE_FIRESTORE_DATABASE_ID;
     const prevProjId = process.env.FIREBASE_PROJECT_ID;
@@ -747,7 +750,27 @@ async function run(): Promise<void> {
       assertEq(stQuoted.firestoreProjectId, 'gen-lang-client-0499444627', 'Quoted FIREBASE_PROJECT_ID unwrapped');
       assertEq(stQuoted.firestoreDatabaseId, 'ai-studio-echoxstore-test-alias', 'Quoted FIRESTORE_DATABASE_ID unwrapped');
 
-      // Structural literal \n outside JSON strings (single-line UI paste)
+      // Firebase Admin SDK settings created in Vercel use this legacy JSON variable name.
+      delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      process.env.Firebase_Admin_SDK = prevSaJson!;
+      const stAdminSdk = getPersistenceStatus();
+      assertEq(stAdminSdk.provider, 'firestore', 'Firebase_Admin_SDK JSON activates Firestore');
+      assertEq(stAdminSdk.matchedEnvName, 'FIREBASE_ADMIN_SDK', 'Firebase_Admin_SDK is recognized case-insensitively');
+
+      // Some Firebase settings expose the service-account JSON fields individually.
+      delete process.env.Firebase_Admin_SDK;
+      const originalServiceAccount = JSON.parse(prevSaJson!) as Record<string, string>;
+      process.env.client_email = originalServiceAccount.client_email;
+      process.env.private_key = originalServiceAccount.private_key;
+      const stLegacyPair = getPersistenceStatus();
+      assertEq(stLegacyPair.provider, 'firestore', 'client_email/private_key fields activate Firestore');
+      assertEq(stLegacyPair.credentialSource, 'env-keypair', 'Split Firebase fields are parsed as a keypair');
+      assertEq(stLegacyPair.matchedEnvName, 'CLIENT_EMAIL+PRIVATE_KEY', 'Lowercase Firebase fields are recognized');
+      delete process.env.client_email;
+      delete process.env.private_key;
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = `"FIREBASE_SERVICE_ACCOUNT_JSON=${prevSaJson}"`;
+
+      // Structural literal \\n outside JSON strings (single-line UI paste)
       const prettySa = JSON.stringify(JSON.parse(prevSaJson!), null, 2);
       process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prettySa.replace(/\r?\n/g, '\\n');
       assertEq(getPersistenceStatus().provider, 'firestore', 'Literal escaped \\n outside JSON strings parses cleanly');
@@ -902,6 +925,12 @@ async function run(): Promise<void> {
     } finally {
       if (prevSaJson !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_JSON = prevSaJson;
       else delete process.env.FIREBASE_SERVICE_ACCOUNT_JSON;
+      if (prevFirebaseAdminSdk !== undefined) process.env.Firebase_Admin_SDK = prevFirebaseAdminSdk;
+      else delete process.env.Firebase_Admin_SDK;
+      if (prevLowerClientEmail !== undefined) process.env.client_email = prevLowerClientEmail;
+      else delete process.env.client_email;
+      if (prevLowerPrivateKey !== undefined) process.env.private_key = prevLowerPrivateKey;
+      else delete process.env.private_key;
       if (prevSaB64 !== undefined) process.env.FIREBASE_SERVICE_ACCOUNT_BASE64 = prevSaB64;
       else delete process.env.FIREBASE_SERVICE_ACCOUNT_BASE64;
       if (prevDbId !== undefined) process.env.FIREBASE_FIRESTORE_DATABASE_ID = prevDbId;
