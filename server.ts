@@ -8235,5 +8235,74 @@ if (!isServerlessRuntime) {
   startServer();
 }
 
+export async function getReadOnlyHealthDiagnostics(): Promise<Record<string, unknown>> {
+  const hmacStatus = getServerHmacStatus();
+  const initialPersistence = getPersistenceStatus();
+  const cloudMeta =
+    initialPersistence.provider === 'firestore'
+      ? await loadCloudJsonWithMeta<CentralSecurityConfig>(CLOUD_SECURITY_KEY)
+      : { data: null, ok: false, exists: false, docStatus: 'uncheckable' as CloudDocumentStatus };
+  const cloudConfig = normalizeCentralSecurityRecord(cloudMeta.data);
+  const ownerConfigState = classifySecurityCloudMeta(cloudMeta, cloudConfig);
+  const catalogMeta =
+    initialPersistence.provider === 'firestore'
+      ? await loadCloudJsonWithMeta('echox:storefront_state')
+      : { data: null, ok: false, exists: false, docStatus: 'uncheckable' as CloudDocumentStatus };
+  const persistence = getPersistenceStatus();
+  const durablePersistence =
+    persistence.provider === 'firestore'
+      ? Boolean(persistence.durable && persistence.cloudVerified === true)
+      : Boolean(persistence.durable);
+  const ownerCredentialsReady = Boolean(
+    cloudConfig &&
+      isValidArgon2idHash(cloudConfig.access_code_argon2) &&
+      isValidArgon2idHash(cloudConfig.pin_argon2)
+  );
+  const securityReady = hmacStatus.valid && ownerCredentialsReady && ownerConfigState === 'readable';
+  const hosting = getHostingRuntimeInfo();
+
+  return {
+    status: securityReady && (!persistence.isEphemeral || durablePersistence) ? 'ok' : 'degraded',
+    securityReady,
+    hmacConfigured: hmacStatus.valid,
+    ownerCredentialsReady,
+    ownerConfigState,
+    catalogState: catalogMeta.docStatus || 'uncheckable',
+    hostingPlatform: hosting.platform,
+    hostingRole: hosting.role,
+    concurrencyGuard: 'firestore-optimistic-precondition',
+    service: 'echox-store-api',
+    durablePersistence,
+    persistenceProvider: persistence.provider,
+    persistenceDiagnosticCode: persistence.diagnosticCode,
+    firebaseCredentialSource: persistence.credentialSource || 'none',
+    firebaseCredentialMatchedName: persistence.matchedEnvName || null,
+    firestoreProjectId: persistence.firestoreProjectId || null,
+    firestoreDatabaseId: persistence.firestoreDatabaseId || null,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+export async function getReadOnlySecuritySystemStatus(): Promise<Record<string, unknown>> {
+  const health = await getReadOnlyHealthDiagnostics();
+  return {
+    argon2idEnabled: true,
+    hashingAlgorithm: 'Argon2id (m=65536, t=3, p=4)',
+    serverSideEnforced: true,
+    hmacConfigured: health.hmacConfigured,
+    securityReady: health.securityReady,
+    durablePersistence: health.durablePersistence,
+    persistenceProvider: health.persistenceProvider,
+    persistenceDiagnosticCode: health.persistenceDiagnosticCode,
+    firebaseCredentialSource: health.firebaseCredentialSource,
+    firebaseCredentialMatchedName: health.firebaseCredentialMatchedName,
+    firestoreProjectId: health.firestoreProjectId,
+    firestoreDatabaseId: health.firestoreDatabaseId,
+    ownerConfigState: health.ownerConfigState,
+    accessCodeConfigured: health.ownerCredentialsReady,
+    pinConfigured: health.ownerCredentialsReady,
+  };
+}
+
 export { app, ensureServerInitialized };
 export default app;
