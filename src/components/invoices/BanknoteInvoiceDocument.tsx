@@ -359,7 +359,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
 
   const renderTotalsBox = () => (
     <div
-      className="border border-[#E5E7EB] bg-[#F9FAFB]"
+      className="border border-[#E5E7EB] bg-[rgba(17,24,39,0.024)]"
       style={{
         padding: isThermalNarrow ? '8px 9px' : '12px 14px',
         borderRadius: `${Math.max(6, plan.metrics.borderRadiusPx - 2)}px`,
@@ -469,7 +469,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
     const emblemInsidePx = Math.round(badgeRingPx * 0.68);
     return (
       <div
-        className={`border border-[#E5E7EB] bg-[#FAFAFA] flex ${
+        className={`border border-[#E5E7EB] bg-[rgba(0,0,0,0.02)] flex ${
           compactLayout ? 'flex-col items-center text-center gap-2' : 'items-center gap-3'
         }`}
         style={{
@@ -528,7 +528,8 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
 
   const renderQrProofBlock = (_stackedMode: boolean) => (
     <div
-      className="h-full flex items-center justify-center border border-[#E5E7EB] bg-[#F9FAFB]"
+      dir="ltr"
+      className="h-full flex items-center justify-end border border-[#E5E7EB] bg-[rgba(17,24,39,0.024)]"
       style={{
         padding: isThermalNarrow ? '8px' : '10px 13px',
         borderRadius: `${Math.max(6, plan.metrics.borderRadiusPx - 2)}px`,
@@ -575,7 +576,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
   const renderSellerSettlementBox = () =>
     showSellerPanel && sellerSettlement ? (
       <div
-        className="niapolor-print-avoid-break border border-[#FF6B00]/45 bg-[#FFF7ED] space-y-1.5"
+        className="niapolor-print-avoid-break border border-[#FF6B00]/45 bg-[rgba(255,128,0,0.07)] space-y-1.5"
         style={{
           padding: isThermalNarrow ? '8px' : '10px 12px',
           borderRadius: `${Math.max(6, plan.metrics.borderRadiusPx - 2)}px`,
@@ -589,13 +590,13 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
           </span>
         </div>
         <div className={`grid ${isThermal ? 'grid-cols-1' : 'grid-cols-3'} gap-2`}>
-          <div className="p-2 rounded-lg bg-white border border-[#FED7AA]">
+          <div className="p-2 rounded-lg bg-transparent border border-[#FED7AA]">
             <p className="text-[#6B7280]">{copy.sellerGross}</p>
             <p className="font-mono font-bold text-[#111113]" style={{ fontSize: `${plan.metrics.baseFontPx}px` }} dir="ltr">
               {formatCurrency(sellerSettlement.sellerGrossTotal, currency, language)}
             </p>
           </div>
-          <div className="p-2 rounded-lg bg-white border border-[#FED7AA]">
+          <div className="p-2 rounded-lg bg-transparent border border-[#FED7AA]">
             <p className="text-[#6B7280]">
               {copy.sellerComm} ({sellerSettlement.commissionRate}%)
             </p>
@@ -607,7 +608,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
               -{formatCurrency(sellerSettlement.commissionAmount, currency, language)}
             </p>
           </div>
-          <div className="p-2 rounded-lg bg-white border border-emerald-200">
+          <div className="p-2 rounded-lg bg-transparent border border-emerald-200">
             <p className="text-[#6B7280]">{copy.sellerNet}</p>
             <p
               className="font-mono font-bold text-emerald-700"
@@ -636,7 +637,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
     if (mode === 'stacked_cards') {
       return (
         <div className="space-y-1.5" style={{ fontSize: `${plan.metrics.tableFontPx}px` }}>
-          <div className="px-2 py-1.5 bg-[#F3F4F6] text-[#111113] border border-[#E5E7EB] font-bold rounded-md flex items-center justify-between">
+          <div className="px-2 py-1.5 bg-[rgba(17,24,39,0.047)] text-[#111113] border border-[#E5E7EB] font-bold rounded-md flex items-center justify-between">
             <span>{copy.productCol}</span>
             <span>{copy.totalCol}</span>
           </div>
@@ -650,7 +651,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
             return (
               <div
                 key={`${item.productId}-${startIndex + idx}`}
-                className="niapolor-print-avoid-break p-1.5 rounded-md border border-[#E5E7EB] bg-white space-y-0.5"
+                className="niapolor-print-avoid-break p-1.5 rounded-md border border-[#E5E7EB] bg-transparent space-y-0.5"
               >
                 <p className="font-bold text-[#111113] leading-snug">
                   <span className="font-mono text-[#6B7280] me-1">#{startIndex + idx + 1}</span>
@@ -679,13 +680,13 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
     // 80mm / 110mm compact 3-column table
     if (mode === 'compact_3col') {
       return (
-        <div className="border border-[#E5E7EB] rounded-lg overflow-hidden bg-white">
+        <div className="border border-[#E5E7EB] rounded-lg overflow-hidden bg-transparent">
           <table
             className="w-full text-start border-collapse"
             style={{ fontSize: `${plan.metrics.tableFontPx}px` }}
           >
             <thead>
-              <tr className="bg-[#F3F4F6] text-[#111113] border-b border-[#E5E7EB] font-bold">
+              <tr className="bg-[rgba(17,24,39,0.047)] text-[#111113] border-b border-[#E5E7EB] font-bold">
                 <th className="py-1.5 px-2 text-start">{copy.productCol}</th>
                 <th className="py-1.5 px-1.5 text-center">{copy.qtyCol}</th>
                 <th className="py-1.5 px-2 text-end">{copy.totalCol}</th>
@@ -702,7 +703,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                 return (
                   <tr
                     key={`${item.productId}-${startIndex + idx}`}
-                    className="border-t border-[#E5E7EB] even:bg-[#FAFAFA]"
+                    className="border-t border-[#E5E7EB] even:bg-[rgba(0,0,0,0.02)]"
                   >
                     <td className="py-1.5 px-2 font-semibold text-[#111113]">
                       <div>
@@ -737,7 +738,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
     const showDedicatedSkuCol = mode === 'table_5col' || mode === 'table_6col';
     return (
       <div
-        className="border border-[#E5E7EB] overflow-hidden bg-white"
+        className="border border-[#E5E7EB] overflow-hidden bg-transparent"
         style={{ borderRadius: `${Math.max(6, plan.metrics.borderRadiusPx - 2)}px` }}
       >
         <table
@@ -745,7 +746,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
           style={{ fontSize: `${plan.metrics.tableFontPx}px` }}
         >
           <thead>
-            <tr className="bg-[#F3F4F6] text-[#111113] border-b border-[#E5E7EB] font-bold">
+            <tr className="bg-[rgba(17,24,39,0.047)] text-[#111113] border-b border-[#E5E7EB] font-bold">
               <th className="py-2 px-2.5 text-center w-9 text-[#6B7280]">#</th>
               <th className="py-2 px-3 text-start">{copy.productCol}</th>
               {showDedicatedSkuCol && <th className="py-2 px-2.5 text-start">{copy.skuCol}</th>}
@@ -766,7 +767,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
               return (
                 <tr
                   key={`${item.productId}-${startIndex + idx}`}
-                  className="border-t border-[#E5E7EB] even:bg-[#FAFAFA]"
+                  className="border-t border-[#E5E7EB] even:bg-[rgba(0,0,0,0.02)]"
                 >
                   <td className={`${padY} px-2.5 text-center font-mono text-[#6B7280]`}>
                     {startIndex + idx + 1}
@@ -836,7 +837,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
 
           <article
             data-invoice-page={page.pageNumber}
-            className={`niapolor-invoice-page relative w-full bg-white text-[#111113] border border-[#E5E7EB] shadow-[0_12px_32px_rgba(17,17,19,0.07)] overflow-hidden flex flex-col justify-between ${
+            className={`niapolor-invoice-page isolate relative w-full bg-white text-[#111113] border border-[#E5E7EB] shadow-[0_12px_32px_rgba(17,17,19,0.07)] overflow-hidden flex flex-col justify-between ${
               !page.isLastPage ? 'niapolor-invoice-page-break' : ''
             }`}
             style={{
@@ -877,6 +878,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                     style={{
                       width: `${plan.metrics.watermarkEmblemPx}px`,
                       height: `${plan.metrics.watermarkEmblemPx}px`,
+                      maxWidth: '92%',
                     }}
                   />
                 </div>
@@ -924,7 +926,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                     {/* Status Alerts */}
                     {!active.isActive && (
                       <div
-                        className="niapolor-print-avoid-break px-3 py-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 font-semibold flex items-center gap-2"
+                        className="niapolor-print-avoid-break px-3 py-2 rounded-lg border border-amber-300 bg-[rgba(255,200,0,0.08)] text-amber-950 font-semibold flex items-center gap-2"
                         style={{ fontSize: `${plan.metrics.smallFontPx}px` }}
                       >
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" />
@@ -933,7 +935,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                     )}
                     {isVoid && (
                       <div
-                        className="niapolor-print-avoid-break px-3 py-2 rounded-lg border border-red-300 bg-red-50 text-red-900 font-semibold flex items-center gap-2"
+                        className="niapolor-print-avoid-break px-3 py-2 rounded-lg border border-red-300 bg-[rgba(220,38,38,0.055)] text-red-900 font-semibold flex items-center gap-2"
                         style={{ fontSize: `${plan.metrics.smallFontPx}px` }}
                       >
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-red-600" />
@@ -981,7 +983,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                               NIAPOL<span className="text-[#FF6B00]">O</span>R
                             </h1>
                             <span
-                              className="px-1.5 py-0.5 font-mono font-semibold bg-[#F3F4F6] text-[#374151] border border-[#E5E7EB] rounded"
+                              className="px-1.5 py-0.5 font-mono font-semibold bg-[rgba(17,24,39,0.047)] text-[#374151] border border-[#E5E7EB] rounded"
                               style={{
                                 fontSize: `${Math.max(7, plan.metrics.smallFontPx - 1)}px`,
                               }}
@@ -1013,7 +1015,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                       </div>
 
                       <div
-                        className={`bg-[#F9FAFB] border border-[#E5E7EB] space-y-1 ${
+                        className={`bg-[rgba(17,24,39,0.024)] border border-[#E5E7EB] space-y-1 ${
                           plan.topology.headerMode === 'stacked_centered' ? 'w-full' : ''
                         }`}
                         style={{
@@ -1075,7 +1077,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                       }`}
                       style={{ fontSize: `${plan.metrics.smallFontPx}px` }}
                     >
-                      <div className="p-2 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB]">
+                      <div className="p-2 rounded-lg border border-[#E5E7EB] bg-[rgba(17,24,39,0.024)]">
                         <p
                           className="font-semibold text-[#6B7280]"
                           style={{
@@ -1086,7 +1088,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                         </p>
                         <p className="font-bold text-[#111113] mt-0.5">{docKindText}</p>
                       </div>
-                      <div className="p-2 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB]">
+                      <div className="p-2 rounded-lg border border-[#E5E7EB] bg-[rgba(17,24,39,0.024)]">
                         <p
                           className="font-semibold text-[#6B7280]"
                           style={{
@@ -1097,7 +1099,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                         </p>
                         <p className="font-bold text-[#111113] mt-0.5">{orderStatusText}</p>
                       </div>
-                      <div className="p-2 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB]">
+                      <div className="p-2 rounded-lg border border-[#E5E7EB] bg-[rgba(17,24,39,0.024)]">
                         <p
                           className="font-semibold text-[#6B7280]"
                           style={{
@@ -1118,7 +1120,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                           {paymentStatusText}
                         </p>
                       </div>
-                      <div className="p-2 rounded-lg border border-[#E5E7EB] bg-[#F9FAFB]">
+                      <div className="p-2 rounded-lg border border-[#E5E7EB] bg-[rgba(17,24,39,0.024)]">
                         <p
                           className="font-semibold text-[#6B7280]"
                           style={{
@@ -1143,7 +1145,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                       style={{ fontSize: `${plan.metrics.baseFontPx}px` }}
                     >
                       <div
-                        className="border border-[#E5E7EB] bg-white space-y-0.5"
+                        className="border border-[#E5E7EB] bg-transparent space-y-0.5"
                         style={{
                           padding: isThermalNarrow ? '7px 8px' : '10px 12px',
                           borderRadius: `${Math.max(6, plan.metrics.borderRadiusPx - 3)}px`,
@@ -1197,7 +1199,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                       </div>
 
                       <div
-                        className="border border-[#E5E7EB] bg-white space-y-0.5"
+                        className="border border-[#E5E7EB] bg-transparent space-y-0.5"
                         style={{
                           padding: isThermalNarrow ? '7px 8px' : '10px 12px',
                           borderRadius: `${Math.max(6, plan.metrics.borderRadiusPx - 3)}px`,
@@ -1240,7 +1242,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
 
                       {plan.topology.partiesColumns === 3 && (
                         <div
-                          className="border border-[#E5E7EB] bg-white space-y-0.5"
+                          className="border border-[#E5E7EB] bg-transparent space-y-0.5"
                           style={{
                             padding: '10px 12px',
                             borderRadius: `${Math.max(6, plan.metrics.borderRadiusPx - 3)}px`,
@@ -1309,7 +1311,7 @@ export const BanknoteInvoiceDocument: React.FC<BanknoteInvoiceDocumentProps> = (
                     >
                       <span>{active.invoiceNumber}</span>
                       <span className="text-[#FF6B00]">{active.serialNumber}</span>
-                      <span className="px-2 py-0.5 rounded bg-[#F3F4F6] text-[#111113] border border-[#E5E7EB]">
+                      <span className="px-2 py-0.5 rounded bg-[rgba(17,24,39,0.047)] text-[#111113] border border-[#E5E7EB]">
                         {page.pageNumber} / {page.totalPages}
                       </span>
                     </div>
