@@ -116,7 +116,8 @@ function readAppletFirebaseConfig(): {
     process.env.FIREBASE_PROJECT_ID ||
       process.env.GOOGLE_CLOUD_PROJECT ||
       process.env.GCLOUD_PROJECT ||
-      process.env.VITE_FIREBASE_PROJECT_ID
+      process.env.VITE_FIREBASE_PROJECT_ID ||
+      process.env.project_id
   );
   let projectId = explicitProjectId;
   let databaseId = cleanEnvIdentifier(
@@ -169,6 +170,7 @@ let cachedEnvProjectIdMismatch = false;
 
 const SA_JSON_ENV_NAMES = [
   'FIREBASE_SERVICE_ACCOUNT_JSON',
+  'FIREBASE_ADMIN_SDK',
   'FIREBASE_SERVICE_ACCOUNT',
   'FIREBASE_SERVICE_ACCOUNT_KEY',
   'FIREBASE_ADMIN_CREDENTIALS',
@@ -193,13 +195,17 @@ const SA_CLIENT_EMAIL_ENV_NAMES = [
   'FIREBASE_CLIENT_EMAIL',
   'GOOGLE_CLIENT_EMAIL',
   'FIREBASE_ADMIN_CLIENT_EMAIL',
+  'client_email',
 ] as const;
 
 const SA_PRIVATE_KEY_ENV_NAMES = [
   'FIREBASE_PRIVATE_KEY',
   'GOOGLE_PRIVATE_KEY',
   'FIREBASE_ADMIN_PRIVATE_KEY',
+  'private_key',
 ] as const;
+
+const SA_TOKEN_URI_ENV_NAMES = ['FIREBASE_TOKEN_URI', 'GOOGLE_TOKEN_URI', 'token_uri'] as const;
 
 const FORBIDDEN_PUBLIC_SECRET_ENV_NAMES = [
   'VITE_FIREBASE_SERVICE_ACCOUNT_JSON',
@@ -244,6 +250,7 @@ function getPresentCredentialAliasNames(): string[] {
     ...SA_BASE64_ENV_NAMES,
     ...SA_CLIENT_EMAIL_ENV_NAMES,
     ...SA_PRIVATE_KEY_ENV_NAMES,
+    ...SA_TOKEN_URI_ENV_NAMES,
     'GOOGLE_APPLICATION_CREDENTIALS',
   ]) {
     const match = findEnvKeyMatch(name);
@@ -602,14 +609,16 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
   const b64Hit = pickFirstEnvValue(SA_BASE64_ENV_NAMES);
   const emailHit = pickFirstEnvValue(SA_CLIENT_EMAIL_ENV_NAMES);
   const keyHit = pickFirstEnvValue(SA_PRIVATE_KEY_ENV_NAMES);
+  const tokenUriHit = pickFirstEnvValue(SA_TOKEN_URI_ENV_NAMES);
   const rawJsonEnvInput = jsonHit.value;
   const rawB64EnvInput = b64Hit.value;
   const rawEmailInput = emailHit.value;
   const rawKeyInput = keyHit.value;
+  const rawTokenUriInput = tokenUriHit.value;
   const rawCredPath = findEnvKeyMatch('GOOGLE_APPLICATION_CREDENTIALS').value ?? '';
   const hasAnyJsonVarDefined = jsonHit.anyDefined || b64Hit.anyDefined;
 
-  const signature = `${fallbackProject}|${explicitProjectId}|${databaseId}|${jsonHit.name ?? ''}:${rawJsonEnvInput}|${b64Hit.name ?? ''}:${rawB64EnvInput}|${emailHit.name ?? ''}:${rawEmailInput}|${keyHit.name ?? ''}:${rawKeyInput}|${rawCredPath}|${hasAnyJsonVarDefined}|${process.env.ECHOX_SECRETS_DIR ?? ''}`;
+  const signature = `${fallbackProject}|${explicitProjectId}|${databaseId}|${jsonHit.name ?? ''}:${rawJsonEnvInput}|${b64Hit.name ?? ''}:${rawB64EnvInput}|${emailHit.name ?? ''}:${rawEmailInput}|${keyHit.name ?? ''}:${rawKeyInput}|${tokenUriHit.name ?? ''}:${rawTokenUriInput}|${rawCredPath}|${hasAnyJsonVarDefined}|${process.env.ECHOX_SECRETS_DIR ?? ''}`;
   if (signature === cachedEnvCredsSignature) {
     if (cachedEnvCredsError && !lastCloudError) {
       lastCloudError = cachedEnvCredsError;
@@ -756,11 +765,16 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
         `${keyHit.name || 'FIREBASE_PRIVATE_KEY'} غير صالح أو مبتور (تأكد من تضمين BEGIN/END PRIVATE KEY كاملاً).`
       );
     } else {
+      const candidateTokenUri = unwrapOuterQuotes(stripBomAndZeroWidth(rawTokenUriInput)).trim();
+      const safeTokenUri =
+        candidateTokenUri && /^https:\/\//i.test(candidateTokenUri)
+          ? candidateTokenUri
+          : 'https://oauth2.googleapis.com/token';
       const creds: ServiceAccountCreds = {
         clientEmail,
         privateKey: normalizedKey,
         projectId: fallbackProject,
-        tokenUri: 'https://oauth2.googleapis.com/token',
+        tokenUri: safeTokenUri,
       };
       cachedEnvCredsResult = creds;
       cachedEnvDiagnosticCode = 'OK';
