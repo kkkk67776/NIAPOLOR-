@@ -1,5 +1,4 @@
 import express, { Request, Response } from 'express';
-import { createServer as createViteServer } from 'vite';
 import crypto from 'crypto';
 import dns from 'dns';
 import dotenv from 'dotenv';
@@ -7934,7 +7933,10 @@ async function ensureServerInitialized(): Promise<void> {
       });
       ensureInitialBankSealAfterHydrate();
       await syncCatalogSnapshot(getPublicStoreState().products, { replaceAll: true, allowEphemeral: true }).catch(() => {});
-    })();
+    })().catch((err) => {
+      initPromise = null;
+      throw err;
+    });
   }
   return initPromise;
 }
@@ -8016,6 +8018,8 @@ async function startServer() {
       return res.sendFile(path.join(distDir, 'index.html'));
     });
   } else {
+    const vitePkg = 'vite';
+    const { createServer: createViteServer } = await import(/* @vite-ignore */ vitePkg);
     const vite = await createViteServer({
       server: { middlewareMode: true, allowedHosts: ['.run.app', 'localhost', '127.0.0.1'] },
       appType: 'spa',
@@ -8045,7 +8049,7 @@ async function startServer() {
 }
 
 const isServerlessRuntime = Boolean(
-  process.env.VERCEL === '1' ||
+  process.env.VERCEL ||
     process.env.AWS_LAMBDA_FUNCTION_NAME ||
     process.env.ECHOX_DISABLE_LISTEN === '1'
 );

@@ -762,15 +762,27 @@ export function getDataDir(): string {
   const isServerlessEphemeral = Boolean(
     process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
   );
-  const dir = configured
+  const preferredDir = configured
     ? path.resolve(configured)
     : isServerlessEphemeral
     ? '/tmp/echox_data'
     : process.cwd();
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+  try {
+    if (!fs.existsSync(preferredDir)) {
+      fs.mkdirSync(preferredDir, { recursive: true });
+    }
+    return preferredDir;
+  } catch {
+    const fallbackDir = '/tmp/echox_data';
+    try {
+      if (!fs.existsSync(fallbackDir)) {
+        fs.mkdirSync(fallbackDir, { recursive: true });
+      }
+    } catch {
+      // Ignore if even /tmp cannot be created in a restricted environment
+    }
+    return fallbackDir;
   }
-  return dir;
 }
 
 export function getDataFilePath(filename: string): string {

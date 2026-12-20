@@ -1,11 +1,13 @@
 {
   "version": 2,
+  "buildCommand": "npm run build && npm run build:vercel-api",
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.ts" }
   ],
   "functions": {
     "api/index.ts": {
-      "maxDuration": 30
+      "maxDuration": 30,
+      "includeFiles": "{api/_server.mjs,firebase-applet-config.json,node_modules/argon2/prebuilds/**}"
     }
   },
   "headers": [

@@ -26,3 +26,4 @@ media_uploads/
 .audit-backups/
 customer_accounts.json
 legal_consents.json
+api/_server.mjs
