@@ -435,6 +435,7 @@ function loadDatabase(): PaymentSystemDatabase {
 let paymentDb: PaymentSystemDatabase = loadDatabase();
 let lastPaymentCloudSyncAt = 0;
 let lastPaymentCloudUpdateTime: string | undefined;
+let lastPaymentCloudExists: boolean | undefined;
 
 // In-process serialized async mutex so concurrent checkouts, stock deductions & admin writes cannot interleave
 let paymentWriteQueue: Promise<void> = Promise.resolve();
@@ -455,7 +456,8 @@ async function saveDatabaseStrict(snapshotBeforeMutation?: string): Promise<{
   conflict?: boolean;
 }> {
   const res = await savePersistentJson(CLOUD_PAYMENT_KEY, PAYMENT_DATA_FILE, paymentDb, {
-    expectedUpdateTime: lastPaymentCloudUpdateTime,
+    ...(lastPaymentCloudUpdateTime ? { expectedUpdateTime: lastPaymentCloudUpdateTime } : {}),
+    ...(!lastPaymentCloudUpdateTime && lastPaymentCloudExists === false ? { expectedExists: false } : {}),
   });
   if (!res.ok) {
     if (snapshotBeforeMutation) {
@@ -472,7 +474,10 @@ async function saveDatabaseStrict(snapshotBeforeMutation?: string): Promise<{
       error: res.error || 'تعذر تأكيد الحفظ الدائم لبيانات الدفع والطلبات.',
     };
   }
-  lastPaymentCloudUpdateTime = undefined;
+  if (res.updateTime) {
+    lastPaymentCloudUpdateTime = res.updateTime;
+  }
+  lastPaymentCloudExists = true;
   lastPaymentCloudSyncAt = Date.now();
   return { ok: true };
 }
@@ -544,7 +549,14 @@ export async function ensureInitialBankSealAfterHydrate(): Promise<void> {
       hmacSecret
     );
     if (isCloudPersistenceEnabled()) {
-      await saveCloudJson(CLOUD_PAYMENT_KEY, paymentDb).catch(() => {});
+      const saved = await saveCloudJson(CLOUD_PAYMENT_KEY, paymentDb, {
+        ...(lastPaymentCloudUpdateTime ? { expectedUpdateTime: lastPaymentCloudUpdateTime } : {}),
+        ...(!lastPaymentCloudUpdateTime && lastPaymentCloudExists === false ? { expectedExists: false } : {}),
+      }).catch(() => null);
+      if (saved?.ok && saved.updateTime) {
+        lastPaymentCloudUpdateTime = saved.updateTime;
+        lastPaymentCloudExists = true;
+      }
     }
     try {
       atomicWriteJsonSync(PAYMENT_DATA_FILE, paymentDb);
@@ -558,14 +570,15 @@ export async function hydratePaymentDbFromCloud(): Promise<void> {
     return;
   }
   const meta = await loadCloudJsonWithMeta<Partial<PaymentSystemDatabase>>(CLOUD_PAYMENT_KEY);
-  lastPaymentCloudSyncAt = Date.now();
-  lastPaymentCloudUpdateTime = meta.updateTime;
   const remote = meta.data;
   const hmacSecret = getValidatedHmacSecret();
   if (meta.ok === false) {
     console.warn('[PaymentEngine] Cloud hydrate failed (preserving memory state, never overwriting Firestore):', meta.error);
     return;
   }
+  lastPaymentCloudSyncAt = Date.now();
+  lastPaymentCloudUpdateTime = meta.updateTime;
+  lastPaymentCloudExists = meta.exists;
   if (remote && typeof remote === 'object') {
     paymentDb = mergeDatabaseSnapshot(remote);
     if (!paymentDb.config.bankIntegritySeal && hmacSecret) {
@@ -573,7 +586,13 @@ export async function hydratePaymentDbFromCloud(): Promise<void> {
         paymentDb.config.methods.bank_transfer,
         hmacSecret
       );
-      await saveCloudJson(CLOUD_PAYMENT_KEY, paymentDb).catch(() => {});
+      const saved = await saveCloudJson(CLOUD_PAYMENT_KEY, paymentDb, {
+        ...(lastPaymentCloudUpdateTime ? { expectedUpdateTime: lastPaymentCloudUpdateTime } : {}),
+      }).catch(() => null);
+      if (saved?.ok && saved.updateTime) {
+        lastPaymentCloudUpdateTime = saved.updateTime;
+        lastPaymentCloudExists = true;
+      }
     }
     try {
       atomicWriteJsonSync(PAYMENT_DATA_FILE, paymentDb);
@@ -595,8 +614,12 @@ export async function syncPaymentDbIfStale(force = false, maxAgeMs = 2500): Prom
   if (!isCloudPersistenceEnabled()) return;
   if (!force && Date.now() - lastPaymentCloudSyncAt < maxAgeMs) return;
   const meta = await loadCloudJsonWithMeta<Partial<PaymentSystemDatabase>>(CLOUD_PAYMENT_KEY);
+  if (meta.ok === false) {
+    return;
+  }
   lastPaymentCloudSyncAt = Date.now();
   lastPaymentCloudUpdateTime = meta.updateTime;
+  lastPaymentCloudExists = meta.exists;
   if (meta.data && typeof meta.data === 'object') {
     paymentDb = mergeDatabaseSnapshot(meta.data);
     try {

@@ -3,7 +3,7 @@ import {
   atomicWriteJsonSync,
   getDataFilePath,
   isCloudPersistenceEnabled,
-  loadCloudJson,
+  loadCloudJsonWithMeta,
   saveCloudJson,
   savePersistentJson,
 } from './cloudPersistence.js';
@@ -138,7 +138,10 @@ function normalizeRemoteChatDb(remote: Partial<ChatDatabase>): ChatDatabase {
   };
 }
 
-async function persistChatDb(candidate: ChatDatabase): Promise<{ ok: boolean; error?: string }> {
+let lastChatCloudUpdateTime: string | undefined;
+let lastChatCloudExists: boolean | undefined;
+
+async function persistChatDb(candidate: ChatDatabase): Promise<{ ok: boolean; statusCode?: number; conflict?: boolean; error?: string }> {
   const pruned: ChatDatabase = {
     config: { ...candidate.config },
     threads: { ...candidate.threads },
@@ -156,10 +159,20 @@ async function persistChatDb(candidate: ChatDatabase): Promise<{ ok: boolean; er
         delete pruned.threads[oldId];
       });
   }
-  const res = await savePersistentJson(CLOUD_CHAT_KEY, CHAT_DATA_FILE, pruned);
+  const res = await savePersistentJson(CLOUD_CHAT_KEY, CHAT_DATA_FILE, pruned, {
+    ...(lastChatCloudUpdateTime ? { expectedUpdateTime: lastChatCloudUpdateTime } : {}),
+    ...(!lastChatCloudUpdateTime && lastChatCloudExists === false ? { expectedExists: false } : {}),
+  });
   if (!res.ok) {
-    return { ok: false, error: res.error };
+    if (res.conflict) {
+      await syncChatDbIfStale(true).catch(() => {});
+    }
+    return { ok: false, statusCode: res.conflict ? 409 : 503, conflict: res.conflict, error: res.error };
   }
+  if (res.updateTime) {
+    lastChatCloudUpdateTime = res.updateTime;
+  }
+  lastChatCloudExists = true;
   chatDb = pruned;
   lastChatCloudSyncAt = Date.now();
   return { ok: true };
@@ -167,13 +180,24 @@ async function persistChatDb(candidate: ChatDatabase): Promise<{ ok: boolean; er
 
 export async function hydrateChatDbFromCloud(): Promise<void> {
   if (!isCloudPersistenceEnabled()) return;
-  const remote = await loadCloudJson<Partial<ChatDatabase>>(CLOUD_CHAT_KEY);
-  lastChatCloudSyncAt = Date.now();
-  if (!remote) {
-    await saveCloudJson(CLOUD_CHAT_KEY, chatDb).catch(() => {});
+  const meta = await loadCloudJsonWithMeta<Partial<ChatDatabase>>(CLOUD_CHAT_KEY);
+  if (meta.ok === false) {
     return;
   }
-  const normalized = normalizeRemoteChatDb(remote);
+  lastChatCloudSyncAt = Date.now();
+  lastChatCloudUpdateTime = meta.updateTime;
+  lastChatCloudExists = meta.exists;
+  if (!meta.data) {
+    if (meta.docStatus === 'confirmed_missing') {
+      const saved = await saveCloudJson(CLOUD_CHAT_KEY, chatDb, { expectedExists: false }).catch(() => null);
+      if (saved?.ok && saved.updateTime) {
+        lastChatCloudUpdateTime = saved.updateTime;
+        lastChatCloudExists = true;
+      }
+    }
+    return;
+  }
+  const normalized = normalizeRemoteChatDb(meta.data);
   chatDb = normalized;
   try {
     atomicWriteJsonSync(CHAT_DATA_FILE, chatDb);
@@ -183,10 +207,15 @@ export async function hydrateChatDbFromCloud(): Promise<void> {
 export async function syncChatDbIfStale(force = false, maxAgeMs = 2500): Promise<void> {
   if (!isCloudPersistenceEnabled()) return;
   if (!force && Date.now() - lastChatCloudSyncAt < maxAgeMs) return;
-  const remote = await loadCloudJson<Partial<ChatDatabase>>(CLOUD_CHAT_KEY);
+  const meta = await loadCloudJsonWithMeta<Partial<ChatDatabase>>(CLOUD_CHAT_KEY);
+  if (meta.ok === false) {
+    return;
+  }
   lastChatCloudSyncAt = Date.now();
-  if (remote && typeof remote === 'object') {
-    chatDb = normalizeRemoteChatDb(remote);
+  lastChatCloudUpdateTime = meta.updateTime;
+  lastChatCloudExists = meta.exists;
+  if (meta.data && typeof meta.data === 'object') {
+    chatDb = normalizeRemoteChatDb(meta.data);
     try {
       atomicWriteJsonSync(CHAT_DATA_FILE, chatDb);
     } catch {}

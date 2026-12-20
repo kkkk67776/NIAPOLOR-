@@ -825,6 +825,50 @@ export function isRailwayRuntime(): boolean {
   );
 }
 
+export function isVercelRuntime(): boolean {
+  return Boolean(
+    process.env.VERCEL || process.env.VERCEL_ENV || process.env.VERCEL_URL
+  );
+}
+
+export interface HostingRuntimeInfo {
+  platform: 'vercel' | 'railway' | 'render' | 'local';
+  role: 'primary' | 'secondary' | 'standalone';
+  instanceId: string;
+  region?: string;
+}
+
+export function getHostingRuntimeInfo(): HostingRuntimeInfo {
+  if (isVercelRuntime()) {
+    return {
+      platform: 'vercel',
+      role: 'primary',
+      instanceId: (process.env.VERCEL_DEPLOYMENT_ID || process.env.VERCEL_URL || `vercel-${process.pid}`).slice(0, 64),
+      ...(process.env.VERCEL_REGION ? { region: process.env.VERCEL_REGION } : {}),
+    };
+  }
+  if (isRailwayRuntime()) {
+    return {
+      platform: 'railway',
+      role: 'secondary',
+      instanceId: (process.env.RAILWAY_REPLICA_ID || process.env.RAILWAY_DEPLOYMENT_ID || `railway-${process.pid}`).slice(0, 64),
+      ...(process.env.RAILWAY_REGION ? { region: process.env.RAILWAY_REGION } : {}),
+    };
+  }
+  if (process.env.RENDER === 'true' || process.env.RENDER_SERVICE_ID || process.env.RENDER_INSTANCE_ID) {
+    return {
+      platform: 'render',
+      role: 'secondary',
+      instanceId: (process.env.RENDER_INSTANCE_ID || process.env.RENDER_SERVICE_ID || `render-${process.pid}`).slice(0, 64),
+    };
+  }
+  return {
+    platform: 'local',
+    role: 'standalone',
+    instanceId: `local-${process.pid}`,
+  };
+}
+
 export function isRenderRuntime(): boolean {
   return Boolean(
     process.env.RENDER === 'true' ||
@@ -832,7 +876,7 @@ export function isRenderRuntime(): boolean {
       process.env.RENDER_INSTANCE_ID ||
       isRailwayRuntime() ||
       process.env.FLY_APP_NAME ||
-      process.env.VERCEL === '1' ||
+      isVercelRuntime() ||
       process.env.AWS_LAMBDA_FUNCTION_NAME
   );
 }

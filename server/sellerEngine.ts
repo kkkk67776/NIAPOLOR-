@@ -142,12 +142,30 @@ function mergeRemoteSellerDb(remote: Partial<SellerDatabase>) {
   };
 }
 
-async function persistSellerDbStrict(nextDb: SellerDatabase): Promise<{ ok: boolean; error?: string }> {
+let lastSellerCloudUpdateTime: string | undefined;
+let lastSellerCloudExists: boolean | undefined;
+
+async function persistSellerDbStrict(nextDb: SellerDatabase): Promise<{ ok: boolean; statusCode?: number; conflict?: boolean; error?: string }> {
   if (isCloudPersistenceEnabled()) {
-    const res = await savePersistentJson(CLOUD_SELLER_KEY, SELLER_DATA_FILE, nextDb);
+    const res = await savePersistentJson(CLOUD_SELLER_KEY, SELLER_DATA_FILE, nextDb, {
+      ...(lastSellerCloudUpdateTime ? { expectedUpdateTime: lastSellerCloudUpdateTime } : {}),
+      ...(!lastSellerCloudUpdateTime && lastSellerCloudExists === false ? { expectedExists: false } : {}),
+    });
     if (!res.ok) {
-      return { ok: false, error: res.error || 'تعذر حفظ بيانات حسابات البائعين في قاعدة البيانات السحابية.' };
+      if (res.conflict) {
+        await syncSellerAccountsIfStale(true).catch(() => {});
+      }
+      return {
+        ok: false,
+        statusCode: res.conflict ? 409 : 503,
+        conflict: res.conflict,
+        error: res.error || 'تعذر حفظ بيانات حسابات البائعين في قاعدة البيانات السحابية.',
+      };
     }
+    if (res.updateTime) {
+      lastSellerCloudUpdateTime = res.updateTime;
+    }
+    lastSellerCloudExists = true;
   } else {
     atomicWriteJsonSync(SELLER_DATA_FILE, nextDb);
   }
@@ -159,17 +177,26 @@ async function persistSellerDbStrict(nextDb: SellerDatabase): Promise<{ ok: bool
 export async function hydrateSellerAccountsFromCloud(): Promise<void> {
   if (!isCloudPersistenceEnabled()) return;
   const meta = await loadCloudJsonWithMeta<Partial<SellerDatabase>>(CLOUD_SELLER_KEY).catch(() => null);
-  if (meta && meta.ok && meta.data && Array.isArray(meta.data.sellers)) {
+  if (!meta || meta.ok === false) {
+    return;
+  }
+  lastSellerCloudUpdateTime = meta.updateTime;
+  lastSellerCloudExists = meta.exists;
+  if (meta.data && Array.isArray(meta.data.sellers)) {
     mergeRemoteSellerDb(meta.data);
     lastSellerSyncAt = Date.now();
     return;
   }
-  if (fs.existsSync(SELLER_DATA_FILE)) {
+  if (meta.docStatus === 'confirmed_missing' && fs.existsSync(SELLER_DATA_FILE)) {
     try {
       const raw = JSON.parse(fs.readFileSync(SELLER_DATA_FILE, 'utf-8')) as Partial<SellerDatabase>;
       if (raw && Array.isArray(raw.sellers) && raw.sellers.length > 0) {
         mergeRemoteSellerDb(raw);
-        await saveCloudJson(CLOUD_SELLER_KEY, sellerDb).catch(() => {});
+        const saved = await saveCloudJson(CLOUD_SELLER_KEY, sellerDb, { expectedExists: false }).catch(() => null);
+        if (saved?.ok && saved.updateTime) {
+          lastSellerCloudUpdateTime = saved.updateTime;
+          lastSellerCloudExists = true;
+        }
       }
     } catch {
       // ignore invalid local fallback
@@ -180,10 +207,13 @@ export async function hydrateSellerAccountsFromCloud(): Promise<void> {
 export async function syncSellerAccountsIfStale(force = false, maxAgeMs = 3000): Promise<void> {
   if (!isCloudPersistenceEnabled()) return;
   if (!force && Date.now() - lastSellerSyncAt < maxAgeMs) return;
-  const remote = await loadCloudJson<Partial<SellerDatabase>>(CLOUD_SELLER_KEY).catch(() => null);
+  const meta = await loadCloudJsonWithMeta<Partial<SellerDatabase>>(CLOUD_SELLER_KEY).catch(() => null);
+  if (!meta || meta.ok === false) return;
   lastSellerSyncAt = Date.now();
-  if (remote && Array.isArray(remote.sellers)) {
-    mergeRemoteSellerDb(remote);
+  lastSellerCloudUpdateTime = meta.updateTime;
+  lastSellerCloudExists = meta.exists;
+  if (meta.data && Array.isArray(meta.data.sellers)) {
+    mergeRemoteSellerDb(meta.data);
   }
 }
 

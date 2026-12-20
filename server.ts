@@ -144,6 +144,7 @@ import {
   deletePersistentJson,
   flushCloudWrites,
   getDataFilePath,
+  getHostingRuntimeInfo,
   getPersistenceStatus,
   isCloudPersistenceEnabled,
   loadCloudJson,
@@ -334,24 +335,62 @@ function isTrustedRunAppHostname(hostname: string): boolean {
   return /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.run\.app$/i.test(hostname);
 }
 
+function getConfiguredExternalHosts(): Set<string> {
+  const hosts = new Set<string>();
+  const addHost = (raw: string | undefined) => {
+    if (!raw) return;
+    for (const part of raw.split(',')) {
+      const h = extractHostname(part);
+      if (h) hosts.add(h);
+    }
+  };
+  addHost(process.env.SITE_URL);
+  addHost(process.env.VITE_SITE_URL);
+  addHost(process.env.VERCEL_URL);
+  addHost(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+  addHost(process.env.VERCEL_BRANCH_URL);
+  addHost(process.env.SECONDARY_BACKEND_ORIGIN);
+  addHost(process.env.VITE_SECONDARY_API_ORIGIN);
+  addHost(process.env.CORS_ORIGIN);
+  addHost(process.env.ALLOWED_ORIGINS);
+  return hosts;
+}
+
+function isTrustedNiapolorVercelHostname(hostname: string): boolean {
+  if (!hostname) return false;
+  if (/^niapolor(?:-[a-z0-9-]+)?\.vercel\.app$/i.test(hostname)) {
+    return true;
+  }
+  for (const envHost of [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+    process.env.VERCEL_BRANCH_URL,
+  ]) {
+    const clean = extractHostname(envHost || '');
+    if (clean && hostname === clean) return true;
+  }
+  return false;
+}
+
 function isTrustedStorefrontHostname(hostname: string): boolean {
   if (!hostname) return false;
   if (
     hostname === 'echoxstore-production.up.railway.app' ||
     hostname === 'echox-store-final.onrender.com' ||
     hostname === 'niapolor.pages.dev' ||
+    hostname === 'niapolor.vercel.app' ||
     hostname === 'niapolor.com' ||
     hostname === 'www.niapolor.com' ||
     hostname === 'niapolor.tn' ||
     hostname === 'www.niapolor.tn' ||
     isLoopbackHostname(hostname) ||
     isTrustedRunAppHostname(hostname) ||
+    isTrustedNiapolorVercelHostname(hostname) ||
     /^([a-z0-9-]+\.)*niapolor\.pages\.dev$/i.test(hostname)
   ) {
     return true;
   }
-  const configuredHost = extractHostname(process.env.SITE_URL || process.env.VITE_SITE_URL || '');
-  return Boolean(configuredHost && hostname === configuredHost);
+  return getConfiguredExternalHosts().has(hostname);
 }
 
 function resolveAuthoritativeHost(req: Request): string {
@@ -446,7 +485,18 @@ function getAllowedWebAuthnOrigins(req: Request): string[] {
   add(getRequestOrigin(req));
   add(process.env.SITE_URL);
   add(process.env.VITE_SITE_URL);
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) add(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`, true);
+  if (process.env.VERCEL_URL) add(`https://${process.env.VERCEL_URL}`, true);
+  if (process.env.VERCEL_BRANCH_URL) add(`https://${process.env.VERCEL_BRANCH_URL}`, true);
+  for (const listVar of [process.env.CORS_ORIGIN, process.env.ALLOWED_ORIGINS]) {
+    if (listVar) {
+      for (const entry of listVar.split(',')) {
+        add(entry, true);
+      }
+    }
+  }
   add('https://niapolor.pages.dev');
+  add('https://niapolor.vercel.app');
   add('https://niapolor.com');
   add('https://www.niapolor.com');
   add('https://niapolor.tn');
@@ -683,19 +733,46 @@ function getDynamicCatalogProductIds(): string[] {
   return getActiveCatalogProductIds();
 }
 
-// Security, CORS (Cloudflare Pages <-> Railway) & SEO indexing headers middleware
+function getConfiguredCorsOrigins(): string[] {
+  const out = new Set<string>();
+  const addOrigin = (raw: string | undefined) => {
+    if (!raw) return;
+    for (const part of raw.split(',')) {
+      const cleaned = part.trim().replace(/\/$/, '');
+      if (!cleaned) continue;
+      if (cleaned.includes('://')) {
+        try {
+          const u = new URL(cleaned);
+          if (u.protocol === 'https:' || (process.env.NODE_ENV !== 'production' && u.protocol === 'http:')) {
+            out.add(`${u.protocol}//${u.host}`);
+          }
+        } catch {}
+      } else {
+        const h = extractHostname(cleaned);
+        if (h) out.add(`https://${h}`);
+      }
+    }
+  };
+  addOrigin(process.env.SITE_URL);
+  addOrigin(process.env.VITE_SITE_URL);
+  addOrigin(process.env.CORS_ORIGIN);
+  addOrigin(process.env.ALLOWED_ORIGINS);
+  addOrigin(process.env.SECONDARY_BACKEND_ORIGIN);
+  addOrigin(process.env.VITE_SECONDARY_API_ORIGIN);
+  addOrigin(process.env.VERCEL_URL);
+  addOrigin(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+  addOrigin(process.env.VERCEL_BRANCH_URL);
+  return Array.from(out);
+}
+
+// Security, CORS (Vercel Primary <-> Railway Secondary <-> Cloudflare Pages) & SEO indexing headers middleware
 function isAllowedOrigin(origin: string): boolean {
   if (!origin) return false;
-  const configuredOrigins = [
-    process.env.SITE_URL,
-    process.env.VITE_SITE_URL,
-    process.env.CORS_ORIGIN,
-  ]
-    .map((v) => (v || '').trim().replace(/\/$/, ''))
-    .filter(Boolean);
+  const configuredOrigins = getConfiguredCorsOrigins();
 
   if (
     origin === 'https://niapolor.pages.dev' ||
+    origin === 'https://niapolor.vercel.app' ||
     origin === 'https://echoxstore-production.up.railway.app' ||
     origin === 'https://echox-store-final.onrender.com' ||
     origin === 'https://niapolor.com' ||
@@ -710,7 +787,8 @@ function isAllowedOrigin(origin: string): boolean {
     const u = new URL(origin);
     if (
       u.protocol === 'https:' &&
-      /^([a-z0-9-]+\.)*niapolor\.pages\.dev$/i.test(u.hostname)
+      (/^([a-z0-9-]+\.)*niapolor\.pages\.dev$/i.test(u.hostname) ||
+        isTrustedNiapolorVercelHostname(u.hostname.toLowerCase()))
     ) {
       return true;
     }
@@ -776,7 +854,7 @@ app.use((req: Request, res: Response, next) => {
       "font-src 'self' https://fonts.gstatic.com data:",
       "img-src 'self' data: blob: https:",
       isProdRuntime
-        ? "connect-src 'self' https://www.googletagmanager.com https://www.google-analytics.com https://analytics.google.com https://region1.google-analytics.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://apis.google.com https://www.google.com https://www.gstatic.com https://api.emailjs.com https://api.konnect.network https://api.sandbox.konnect.network https://developers.flouci.com https://niapolor.pages.dev https://echoxstore-production.up.railway.app https://echox-store-final.onrender.com"
+        ? `connect-src 'self' https://www.googletagmanager.com https://www.google-analytics.com https://analytics.google.com https://region1.google-analytics.com https://firestore.googleapis.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseinstallations.googleapis.com https://www.googleapis.com https://apis.google.com https://www.google.com https://www.gstatic.com https://api.emailjs.com https://api.konnect.network https://api.sandbox.konnect.network https://developers.flouci.com https://niapolor.pages.dev https://niapolor.vercel.app https://echoxstore-production.up.railway.app https://echox-store-final.onrender.com${getConfiguredCorsOrigins().filter((o) => o.startsWith('https://')).map((o) => ` ${o}`).join('')}`
         : "connect-src 'self' https: ws: wss:",
       "frame-src https://www.googletagmanager.com https://www.google.com https://www.gstatic.com https://gen-lang-client-0499444627.firebaseapp.com https://konnect.network https://developers.flouci.com",
       "worker-src 'self'",
@@ -893,12 +971,18 @@ app.get('/api/health', async (req: Request, res: Response) => {
     ? centralSecurityCloudStatus
     : 'uncheckable';
   const catalogState: CloudDocumentStatus = getStoreCloudDocStatus();
+  const hosting = getHostingRuntimeInfo();
+  res.setHeader('X-NIAPOLOR-Runtime', hosting.platform);
+  res.setHeader('X-NIAPOLOR-Role', hosting.role);
   if (!isAdmin) {
     return res.json({
       status: securityReady ? 'ok' : 'degraded',
       securityReady,
       durablePersistence,
       persistenceProvider: persistence.provider,
+      hostingPlatform: hosting.platform,
+      hostingRole: hosting.role,
+      concurrencyGuard: 'firestore-optimistic-precondition',
       ownerConfigState,
       catalogState,
       service: 'echox-store-api',
@@ -912,6 +996,10 @@ app.get('/api/health', async (req: Request, res: Response) => {
     ownerCredentialsReady,
     ownerConfigState,
     catalogState,
+    hostingPlatform: hosting.platform,
+    hostingRole: hosting.role,
+    hostingInstanceId: hosting.instanceId,
+    concurrencyGuard: 'firestore-optimistic-precondition',
     service: 'echox-store-api',
     uptimeSeconds: Math.floor(process.uptime()),
     storageMode: persistence.storageMode,
@@ -1459,13 +1547,33 @@ interface CentralSecurityConfig {
 let centralSecurityConfig: CentralSecurityConfig | null = null;
 let centralSecurityCloudStatus: CloudDocumentStatus = 'uncheckable';
 let lastSecurityCloudSyncAt = 0;
+let lastSecurityCloudUpdateTime: string | undefined;
+let lastSecurityCloudExists: boolean | undefined;
 
 async function persistCentralSecurityConfig(
   cfg: CentralSecurityConfig,
-  allowEphemeral = false
+  allowEphemeral = false,
+  options?: { expectedExists?: boolean }
 ) {
-  const res = await savePersistentJson(CLOUD_SECURITY_KEY, CENTRAL_SECURITY_FILE, cfg, { allowEphemeral });
-  if (res.ok) lastSecurityCloudSyncAt = Date.now();
+  const res = await savePersistentJson(CLOUD_SECURITY_KEY, CENTRAL_SECURITY_FILE, cfg, {
+    allowEphemeral,
+    ...(typeof options?.expectedExists === 'boolean'
+      ? { expectedExists: options.expectedExists }
+      : lastSecurityCloudUpdateTime
+      ? { expectedUpdateTime: lastSecurityCloudUpdateTime }
+      : lastSecurityCloudExists === false
+      ? { expectedExists: false }
+      : {}),
+  });
+  if (res.ok) {
+    if (res.updateTime) {
+      lastSecurityCloudUpdateTime = res.updateTime;
+    }
+    lastSecurityCloudExists = true;
+    lastSecurityCloudSyncAt = Date.now();
+  } else if (res.conflict) {
+    await syncCentralSecurityIfStale(true).catch(() => null);
+  }
   return res;
 }
 
@@ -1565,6 +1673,9 @@ async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null
       console.warn(
         '[Security] Transient cloud read error for central security config; skipping bootstrap/overwrite to protect existing Firestore record.'
       );
+    } else {
+      lastSecurityCloudUpdateTime = cloudMeta.updateTime;
+      lastSecurityCloudExists = cloudMeta.exists;
     }
     if (cloudCfg && cloudCfg.access_code_argon2 && cloudCfg.pin_argon2) {
       centralSecurityConfig = cloudCfg;
@@ -1583,8 +1694,12 @@ async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null
       const data = normalizeCentralSecurityRecord(parsedLocal);
       if (data && data.access_code_argon2 && data.pin_argon2) {
         centralSecurityConfig = data;
-        if (isCloudPersistenceEnabled() && !cloudReadFailed) {
-          await saveCloudJson(CLOUD_SECURITY_KEY, data);
+        if (isCloudPersistenceEnabled() && !cloudReadFailed && centralSecurityCloudStatus === 'confirmed_missing') {
+          const saved = await saveCloudJson(CLOUD_SECURITY_KEY, data, { expectedExists: false });
+          if (saved.ok && saved.updateTime) {
+            lastSecurityCloudUpdateTime = saved.updateTime;
+            lastSecurityCloudExists = true;
+          }
         }
         return data;
       }
@@ -1612,7 +1727,13 @@ async function initCentralSecurityConfig(): Promise<CentralSecurityConfig | null
     history: [{ type: 'INITIALIZED_FROM_ENV_BOOTSTRAP', timestamp: new Date().toISOString() }],
   };
 
-  await persistCentralSecurityConfig(config, true);
+  await persistCentralSecurityConfig(
+    config,
+    true,
+    isCloudPersistenceEnabled() && centralSecurityCloudStatus === 'confirmed_missing'
+      ? { expectedExists: false }
+      : undefined
+  );
   centralSecurityConfig = config;
   return config;
 }
@@ -1630,7 +1751,12 @@ async function syncCentralSecurityIfStale(force = false, maxAgeMs = 3000): Promi
   const cloudMeta = await loadCloudJsonWithMeta<CentralSecurityConfig>(CLOUD_SECURITY_KEY);
   const cloudCfg = normalizeCentralSecurityRecord(cloudMeta.data);
   centralSecurityCloudStatus = classifySecurityCloudMeta(cloudMeta, cloudCfg);
+  if (cloudMeta.ok === false) {
+    return;
+  }
   lastSecurityCloudSyncAt = Date.now();
+  lastSecurityCloudUpdateTime = cloudMeta.updateTime;
+  lastSecurityCloudExists = cloudMeta.exists;
   if (cloudCfg && cloudCfg.access_code_argon2 && cloudCfg.pin_argon2) {
     centralSecurityConfig = cloudCfg;
     try {

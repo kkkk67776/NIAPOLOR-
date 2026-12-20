@@ -5,7 +5,7 @@ import {
   atomicWriteJsonSync,
   getDataFilePath,
   isCloudPersistenceEnabled,
-  loadCloudJson,
+  loadCloudJsonWithMeta,
   pushCloudJson,
   saveCloudJson,
   savePersistentJson,
@@ -173,17 +173,35 @@ function saveDbFireAndForget(next: NotificationsDb): void {
   pushCloudJson(CLOUD_KEY, next);
 }
 
-async function saveDbStrict(next: NotificationsDb): Promise<{ ok: boolean; error?: string }> {
+let lastNotifCloudUpdateTime: string | undefined;
+let lastNotifCloudExists: boolean | undefined;
+
+async function saveDbStrict(next: NotificationsDb): Promise<{ ok: boolean; statusCode?: number; conflict?: boolean; error?: string }> {
   const prev = dbCache;
   const candidate: NotificationsDb = {
     ...next,
     updatedAt: new Date().toISOString(),
   };
-  const persisted = await savePersistentJson(CLOUD_KEY, DB_FILE, candidate);
+  const persisted = await savePersistentJson(CLOUD_KEY, DB_FILE, candidate, {
+    ...(lastNotifCloudUpdateTime ? { expectedUpdateTime: lastNotifCloudUpdateTime } : {}),
+    ...(!lastNotifCloudUpdateTime && lastNotifCloudExists === false ? { expectedExists: false } : {}),
+  });
   if (!persisted.ok) {
     dbCache = prev;
-    return { ok: false, error: persisted.error };
+    if (persisted.conflict) {
+      await syncNotificationsIfStale(true).catch(() => {});
+    }
+    return {
+      ok: false,
+      statusCode: persisted.conflict ? 409 : 503,
+      conflict: persisted.conflict,
+      error: persisted.error,
+    };
   }
+  if (persisted.updateTime) {
+    lastNotifCloudUpdateTime = persisted.updateTime;
+  }
+  lastNotifCloudExists = true;
   dbCache = candidate;
   lastNotifCloudSyncAt = Date.now();
   return { ok: true };
@@ -193,17 +211,26 @@ export async function hydrateNotificationsFromCloud(): Promise<void> {
   const local = loadDb();
   if (!isCloudPersistenceEnabled()) return;
   try {
-    const cloud = await loadCloudJson<Partial<NotificationsDb>>(CLOUD_KEY);
+    const meta = await loadCloudJsonWithMeta<Partial<NotificationsDb>>(CLOUD_KEY);
+    if (meta.ok === false) {
+      return;
+    }
     lastNotifCloudSyncAt = Date.now();
-    if (cloud && typeof cloud === 'object') {
-      const normalized = normalizeDb(cloud);
+    lastNotifCloudUpdateTime = meta.updateTime;
+    lastNotifCloudExists = meta.exists;
+    if (meta.data && typeof meta.data === 'object') {
+      const normalized = normalizeDb(meta.data);
       dbCache = normalized;
       configureWebPush(normalized.vapidKeys);
       try {
         atomicWriteJsonSync(DB_FILE, normalized);
       } catch {}
-    } else {
-      await saveCloudJson(CLOUD_KEY, local).catch(() => {});
+    } else if (meta.docStatus === 'confirmed_missing') {
+      const saved = await saveCloudJson(CLOUD_KEY, local, { expectedExists: false }).catch(() => null);
+      if (saved?.ok && saved.updateTime) {
+        lastNotifCloudUpdateTime = saved.updateTime;
+        lastNotifCloudExists = true;
+      }
     }
   } catch (err) {
     console.warn('[Notifications] Cloud hydrate notice:', err);
@@ -215,10 +242,15 @@ export async function syncNotificationsIfStale(force = false, maxAgeMs = 2500): 
   if (!isCloudPersistenceEnabled()) return;
   if (!force && Date.now() - lastNotifCloudSyncAt < maxAgeMs) return;
   try {
-    const cloud = await loadCloudJson<Partial<NotificationsDb>>(CLOUD_KEY);
+    const meta = await loadCloudJsonWithMeta<Partial<NotificationsDb>>(CLOUD_KEY);
+    if (meta.ok === false) {
+      return;
+    }
     lastNotifCloudSyncAt = Date.now();
-    if (cloud && typeof cloud === 'object') {
-      const normalized = normalizeDb(cloud);
+    lastNotifCloudUpdateTime = meta.updateTime;
+    lastNotifCloudExists = meta.exists;
+    if (meta.data && typeof meta.data === 'object') {
+      const normalized = normalizeDb(meta.data);
       dbCache = normalized;
       configureWebPush(normalized.vapidKeys);
       try {

@@ -178,8 +178,23 @@ function loadStoreState(): StorefrontDatabase {
   return createInitialStoreState();
 }
 
+let lastStoreCloudUpdateTime: string | undefined;
+let lastStoreCloudExists: boolean | undefined;
+
 async function persistStoreState(state: StorefrontDatabase) {
-  return savePersistentJson(CLOUD_STORE_KEY, STORE_DATA_FILE, state);
+  const res = await savePersistentJson(CLOUD_STORE_KEY, STORE_DATA_FILE, state, {
+    ...(lastStoreCloudUpdateTime ? { expectedUpdateTime: lastStoreCloudUpdateTime } : {}),
+    ...(!lastStoreCloudUpdateTime && lastStoreCloudExists === false ? { expectedExists: false } : {}),
+  });
+  if (res.ok) {
+    if (res.updateTime) {
+      lastStoreCloudUpdateTime = res.updateTime;
+    }
+    lastStoreCloudExists = true;
+  } else if (res.conflict) {
+    await syncStoreStateIfStale(true).catch(() => null);
+  }
+  return res;
 }
 
 async function ensureCloudHydratedForMutation(): Promise<{ ok: boolean; error?: string }> {
@@ -217,6 +232,10 @@ async function verifyPersistedStoreStateReadBack(
           readBack.error ||
           'تعذر تأكيد قراءة البيانات المحفوظة مجدداً من قاعدة البيانات السحابية.',
       };
+    }
+    if ('updateTime' in readBack && readBack.updateTime) {
+      lastStoreCloudUpdateTime = readBack.updateTime;
+      lastStoreCloudExists = true;
     }
     return { ok: true };
   }
@@ -342,6 +361,8 @@ export async function hydrateStoreStateFromCloud(): Promise<void> {
   }
   lastStoreCloudSyncAt = Date.now();
   storeCloudHydrated = true;
+  lastStoreCloudUpdateTime = meta.updateTime;
+  lastStoreCloudExists = meta.exists;
   if (meta.data && typeof meta.data === 'object') {
     storeDb = mergeStoreState(meta.data);
   } else {
@@ -368,6 +389,8 @@ export async function syncStoreStateIfStale(
   }
   lastStoreCloudSyncAt = Date.now();
   storeCloudHydrated = true;
+  lastStoreCloudUpdateTime = meta.updateTime;
+  lastStoreCloudExists = meta.exists;
   if (meta.data && typeof meta.data === 'object') {
     storeDb = mergeStoreState(meta.data);
   } else if (meta.exists === false) {
@@ -1300,8 +1323,12 @@ export async function updateAdminStoreState(
     storeDb = prev;
     return {
       ok: false,
-      statusCode: 503,
-      error: persisted.error || 'تعذر تأكيد الحفظ الدائم في قاعدة البيانات.',
+      statusCode: persisted.conflict ? 409 : 503,
+      error:
+        persisted.error ||
+        (persisted.conflict
+          ? 'تم تحديث بيانات المتجر من خادم آخر في نفس اللحظة. يرجى إعادة المحاولة.'
+          : 'تعذر تأكيد الحفظ الدائم في قاعدة البيانات.'),
       state: getAdminStoreState(),
     };
   }

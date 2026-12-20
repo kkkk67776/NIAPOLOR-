@@ -97,6 +97,9 @@ function loadFromLocalDiskIfPresent(): InvoiceRegistryDatabase | null {
   }
 }
 
+let lastInvoiceCloudUpdateTime: string | undefined;
+let lastInvoiceCloudExists: boolean | undefined;
+
 export async function hydrateInvoiceRegistryFromCloud(): Promise<void> {
   const local = loadFromLocalDiskIfPresent();
   if (local) {
@@ -108,6 +111,10 @@ export async function hydrateInvoiceRegistryFromCloud(): Promise<void> {
       const remote = await loadCloudJsonWithMeta<InvoiceRegistryDatabase>(
         CLOUD_INVOICE_REGISTRY_KEY
       );
+      if (remote.ok !== false) {
+        lastInvoiceCloudUpdateTime = remote.updateTime;
+        lastInvoiceCloudExists = remote.exists;
+      }
       if (remote.ok && remote.data && Array.isArray(remote.data.records)) {
         const remoteCount = remote.data.records.length;
         const localCount = invoiceDb.records.length;
@@ -144,6 +151,7 @@ export async function syncInvoiceRegistryIfStale(force = false, maxAgeMs = 3000)
 async function persistInvoiceDbStrict(rollbackSnapshotJson: string): Promise<{
   ok: boolean;
   statusCode?: number;
+  conflict?: boolean;
   error?: string;
 }> {
   invoiceDb.updatedAt = new Date().toISOString();
@@ -151,16 +159,29 @@ async function persistInvoiceDbStrict(rollbackSnapshotJson: string): Promise<{
     CLOUD_INVOICE_REGISTRY_KEY,
     getDataFilePath(LOCAL_INVOICE_FILENAME),
     invoiceDb,
-    { allowEphemeral: process.env.NODE_ENV !== 'production' }
+    {
+      allowEphemeral: process.env.NODE_ENV !== 'production',
+      ...(lastInvoiceCloudUpdateTime ? { expectedUpdateTime: lastInvoiceCloudUpdateTime } : {}),
+      ...(!lastInvoiceCloudUpdateTime && lastInvoiceCloudExists === false ? { expectedExists: false } : {}),
+    }
   );
   if (!res.ok) {
     invoiceDb = JSON.parse(rollbackSnapshotJson) as InvoiceRegistryDatabase;
+    if (res.conflict) {
+      await hydrateInvoiceRegistryFromCloud().catch(() => {});
+    }
     return {
       ok: false,
-      statusCode: 503,
+      statusCode: res.conflict ? 409 : 503,
+      conflict: res.conflict,
       error: res.error || 'تعذر حفظ سجل الفواتير المشفر على الخادم.',
     };
   }
+  if (res.updateTime) {
+    lastInvoiceCloudUpdateTime = res.updateTime;
+  }
+  lastInvoiceCloudExists = true;
+  lastCloudSyncAtMs = Date.now();
   return { ok: true };
 }
 
