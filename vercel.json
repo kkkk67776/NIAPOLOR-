@@ -3,6 +3,7 @@
   "buildCommand": "npm run build && npm run build:vercel-api",
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/index.ts" },
+    { "source": "/.well-known/webauthn", "destination": "/api/index.ts" },
     { "source": "/((?!api/|assets/|.*\\..*).*)", "destination": "/index.html" }
   ],
   "functions": {
@@ -12,6 +13,14 @@
     }
   },
   "headers": [
+    {
+      "source": "/.well-known/webauthn",
+      "headers": [
+        { "key": "Content-Type", "value": "application/json; charset=utf-8" },
+        { "key": "Cache-Control", "value": "public, max-age=3600" },
+        { "key": "Access-Control-Allow-Origin", "value": "*" }
+      ]
+    },
     {
       "source": "/(.*)",
       "headers": [

@@ -174,19 +174,30 @@ export async function signMasterKeyChallenge(
   }
 
   const pk = 'publicKey' in serverOpts ? serverOpts.publicKey : serverOpts;
-  const credential = (await navigator.credentials.get({
-    publicKey: {
-      challenge: toArrayBuffer(base64urlToUint8Array(pk.challenge)),
-      rpId: pk.rpId,
-      timeout: pk.timeout || 120000,
-      userVerification: 'required',
-      allowCredentials: (pk.allowCredentials || []).map((item) => ({
-        id: toArrayBuffer(base64urlToUint8Array(item.id)),
-        type: 'public-key',
-        transports: item.transports,
-      })),
-    },
-  })) as PublicKeyCredential | null;
+  let credential: PublicKeyCredential | null = null;
+  try {
+    credential = (await navigator.credentials.get({
+      publicKey: {
+        challenge: toArrayBuffer(base64urlToUint8Array(pk.challenge)),
+        rpId: pk.rpId,
+        timeout: pk.timeout || 120000,
+        userVerification: 'required',
+        allowCredentials: (pk.allowCredentials || []).map((item) => ({
+          id: toArrayBuffer(base64urlToUint8Array(item.id)),
+          type: 'public-key',
+          transports: item.transports,
+        })),
+      },
+    })) as PublicKeyCredential | null;
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (err?.name === 'SecurityError' || /relying party ID|not a registrable domain suffix|related origin/i.test(msg)) {
+      throw new Error(
+        `مفتاح Passkey المسجل مرتبط بنطاق آخر (${pk.rpId}) لا يمكن التحقق منه على النطاق الحالي (${window.location.hostname}) لعدم توفر ملف /.well-known/webauthn بصيغة application/json على النطاق الأصلي أو عدم دعم المتصفح للربط بين النطاقين.`
+      );
+    }
+    throw err;
+  }
 
   if (!credential) {
     throw new Error('تم إلغاء التحقق الحيوي أو رفضه من الجهاز.');

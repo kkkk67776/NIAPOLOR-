@@ -498,6 +498,7 @@ function getAllowedWebAuthnOrigins(req: Request): string[] {
   }
   add('https://niapolor.pages.dev');
   add('https://niapolor.vercel.app');
+  add('https://niapolor-qait.vercel.app');
   add('https://niapolor.com');
   add('https://www.niapolor.com');
   add('https://niapolor.tn');
@@ -1025,6 +1026,40 @@ app.post('/api/admin/persistence/verify-roundtrip', async (req: Request, res: Re
     ...result,
     persistence: getPersistenceStatus(),
   });
+});
+
+// W3C WebAuthn Level 3 Related Origin Requests (ROR) manifest
+app.get('/.well-known/webauthn', (_req: Request, res: Response) => {
+  const origins = new Set<string>([
+    'https://niapolor-qait.vercel.app',
+    'https://niapolor.pages.dev',
+    'https://niapolor.vercel.app',
+  ]);
+  const addRelatedOrigin = (raw: string | undefined) => {
+    if (!raw) return;
+    for (const part of raw.split(',')) {
+      const candidate = part.trim().replace(/\/$/, '');
+      if (!candidate) continue;
+      try {
+        const u = new URL(candidate);
+        if (u.protocol !== 'https:') continue;
+        const host = u.hostname.toLowerCase();
+        if (!isTrustedStorefrontHostname(host)) continue;
+        origins.add(`${u.protocol}//${u.host}`.toLowerCase());
+      } catch {
+        // ignore invalid origin entries
+      }
+    }
+  };
+  addRelatedOrigin(process.env.WEBAUTHN_RELATED_ORIGINS);
+  addRelatedOrigin(process.env.SITE_URL);
+  if (process.env.VERCEL_PROJECT_PRODUCTION_URL) {
+    addRelatedOrigin(`https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`);
+  }
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  return res.status(200).json({ origins: Array.from(origins).slice(0, 5) });
 });
 
 // Google Search Console HTML file verification handler (hex ID allowlist prevents reflected XSS)
