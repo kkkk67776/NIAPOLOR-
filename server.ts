@@ -153,6 +153,7 @@ import {
   pushCloudJson,
   saveCloudJson,
   savePersistentJson,
+  verifyFirestoreReadWriteRoundtrip,
 } from './server/cloudPersistence';
 import {
   adminSendChatReply,
@@ -972,11 +973,13 @@ app.get('/api/health', async (req: Request, res: Response) => {
     : 'uncheckable';
   const catalogState: CloudDocumentStatus = getStoreCloudDocStatus();
   const hosting = getHostingRuntimeInfo();
+  const isHealthyProduction =
+    securityReady && (!persistence.isEphemeral || durablePersistence);
   res.setHeader('X-NIAPOLOR-Runtime', hosting.platform);
   res.setHeader('X-NIAPOLOR-Role', hosting.role);
   if (!isAdmin) {
     return res.json({
-      status: securityReady ? 'ok' : 'degraded',
+      status: isHealthyProduction ? 'ok' : 'degraded',
       securityReady,
       durablePersistence,
       persistenceProvider: persistence.provider,
@@ -990,7 +993,7 @@ app.get('/api/health', async (req: Request, res: Response) => {
     });
   }
   return res.json({
-    status: securityReady ? 'ok' : 'degraded',
+    status: isHealthyProduction ? 'ok' : 'degraded',
     securityReady,
     hmacConfigured: hmacStatus.valid,
     ownerCredentialsReady,
@@ -1008,6 +1011,18 @@ app.get('/api/health', async (req: Request, res: Response) => {
     persistence,
     securityEngine: 'Argon2id + HMAC-SHA256',
     timestamp: new Date().toISOString(),
+  });
+});
+
+// Owner-only real non-destructive Firestore write -> read-back -> delete verification probe
+app.post('/api/admin/persistence/verify-roundtrip', async (req: Request, res: Response) => {
+  if (!requireAdminAuth(req, res)) return;
+  res.setHeader('Cache-Control', 'no-store');
+  const result = await verifyFirestoreReadWriteRoundtrip();
+  return res.status(result.ok ? 200 : 503).json({
+    success: result.ok,
+    ...result,
+    persistence: getPersistenceStatus(),
   });
 });
 

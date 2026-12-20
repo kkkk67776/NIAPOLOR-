@@ -2309,6 +2309,8 @@ export const OwnerDashboard: React.FC<OwnerDashboardProps> = ({ onNavigate }) =>
           ? 'Upstash Redis السحابي الدائم'
           : effPersist?.provider === 'persistent-disk'
           ? 'قرص دائم على الخادم (DATA_DIR)'
+          : effPersist?.provider === 'ephemeral-vercel-disk'
+          ? 'تحذير: خادم Vercel بدون قاعدة تخزين دائمة'
           : effPersist?.provider === 'ephemeral-railway-disk'
           ? 'تحذير: خادم Railway بدون قاعدة تخزين دائمة'
           : effPersist?.provider === 'ephemeral-render-disk'

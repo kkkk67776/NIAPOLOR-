@@ -7,6 +7,7 @@ export type PersistenceProvider =
   | 'upstash-redis'
   | 'persistent-disk'
   | 'local-atomic-disk'
+  | 'ephemeral-vercel-disk'
   | 'ephemeral-railway-disk'
   | 'ephemeral-render-disk';
 
@@ -35,6 +36,8 @@ export interface PersistenceEnvFlags {
   databaseIdSet: boolean;
   upstashSet: boolean;
   dataDirSet: boolean;
+  detectedCredentialAliases?: string[];
+  vitePrefixedSecretDetected?: boolean;
 }
 
 export interface PersistenceStatus {
@@ -44,15 +47,32 @@ export interface PersistenceStatus {
   cloudVerified: boolean | null;
   durable: boolean;
   isRender: boolean;
+  isVercel?: boolean;
+  isRailway?: boolean;
+  isEphemeral?: boolean;
   dataDir: string;
   firestoreProjectId?: string;
   firestoreDatabaseId?: string;
   projectIdMismatch?: boolean;
   credentialSource?: 'env-json' | 'env-base64' | 'env-keypair' | 'file' | 'none';
+  matchedEnvName?: string | null;
   diagnosticCode: PersistenceDiagnosticCode;
   envFlags: PersistenceEnvFlags;
   lastCloudWriteAt: string | null;
+  lastCloudRoundtripVerifiedAt?: string | null;
   lastCloudError: string | null;
+}
+
+export interface FirestoreRoundtripResult {
+  ok: boolean;
+  writeOk: boolean;
+  readOk: boolean;
+  deleteOk: boolean;
+  latencyMs: number;
+  projectId?: string;
+  databaseId?: string;
+  verifiedAt?: string;
+  error?: string;
 }
 
 export interface PersistResult {
@@ -76,6 +96,7 @@ const DEFAULT_FIRESTORE_DATABASE_ID = 'ai-studio-echoxstore-9e1d54e8-7960-44b2-9
 
 const inflightSyncs = new Set<Promise<unknown>>();
 let lastCloudWriteAt: string | null = null;
+let lastCloudRoundtripVerifiedAt: string | null = null;
 let lastCloudError: string | null = null;
 let lastCloudVerified: boolean | null = null;
 
@@ -143,7 +164,87 @@ let cachedEnvCredsResult: ServiceAccountCreds | null = null;
 let cachedEnvCredsError: string | null = null;
 let cachedEnvDiagnosticCode: PersistenceDiagnosticCode = 'MISSING_CREDENTIALS';
 let cachedEnvCredentialSource: PersistenceStatus['credentialSource'] = 'none';
+let cachedEnvMatchedName: string | null = null;
 let cachedEnvProjectIdMismatch = false;
+
+const SA_JSON_ENV_NAMES = [
+  'FIREBASE_SERVICE_ACCOUNT_JSON',
+  'FIREBASE_SERVICE_ACCOUNT',
+  'FIREBASE_SERVICE_ACCOUNT_KEY',
+  'FIREBASE_ADMIN_CREDENTIALS',
+  'GOOGLE_SERVICE_ACCOUNT_JSON',
+  'GCP_SERVICE_ACCOUNT_JSON',
+  'FIREBASE_CREDENTIALS',
+  'FIREBASE_CREDENTIALS_JSON',
+  'FIREBASE_SA_JSON',
+  'SERVICE_ACCOUNT_JSON',
+] as const;
+
+const SA_BASE64_ENV_NAMES = [
+  'FIREBASE_SERVICE_ACCOUNT_BASE64',
+  'FIREBASE_SERVICE_ACCOUNT_KEY_BASE64',
+  'FIREBASE_SERVICE_ACCOUNT_B64',
+  'GOOGLE_SERVICE_ACCOUNT_BASE64',
+  'GCP_SERVICE_ACCOUNT_BASE64',
+  'FIREBASE_ADMIN_CREDENTIALS_BASE64',
+] as const;
+
+const SA_CLIENT_EMAIL_ENV_NAMES = [
+  'FIREBASE_CLIENT_EMAIL',
+  'GOOGLE_CLIENT_EMAIL',
+  'FIREBASE_ADMIN_CLIENT_EMAIL',
+] as const;
+
+const SA_PRIVATE_KEY_ENV_NAMES = [
+  'FIREBASE_PRIVATE_KEY',
+  'GOOGLE_PRIVATE_KEY',
+  'FIREBASE_ADMIN_PRIVATE_KEY',
+] as const;
+
+const FORBIDDEN_PUBLIC_SECRET_ENV_NAMES = [
+  'VITE_FIREBASE_SERVICE_ACCOUNT_JSON',
+  'VITE_FIREBASE_SERVICE_ACCOUNT',
+  'VITE_FIREBASE_SERVICE_ACCOUNT_BASE64',
+  'VITE_FIREBASE_PRIVATE_KEY',
+  'NEXT_PUBLIC_FIREBASE_SERVICE_ACCOUNT_JSON',
+  'NEXT_PUBLIC_FIREBASE_PRIVATE_KEY',
+] as const;
+
+function pickFirstEnvValue(names: readonly string[]): { name: string | null; value: string; anyDefined: boolean } {
+  let anyDefined = false;
+  for (const name of names) {
+    const raw = process.env[name];
+    if (raw !== undefined) {
+      anyDefined = true;
+      if (raw.trim().length > 0) {
+        return { name, value: raw, anyDefined: true };
+      }
+    }
+  }
+  return { name: null, value: '', anyDefined };
+}
+
+function getPresentCredentialAliasNames(): string[] {
+  const present: string[] = [];
+  for (const name of [
+    ...SA_JSON_ENV_NAMES,
+    ...SA_BASE64_ENV_NAMES,
+    ...SA_CLIENT_EMAIL_ENV_NAMES,
+    ...SA_PRIVATE_KEY_ENV_NAMES,
+    'GOOGLE_APPLICATION_CREDENTIALS',
+  ]) {
+    if (typeof process.env[name] === 'string' && process.env[name]!.trim().length > 0) {
+      present.push(name);
+    }
+  }
+  return present;
+}
+
+function hasForbiddenPublicSecretEnv(): boolean {
+  return FORBIDDEN_PUBLIC_SECRET_ENV_NAMES.some(
+    (name) => typeof process.env[name] === 'string' && process.env[name]!.trim().length > 0
+  );
+}
 
 function stripBomAndZeroWidth(input: string): string {
   return input
@@ -390,11 +491,17 @@ function sanitizeSafeErrorMessage(err: unknown, prefix: string): string {
 
 function readEnvFlags(): PersistenceEnvFlags {
   const hasRaw = (v: string | undefined) => typeof v === 'string' && v.trim().length > 0;
+  const jsonHit = pickFirstEnvValue(SA_JSON_ENV_NAMES);
+  const b64Hit = pickFirstEnvValue(SA_BASE64_ENV_NAMES);
+  const emailHit = pickFirstEnvValue(SA_CLIENT_EMAIL_ENV_NAMES);
+  const keyHit = pickFirstEnvValue(SA_PRIVATE_KEY_ENV_NAMES);
+  const detectedCredentialAliases = getPresentCredentialAliasNames();
+  const vitePrefixedSecretDetected = hasForbiddenPublicSecretEnv();
   return {
-    saJsonSet: hasRaw(process.env.FIREBASE_SERVICE_ACCOUNT_JSON),
-    saBase64Set: hasRaw(process.env.FIREBASE_SERVICE_ACCOUNT_BASE64),
-    clientEmailSet: hasRaw(process.env.FIREBASE_CLIENT_EMAIL),
-    privateKeySet: hasRaw(process.env.FIREBASE_PRIVATE_KEY),
+    saJsonSet: Boolean(jsonHit.name),
+    saBase64Set: Boolean(b64Hit.name),
+    clientEmailSet: Boolean(emailHit.name),
+    privateKeySet: Boolean(keyHit.name),
     gacSet: hasRaw(process.env.GOOGLE_APPLICATION_CREDENTIALS),
     projectIdSet: hasRaw(
       process.env.FIREBASE_PROJECT_ID ||
@@ -410,6 +517,8 @@ function readEnvFlags(): PersistenceEnvFlags {
     ),
     upstashSet: isUpstashEnabled(),
     dataDirSet: hasRaw(process.env.DATA_DIR),
+    ...(detectedCredentialAliases.length > 0 ? { detectedCredentialAliases } : {}),
+    ...(vitePrefixedSecretDetected ? { vitePrefixedSecretDetected: true } : {}),
   };
 }
 
@@ -474,16 +583,18 @@ function validateParsedServiceAccountObject(
 
 function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
   const { projectId: fallbackProject, databaseId, explicitProjectId } = readAppletFirebaseConfig();
-  const rawJsonEnvInput = process.env.FIREBASE_SERVICE_ACCOUNT_JSON ?? '';
-  const rawB64EnvInput = process.env.FIREBASE_SERVICE_ACCOUNT_BASE64 ?? '';
-  const rawEmailInput = process.env.FIREBASE_CLIENT_EMAIL ?? '';
-  const rawKeyInput = process.env.FIREBASE_PRIVATE_KEY ?? '';
+  const jsonHit = pickFirstEnvValue(SA_JSON_ENV_NAMES);
+  const b64Hit = pickFirstEnvValue(SA_BASE64_ENV_NAMES);
+  const emailHit = pickFirstEnvValue(SA_CLIENT_EMAIL_ENV_NAMES);
+  const keyHit = pickFirstEnvValue(SA_PRIVATE_KEY_ENV_NAMES);
+  const rawJsonEnvInput = jsonHit.value;
+  const rawB64EnvInput = b64Hit.value;
+  const rawEmailInput = emailHit.value;
+  const rawKeyInput = keyHit.value;
   const rawCredPath = process.env.GOOGLE_APPLICATION_CREDENTIALS ?? '';
-  const hasAnyJsonVarDefined =
-    process.env.FIREBASE_SERVICE_ACCOUNT_JSON !== undefined ||
-    process.env.FIREBASE_SERVICE_ACCOUNT_BASE64 !== undefined;
+  const hasAnyJsonVarDefined = jsonHit.anyDefined || b64Hit.anyDefined;
 
-  const signature = `${fallbackProject}|${explicitProjectId}|${databaseId}|${rawJsonEnvInput}|${rawB64EnvInput}|${rawEmailInput}|${rawKeyInput}|${rawCredPath}|${hasAnyJsonVarDefined}|${process.env.ECHOX_SECRETS_DIR ?? ''}`;
+  const signature = `${fallbackProject}|${explicitProjectId}|${databaseId}|${jsonHit.name ?? ''}:${rawJsonEnvInput}|${b64Hit.name ?? ''}:${rawB64EnvInput}|${emailHit.name ?? ''}:${rawEmailInput}|${keyHit.name ?? ''}:${rawKeyInput}|${rawCredPath}|${hasAnyJsonVarDefined}|${process.env.ECHOX_SECRETS_DIR ?? ''}`;
   if (signature === cachedEnvCredsSignature) {
     if (cachedEnvCredsError && !lastCloudError) {
       lastCloudError = cachedEnvCredsError;
@@ -496,6 +607,7 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
   cachedEnvCredsError = null;
   cachedEnvDiagnosticCode = 'MISSING_CREDENTIALS';
   cachedEnvCredentialSource = 'none';
+  cachedEnvMatchedName = null;
   cachedEnvProjectIdMismatch = false;
   lastCloudVerified = null;
 
@@ -505,11 +617,13 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     lastCloudError = safeMsg;
   };
 
-  // 1. Primary: FIREBASE_SERVICE_ACCOUNT_JSON (raw JSON, base64 JSON, or Render Secret File path)
+  // 1. Primary: FIREBASE_SERVICE_ACCOUNT_JSON (and compatible server-only aliases)
+  const jsonVarLabel = jsonHit.name || 'FIREBASE_SERVICE_ACCOUNT_JSON';
   const rawJsonStripped = stripMarkdownCodeFence(stripBomAndZeroWidth(rawJsonEnvInput));
   let rawJsonEnv = unwrapOuterQuotes(rawJsonStripped);
   if (rawJsonEnv) {
-    // Strip accidental "FIREBASE_SERVICE_ACCOUNT_JSON=" prefix if copied from .env (even when wrapped in quotes)
+    // Strip accidental "VAR_NAME=" prefix if copied from .env (even when wrapped in quotes)
+    rawJsonEnv = rawJsonEnv.replace(new RegExp(`^(?:export\\s+)?${jsonVarLabel}\\s*=\\s*`, 'i'), '').trim();
     rawJsonEnv = rawJsonEnv.replace(/^(?:export\s+)?FIREBASE_SERVICE_ACCOUNT_JSON\s*=\s*/i, '').trim();
     rawJsonEnv = unwrapOuterQuotes(stripMarkdownCodeFence(rawJsonEnv));
 
@@ -537,25 +651,28 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     } else if (looksLikeJsonFilePath) {
       setParseFailure(
         'CREDENTIALS_FILE_NOT_FOUND',
-        'FIREBASE_SERVICE_ACCOUNT_JSON يحتوي على اسم أو مسار ملف JSON غير موجود على الخادم. في Railway الصق محتوى ملف Service Account JSON كاملاً (وليس اسم الملف) أو استخدم FIREBASE_SERVICE_ACCOUNT_BASE64.'
+        `${jsonVarLabel} يحتوي على اسم أو مسار ملف JSON غير موجود على الخادم. في Vercel/Railway الصق محتوى ملف Service Account JSON كاملاً (وليس اسم الملف) أو استخدم FIREBASE_SERVICE_ACCOUNT_BASE64.`
       );
     } else if (rawJsonEnv.startsWith('{') || rawJsonEnv.startsWith('"{\\"') || rawJsonEnv.startsWith('```')) {
       parsed = tryParseJsonObject(rawJsonEnv);
     } else {
       parsed = tryDecodeBase64JsonObject(rawJsonEnv) || tryParseJsonObject(rawJsonEnv);
+      if (parsed && !rawJsonEnv.trimStart().startsWith('{')) {
+        source = 'env-base64';
+      }
     }
 
     if (!parsed && !looksLikeJsonFilePath) {
       setParseFailure(
         fileCandidate ? 'CREDENTIALS_FILE_INVALID' : 'INVALID_JSON',
-        'FIREBASE_SERVICE_ACCOUNT_JSON غير صالح: تأكد من لصق محتوى ملف Service Account JSON كاملاً في Railway/Render (وليس اسم الملف أو سطراً مبتوراً) أو استخدم FIREBASE_SERVICE_ACCOUNT_BASE64.'
+        `${jsonVarLabel} غير صالح: تأكد من لصق محتوى ملف Service Account JSON كاملاً في Vercel/Railway/Render (وليس اسم الملف أو سطراً مبتوراً) أو استخدم FIREBASE_SERVICE_ACCOUNT_BASE64.`
       );
     } else if (parsed) {
       const validated = validateParsedServiceAccountObject(
         parsed,
         fallbackProject,
         explicitProjectId,
-        'FIREBASE_SERVICE_ACCOUNT_JSON'
+        jsonVarLabel
       );
       if (!validated.ok) {
         setParseFailure(validated.code, validated.message);
@@ -563,8 +680,9 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
         cachedEnvCredsResult = validated.creds;
         cachedEnvDiagnosticCode = 'OK';
         cachedEnvCredentialSource = source;
+        cachedEnvMatchedName = jsonVarLabel;
         cachedEnvProjectIdMismatch = validated.projectMismatch;
-        if (lastCloudError && /FIREBASE_SERVICE_ACCOUNT|FIREBASE_PRIVATE_KEY|GOOGLE_APPLICATION_CREDENTIALS/.test(lastCloudError)) {
+        if (lastCloudError && /FIREBASE_SERVICE_ACCOUNT|GOOGLE_SERVICE_ACCOUNT|GCP_SERVICE_ACCOUNT|FIREBASE_PRIVATE_KEY|GOOGLE_APPLICATION_CREDENTIALS/.test(lastCloudError)) {
           lastCloudError = null;
         }
         return validated.creds;
@@ -574,27 +692,29 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     // Contained only quotes (e.g. "" or '')
     setParseFailure(
       'EMPTY_CREDENTIALS',
-      'FIREBASE_SERVICE_ACCOUNT_JSON يحتوي على قيمة فارغة أو علامات اقتباس فقط في Render.'
+      `${jsonVarLabel} يحتوي على قيمة فارغة أو علامات اقتباس فقط.`
     );
   }
 
-  // 2. Base64 companion var: FIREBASE_SERVICE_ACCOUNT_BASE64
+  // 2. Base64 companion var: FIREBASE_SERVICE_ACCOUNT_BASE64 (and compatible server-only aliases)
+  const b64VarLabel = b64Hit.name || 'FIREBASE_SERVICE_ACCOUNT_BASE64';
   let rawB64Env = unwrapOuterQuotes(stripMarkdownCodeFence(stripBomAndZeroWidth(rawB64EnvInput)));
   if (rawB64Env) {
-    rawB64Env = rawB64Env.replace(/^(?:export\s+)?FIREBASE_SERVICE_ACCOUNT_BASE64\s*=\s*/i, '').trim();
+    rawB64Env = rawB64Env.replace(new RegExp(`^(?:export\\s+)?${b64VarLabel}\\s*=\\s*`, 'i'), '').trim();
+    rawB64Env = rawB64Env.replace(/^(?:export\\s+)?FIREBASE_SERVICE_ACCOUNT_BASE64\s*=\s*/i, '').trim();
     rawB64Env = unwrapOuterQuotes(stripMarkdownCodeFence(rawB64Env));
     const parsed = tryDecodeBase64JsonObject(rawB64Env) || tryParseJsonObject(rawB64Env);
     if (!parsed) {
       setParseFailure(
         'INVALID_JSON',
-        'FIREBASE_SERVICE_ACCOUNT_BASE64 غير صالح: تعذر فك ترميز Base64 إلى ملف Service Account JSON.'
+        `${b64VarLabel} غير صالح: تعذر فك ترميز Base64 إلى ملف Service Account JSON.`
       );
     } else {
       const validated = validateParsedServiceAccountObject(
         parsed,
         fallbackProject,
         explicitProjectId,
-        'FIREBASE_SERVICE_ACCOUNT_BASE64'
+        b64VarLabel
       );
       if (!validated.ok) {
         setParseFailure(validated.code, validated.message);
@@ -602,6 +722,7 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
         cachedEnvCredsResult = validated.creds;
         cachedEnvDiagnosticCode = 'OK';
         cachedEnvCredentialSource = 'env-base64';
+        cachedEnvMatchedName = b64VarLabel;
         cachedEnvProjectIdMismatch = validated.projectMismatch;
         lastCloudError = null;
         return validated.creds;
@@ -609,7 +730,7 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     }
   }
 
-  // 3. Split pair: FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY
+  // 3. Split pair: FIREBASE_CLIENT_EMAIL + FIREBASE_PRIVATE_KEY (and compatible server-only aliases)
   const clientEmail = unwrapOuterQuotes(stripBomAndZeroWidth(rawEmailInput));
   const rawPrivateKey = stripBomAndZeroWidth(rawKeyInput);
   if (clientEmail && rawPrivateKey) {
@@ -617,7 +738,7 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
     if (!normalizedKey) {
       setParseFailure(
         'INVALID_PRIVATE_KEY',
-        'FIREBASE_PRIVATE_KEY غير صالح أو مبتور (تأكد من تضمين BEGIN/END PRIVATE KEY كاملاً).'
+        `${keyHit.name || 'FIREBASE_PRIVATE_KEY'} غير صالح أو مبتور (تأكد من تضمين BEGIN/END PRIVATE KEY كاملاً).`
       );
     } else {
       const creds: ServiceAccountCreds = {
@@ -629,6 +750,7 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
       cachedEnvCredsResult = creds;
       cachedEnvDiagnosticCode = 'OK';
       cachedEnvCredentialSource = 'env-keypair';
+      cachedEnvMatchedName = `${emailHit.name || 'FIREBASE_CLIENT_EMAIL'}+${keyHit.name || 'FIREBASE_PRIVATE_KEY'}`;
       lastCloudError = null;
       return creds;
     }
@@ -669,6 +791,7 @@ function parseServiceAccountFromEnv(): ServiceAccountCreds | null {
             cachedEnvCredsResult = validated.creds;
             cachedEnvDiagnosticCode = 'OK';
             cachedEnvCredentialSource = 'file';
+            cachedEnvMatchedName = 'GOOGLE_APPLICATION_CREDENTIALS';
             cachedEnvProjectIdMismatch = validated.projectMismatch;
             lastCloudError = null;
             return validated.creds;
@@ -873,10 +996,16 @@ export function isRenderRuntime(): boolean {
   return Boolean(
     process.env.RENDER === 'true' ||
       process.env.RENDER_SERVICE_ID ||
-      process.env.RENDER_INSTANCE_ID ||
+      process.env.RENDER_INSTANCE_ID
+  );
+}
+
+export function isEphemeralCloudRuntime(): boolean {
+  return Boolean(
+    isRenderRuntime() ||
       isRailwayRuntime() ||
-      process.env.FLY_APP_NAME ||
       isVercelRuntime() ||
+      process.env.FLY_APP_NAME ||
       process.env.AWS_LAMBDA_FUNCTION_NAME
   );
 }
@@ -884,6 +1013,9 @@ export function isRenderRuntime(): boolean {
 export function getPersistenceStatus(): PersistenceStatus {
   const hasDataDir = Boolean(resolveConfiguredPersistentDataDir());
   const isRender = isRenderRuntime();
+  const isVercel = isVercelRuntime();
+  const isRailway = isRailwayRuntime();
+  const isEphemeral = isEphemeralCloudRuntime();
   const { projectId, databaseId } = readAppletFirebaseConfig();
   const serviceAccount = parseServiceAccountFromEnv();
   const envFlags = readEnvFlags();
@@ -903,14 +1035,19 @@ export function getPersistenceStatus(): PersistenceStatus {
       cloudVerified: lastCloudVerified,
       durable: verified,
       isRender,
+      isVercel,
+      isRailway,
+      isEphemeral,
       dataDir: getDataDir(),
       firestoreProjectId: serviceAccount.projectId || projectId,
       firestoreDatabaseId: databaseId,
       ...(cachedEnvProjectIdMismatch ? { projectIdMismatch: true } : {}),
       credentialSource: cachedEnvCredentialSource,
+      matchedEnvName: cachedEnvMatchedName,
       diagnosticCode: diag,
       envFlags,
       lastCloudWriteAt,
+      lastCloudRoundtripVerifiedAt,
       lastCloudError,
     };
   }
@@ -923,13 +1060,18 @@ export function getPersistenceStatus(): PersistenceStatus {
       cloudVerified: lastCloudVerified,
       durable: true,
       isRender,
+      isVercel,
+      isRailway,
+      isEphemeral,
       dataDir: getDataDir(),
       firestoreProjectId: projectId,
       firestoreDatabaseId: databaseId,
       credentialSource: 'none',
+      matchedEnvName: null,
       diagnosticCode: 'UPSTASH_CONFIGURED',
       envFlags,
       lastCloudWriteAt,
+      lastCloudRoundtripVerifiedAt,
       lastCloudError,
     };
   }
@@ -942,19 +1084,26 @@ export function getPersistenceStatus(): PersistenceStatus {
       cloudVerified: null,
       durable: true,
       isRender,
+      isVercel,
+      isRailway,
+      isEphemeral,
       dataDir: getDataDir(),
       firestoreProjectId: projectId,
       firestoreDatabaseId: databaseId,
       credentialSource: 'none',
+      matchedEnvName: null,
       diagnosticCode: 'DISK_CONFIGURED',
       envFlags,
       lastCloudWriteAt,
+      lastCloudRoundtripVerifiedAt,
       lastCloudError,
     };
   }
 
-  if (isRender) {
-    const ephemeralProvider: PersistenceProvider = isRailwayRuntime()
+  if (isEphemeral) {
+    const ephemeralProvider: PersistenceProvider = isVercel
+      ? 'ephemeral-vercel-disk'
+      : isRailway
       ? 'ephemeral-railway-disk'
       : 'ephemeral-render-disk';
     return {
@@ -963,14 +1112,19 @@ export function getPersistenceStatus(): PersistenceStatus {
       cloudEnabled: false,
       cloudVerified: false,
       durable: false,
-      isRender: true,
+      isRender,
+      isVercel,
+      isRailway,
+      isEphemeral: true,
       dataDir: getDataDir(),
       firestoreProjectId: projectId,
       firestoreDatabaseId: databaseId,
       credentialSource: 'none',
+      matchedEnvName: null,
       diagnosticCode: cachedEnvDiagnosticCode,
       envFlags,
       lastCloudWriteAt,
+      lastCloudRoundtripVerifiedAt,
       lastCloudError,
     };
   }
@@ -982,13 +1136,18 @@ export function getPersistenceStatus(): PersistenceStatus {
     cloudVerified: null,
     durable: true,
     isRender: false,
+    isVercel: false,
+    isRailway: false,
+    isEphemeral: false,
     dataDir: getDataDir(),
     firestoreProjectId: projectId,
     firestoreDatabaseId: databaseId,
     credentialSource: 'none',
+    matchedEnvName: null,
     diagnosticCode: cachedEnvDiagnosticCode,
     envFlags,
     lastCloudWriteAt,
+    lastCloudRoundtripVerifiedAt,
     lastCloudError,
   };
 }
@@ -1340,6 +1499,97 @@ export async function probeCloudPersistenceConnection(): Promise<{
     }
   }
   return { ok: status.durable, provider: status.provider, error: lastCloudError || undefined };
+}
+
+/**
+ * Performs a real, non-destructive Firestore write -> read-back -> delete roundtrip
+ * inside the existing server-only collection (echox_system_state) using a unique probe key.
+ * Never touches real store/order/owner documents or collections.
+ */
+export async function verifyFirestoreReadWriteRoundtrip(): Promise<FirestoreRoundtripResult> {
+  const startedAt = Date.now();
+  const status = getPersistenceStatus();
+  const creds = parseServiceAccountFromEnv();
+  if (!creds) {
+    return {
+      ok: false,
+      writeOk: false,
+      readOk: false,
+      deleteOk: false,
+      latencyMs: Date.now() - startedAt,
+      projectId: status.firestoreProjectId,
+      databaseId: status.firestoreDatabaseId,
+      error: lastCloudError || 'بيانات اعتماد Firebase Service Account غير مضبوطة أو غير صالحة.',
+    };
+  }
+
+  const probeNonce = crypto.randomBytes(16).toString('hex');
+  const probeKey = `echox:health_probe_${Date.now()}_${crypto.randomBytes(6).toString('hex')}`;
+  let writeOk = false;
+  let readOk = false;
+  let deleteOk = false;
+
+  try {
+    const writeRes = await saveToFirestore(
+      probeKey,
+      { probe: true, nonce: probeNonce, createdAt: new Date().toISOString() },
+      { expectedExists: false }
+    );
+    if (!writeRes.ok) {
+      return {
+        ok: false,
+        writeOk: false,
+        readOk: false,
+        deleteOk: false,
+        latencyMs: Date.now() - startedAt,
+        projectId: creds.projectId,
+        databaseId: status.firestoreDatabaseId,
+        error: writeRes.error || 'فشل اختبار الكتابة في Firestore.',
+      };
+    }
+    writeOk = true;
+
+    const readRes = await loadFromFirestoreWithMeta<{ probe?: boolean; nonce?: string }>(probeKey);
+    if (!readRes.ok || readRes.data?.nonce !== probeNonce) {
+      lastCloudVerified = false;
+      return {
+        ok: false,
+        writeOk,
+        readOk: false,
+        deleteOk: false,
+        latencyMs: Date.now() - startedAt,
+        projectId: creds.projectId,
+        databaseId: status.firestoreDatabaseId,
+        error: readRes.error || 'فشل اختبار التحقق من القراءة العكسية في Firestore.',
+      };
+    }
+    readOk = true;
+  } finally {
+    if (writeOk) {
+      const delRes = await deleteFromFirestore(probeKey);
+      deleteOk = delRes.ok;
+    }
+  }
+
+  const ok = writeOk && readOk && deleteOk;
+  if (ok) {
+    lastCloudVerified = true;
+    lastCloudRoundtripVerifiedAt = new Date().toISOString();
+    lastCloudError = null;
+  } else {
+    lastCloudVerified = false;
+  }
+
+  return {
+    ok,
+    writeOk,
+    readOk,
+    deleteOk,
+    latencyMs: Date.now() - startedAt,
+    projectId: creds.projectId,
+    databaseId: status.firestoreDatabaseId,
+    ...(ok ? { verifiedAt: lastCloudRoundtripVerifiedAt! } : { error: 'فشل حذف مستند الفحص المؤقت من Firestore.' }),
+  };
 }
 
 async function saveToFirestore(

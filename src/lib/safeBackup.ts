@@ -180,6 +180,7 @@ const VALID_DURABLE_PROVIDERS = new Set<string>([
 ]);
 
 const INSECURE_STORAGE_MODES = new Set<string>([
+  'ephemeral-vercel-disk',
   'ephemeral-railway-disk',
   'ephemeral-render-disk',
   'proxy-fallback',
@@ -1591,8 +1592,8 @@ function buildServerReportedPersistence(
       !INSECURE_STORAGE_MODES.has(sysStatusRaw.storageMode) &&
       !INSECURE_STORAGE_MODES.has(sp.storageMode),
     renderBackedByCloudOrDisk:
-      (hp.isRender !== true || hp.cloudEnabled === true || hp.provider === 'persistent-disk') &&
-      (sp.isRender !== true || sp.cloudEnabled === true || sp.provider === 'persistent-disk'),
+      ((hp.isRender !== true && hp.isEphemeral !== true) || hp.cloudEnabled === true || hp.provider === 'persistent-disk') &&
+      ((sp.isRender !== true && sp.isEphemeral !== true) || sp.cloudEnabled === true || sp.provider === 'persistent-disk'),
     noReportedCloudError:
       (hp.lastCloudError === null || hp.lastCloudError === undefined || hp.lastCloudError === '') &&
       (sp.lastCloudError === null || sp.lastCloudError === undefined || sp.lastCloudError === ''),

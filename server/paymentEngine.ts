@@ -4,7 +4,7 @@ import {
   atomicWriteJsonSync,
   getDataFilePath,
   isCloudPersistenceEnabled,
-  isRenderRuntime,
+  isEphemeralCloudRuntime,
   loadCloudJson,
   loadCloudJsonWithMeta,
   saveCloudJson,
@@ -422,7 +422,7 @@ function loadDatabase(): PaymentSystemDatabase {
     console.warn('[PaymentEngine] Notice loading payment DB, initializing fresh file:', err);
   }
   const initial = createInitialDb();
-  if (!isRenderRuntime() || isCloudPersistenceEnabled()) {
+  if (!isEphemeralCloudRuntime() || isCloudPersistenceEnabled()) {
     try {
       atomicWriteJsonSync(PAYMENT_DATA_FILE, initial);
     } catch (err) {

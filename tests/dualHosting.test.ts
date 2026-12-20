@@ -14,8 +14,10 @@ import {
 } from '../src/lib/apiClient';
 import {
   getHostingRuntimeInfo,
+  getPersistenceStatus,
   loadCloudJsonWithMeta,
   saveCloudJson,
+  verifyFirestoreReadWriteRoundtrip,
 } from '../server/cloudPersistence';
 
 async function run(): Promise<void> {
@@ -346,6 +348,208 @@ async function run(): Promise<void> {
       else process.env[k] = v;
     }
     await new Promise<void>((resolve) => mockFirestore.close(() => resolve()));
+  }
+
+  // 7. Accurate ephemeral runtime detection (Vercel vs Railway vs Render)
+  const runtimeKeys = [
+    'VERCEL',
+    'VERCEL_ENV',
+    'VERCEL_URL',
+    'RAILWAY_ENVIRONMENT',
+    'RAILWAY_ENVIRONMENT_NAME',
+    'RAILWAY_PROJECT_ID',
+    'RAILWAY_SERVICE_ID',
+    'RAILWAY_DEPLOYMENT_ID',
+    'RAILWAY_REPLICA_ID',
+    'RAILWAY_STATIC_URL',
+    'RENDER',
+    'RENDER_SERVICE_ID',
+    'RENDER_INSTANCE_ID',
+    'DATA_DIR',
+    'RAILWAY_VOLUME_MOUNT_PATH',
+    'FIREBASE_SERVICE_ACCOUNT_JSON',
+    'FIREBASE_SERVICE_ACCOUNT_BASE64',
+    'FIREBASE_SERVICE_ACCOUNT_B64',
+    'GOOGLE_SERVICE_ACCOUNT_JSON',
+    'GOOGLE_SERVICE_ACCOUNT_BASE64',
+    'FIREBASE_CLIENT_EMAIL',
+    'FIREBASE_PRIVATE_KEY',
+    'GOOGLE_CLIENT_EMAIL',
+    'GOOGLE_PRIVATE_KEY',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'UPSTASH_REDIS_REST_URL',
+    'UPSTASH_REDIS_REST_TOKEN',
+    'VITE_FIREBASE_SERVICE_ACCOUNT_JSON',
+    'GOOGLE_OAUTH_TOKEN_URL',
+    'FIRESTORE_REST_ORIGIN',
+  ];
+  const savedRuntimeEnv: Record<string, string | undefined> = {};
+  for (const k of runtimeKeys) {
+    savedRuntimeEnv[k] = process.env[k];
+    delete process.env[k];
+  }
+  try {
+    process.env.VERCEL = '1';
+    const vercelStatus = getPersistenceStatus();
+    assert.equal(vercelStatus.provider, 'ephemeral-vercel-disk');
+    assert.equal(vercelStatus.storageMode, 'ephemeral-vercel-disk');
+    assert.equal(vercelStatus.isRender, false, 'Vercel must never report isRender: true');
+    assert.equal(vercelStatus.isVercel, true);
+    assert.equal(vercelStatus.isRailway, false);
+    assert.equal(vercelStatus.isEphemeral, true);
+    assert.equal(vercelStatus.durable, false);
+
+    delete process.env.VERCEL;
+    process.env.RAILWAY_ENVIRONMENT = 'production';
+    const railwayStatus = getPersistenceStatus();
+    assert.equal(railwayStatus.provider, 'ephemeral-railway-disk');
+    assert.equal(railwayStatus.isRender, false, 'Railway must never report isRender: true');
+    assert.equal(railwayStatus.isRailway, true);
+    assert.equal(railwayStatus.isEphemeral, true);
+    assert.equal(railwayStatus.durable, false);
+
+    delete process.env.RAILWAY_ENVIRONMENT;
+    process.env.RENDER = 'true';
+    const renderStatus = getPersistenceStatus();
+    assert.equal(renderStatus.provider, 'ephemeral-render-disk');
+    assert.equal(renderStatus.isRender, true);
+    assert.equal(renderStatus.isEphemeral, true);
+    assert.equal(renderStatus.durable, false);
+    delete process.env.RENDER;
+
+    // 8. Forbidden VITE_ prefixed secret is detected as warning ONLY and never used
+    const sentinel = 'DO_NOT_LEAK_VITE_SECRET_VALUE_9911';
+    process.env.VITE_FIREBASE_SERVICE_ACCOUNT_JSON = sentinel;
+    const viteWarnStatus = getPersistenceStatus();
+    assert.equal(viteWarnStatus.cloudEnabled, false);
+    assert.equal(viteWarnStatus.envFlags.vitePrefixedSecretDetected, true);
+    assert.ok(!JSON.stringify(viteWarnStatus).includes(sentinel), 'Forbidden VITE_ secret value must never leak');
+    delete process.env.VITE_FIREBASE_SERVICE_ACCOUNT_JSON;
+
+    // 9. Compatible server-only credential aliases resolve cleanly without leaking values
+    const testSa = {
+      type: 'service_account',
+      project_id: 'gen-lang-client-0499444627',
+      client_email: 'alias-test@gen-lang-client-0499444627.iam.gserviceaccount.com',
+      private_key: pem,
+    };
+    process.env.GOOGLE_SERVICE_ACCOUNT_JSON = JSON.stringify(testSa);
+    const jsonAliasStatus = getPersistenceStatus();
+    assert.equal(jsonAliasStatus.cloudEnabled, true);
+    assert.equal(jsonAliasStatus.matchedEnvName, 'GOOGLE_SERVICE_ACCOUNT_JSON');
+    assert.ok(jsonAliasStatus.envFlags.detectedCredentialAliases?.includes('GOOGLE_SERVICE_ACCOUNT_JSON'));
+    assert.ok(!JSON.stringify(jsonAliasStatus).includes('BEGIN PRIVATE KEY'));
+    delete process.env.GOOGLE_SERVICE_ACCOUNT_JSON;
+
+    process.env.FIREBASE_SERVICE_ACCOUNT_B64 = Buffer.from(JSON.stringify(testSa), 'utf8').toString('base64');
+    const b64AliasStatus = getPersistenceStatus();
+    assert.equal(b64AliasStatus.cloudEnabled, true);
+    assert.equal(b64AliasStatus.matchedEnvName, 'FIREBASE_SERVICE_ACCOUNT_B64');
+    delete process.env.FIREBASE_SERVICE_ACCOUNT_B64;
+
+    process.env.GOOGLE_CLIENT_EMAIL = testSa.client_email;
+    process.env.GOOGLE_PRIVATE_KEY = testSa.private_key;
+    const pairAliasStatus = getPersistenceStatus();
+    assert.equal(pairAliasStatus.cloudEnabled, true);
+    assert.equal(pairAliasStatus.matchedEnvName, 'GOOGLE_CLIENT_EMAIL+GOOGLE_PRIVATE_KEY');
+    delete process.env.GOOGLE_CLIENT_EMAIL;
+    delete process.env.GOOGLE_PRIVATE_KEY;
+
+    // 10. Non-destructive Firestore write -> read-back -> delete roundtrip verification
+    let probeMode: 'ok' | 'deny_write' = 'ok';
+    const probeDocs = new Map<string, string>();
+    const probeServer = http.createServer((req, res) => {
+      if (req.url === '/token') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ access_token: 'probe-token', expires_in: 3600 }));
+        return;
+      }
+      const urlObj = new URL(req.url || '/', 'http://127.0.0.1');
+      const docMatch = urlObj.pathname.match(/\/documents\/echox_system_state\/([^/]+)$/);
+      const docId = docMatch ? decodeURIComponent(docMatch[1]) : '';
+      if (req.method === 'PATCH') {
+        if (probeMode === 'deny_write') {
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 403, status: 'PERMISSION_DENIED', message: 'IAM denied' } }));
+          return;
+        }
+        assert.equal(urlObj.searchParams.get('currentDocument.exists'), 'false');
+        const chunks: Buffer[] = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          probeDocs.set(docId, parsed.fields.payloadJson.stringValue);
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ updateTime: new Date().toISOString() }));
+        });
+        return;
+      }
+      if (req.method === 'GET') {
+        const stored = probeDocs.get(docId);
+        if (!stored) {
+          res.writeHead(404, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { code: 404, status: 'NOT_FOUND', message: 'not found' } }));
+          return;
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            updateTime: new Date().toISOString(),
+            fields: {
+              key: { stringValue: docId },
+              payloadJson: { stringValue: stored },
+            },
+          })
+        );
+        return;
+      }
+      if (req.method === 'DELETE') {
+        probeDocs.delete(docId);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{}');
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => probeServer.listen(0, '127.0.0.1', resolve));
+    const probePort = (probeServer.address() as { port: number }).port;
+    try {
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON = JSON.stringify({
+        ...testSa,
+        token_uri: `http://127.0.0.1:${probePort}/token`,
+      });
+      process.env.GOOGLE_OAUTH_TOKEN_URL = `http://127.0.0.1:${probePort}/token`;
+      process.env.FIRESTORE_REST_ORIGIN = `http://127.0.0.1:${probePort}`;
+
+      const okRes = await verifyFirestoreReadWriteRoundtrip();
+      assert.equal(okRes.ok, true);
+      assert.equal(okRes.writeOk, true);
+      assert.equal(okRes.readOk, true);
+      assert.equal(okRes.deleteOk, true);
+      assert.equal(probeDocs.size, 0, 'Temporary probe document must be deleted');
+      const verifiedStatus = getPersistenceStatus();
+      assert.equal(verifiedStatus.durable, true);
+      assert.ok(Boolean(verifiedStatus.lastCloudRoundtripVerifiedAt));
+
+      probeMode = 'deny_write';
+      const denyRes = await verifyFirestoreReadWriteRoundtrip();
+      assert.equal(denyRes.ok, false);
+      assert.equal(denyRes.writeOk, false);
+      assert.equal(denyRes.readOk, false);
+      assert.equal(denyRes.deleteOk, false);
+      assert.ok(!JSON.stringify(denyRes).includes('BEGIN PRIVATE KEY'));
+      const deniedStatus = getPersistenceStatus();
+      assert.equal(deniedStatus.cloudVerified, false);
+      assert.equal(deniedStatus.durable, false);
+    } finally {
+      await new Promise<void>((resolve) => probeServer.close(() => resolve()));
+    }
+  } finally {
+    for (const [k, v] of Object.entries(savedRuntimeEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
   }
 
   console.log('ALL DUAL-HOSTING TESTS PASSED');
