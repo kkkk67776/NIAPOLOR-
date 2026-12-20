@@ -952,9 +952,9 @@ app.get('/api/persistence/verify-reads', async (_req: Request, res: Response) =>
       loadCloudJsonWithMeta<unknown>('echox:central_security_config'),
       loadCloudJsonWithMeta<unknown>('echox:storefront_state'),
     ]);
-    const summarize = (result: { docStatus?: string; ok?: boolean }) => ({
+    const summarize = (result: { docStatus?: string }) => ({
       status: result.docStatus || 'uncheckable',
-      readable: result.ok === true && result.docStatus === 'exists_readable',
+      readable: result.docStatus === 'readable',
     });
     const documents = {
       echox_central_security_config: summarize(securityConfig),
