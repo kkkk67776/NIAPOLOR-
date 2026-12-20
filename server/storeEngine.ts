@@ -4,6 +4,7 @@ import {
   type CloudDocumentStatus,
   getDataFilePath,
   isCloudPersistenceEnabled,
+  isEphemeralCloudRuntime,
   loadCloudJsonWithMeta,
   savePersistentJson,
 } from './cloudPersistence';
@@ -377,6 +378,12 @@ export async function syncStoreStateIfStale(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!isCloudPersistenceEnabled()) {
     storeCloudDocStatus = 'uncheckable';
+    if (isEphemeralCloudRuntime()) {
+      return {
+        ok: false,
+        error: 'تعذر الاتصال بقاعدة بيانات Firestore على الخادم السحابي (بيانات الاعتماد غير متوفرة حالياً).',
+      };
+    }
     return { ok: true };
   }
   if (!force && storeCloudHydrated && Date.now() - lastStoreCloudSyncAt < maxAgeMs) {
